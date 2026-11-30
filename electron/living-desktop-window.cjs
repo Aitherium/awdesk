@@ -251,8 +251,15 @@ function cursorOnChrome(win) {
 
 function applyGhostTick() {
   if (!isOpen() || !desktopWin.isVisible()) return;
+  if (!ghostMode || !transparentMode) {
+    if (ignoringMouse) {
+      ignoringMouse = false;
+      desktopWin.setIgnoreMouseEvents(false);
+    }
+    return;
+  }
   // Interact mode (toolkit.cjs, Ctrl+Alt+Y): the desk holds the mouse until Esc.
-  const shouldInteract = forceInteractive || !ghostMode || !transparentMode || cursorOverCompanion() || cursorOverInteractive();
+  const shouldInteract = forceInteractive || cursorOverCompanion() || cursorOverInteractive();
   const shouldIgnore = !shouldInteract;
   if (shouldIgnore !== ignoringMouse) {
     ignoringMouse = shouldIgnore;
@@ -266,13 +273,13 @@ let forceInteractive = false;
 /** toolkit.cjs interact mode: true = this overlay takes every click until it is turned off. */
 function setForceInteractive(on) {
   forceInteractive = Boolean(on);
-  try { applyGhostTick(); } catch { /* the 60 ms loop applies it */ }
+  try { applyGhostTick(); } catch { /* the 150 ms loop applies it */ }
 }
 
 function startGhostLoop() {
   startCompanionWatch(); // idempotent: it returns when its own timer exists
   if (ghostTimer) return;
-  ghostTimer = setInterval(applyGhostTick, 60);
+  ghostTimer = setInterval(applyGhostTick, 150);
 }
 
 function stopGhostLoop() {

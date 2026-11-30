@@ -590,6 +590,22 @@
     return mapPoints(item, (p) => ({ x: p.x + dx, y: p.y + dy }));
   }
 
+  /** Rotate the item by `angleRad` around `origin` (defaults to the item's centre). */
+  function rotateItem(item, angleRad, origin = null) {
+    if (!item || !finite(angleRad) || angleRad === 0) return item;
+    const b = itemBounds(item);
+    if (!b) return item;
+    const cx = origin && finite(origin.x) ? origin.x : b.x + b.width / 2;
+    const cy = origin && finite(origin.y) ? origin.y : b.y + b.height / 2;
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    return mapPoints(item, (p) => {
+      const dx = p.x - cx;
+      const dy = p.y - cy;
+      return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+    });
+  }
+
   /**
    * The item scaled so its box goes from `from` to `to` (top-left anchored, the
    * bottom-right corner follows the drag). Text scales its size with the height.
@@ -661,6 +677,6 @@
     pushItem, removeIds, eraseAt, clearAll, undo, redo,
     fadeAlpha, pruneByAge, laserTrail, marksLine,
     streamline, strokeRadii, strokeOutline, outlinePath, boundsOf, inkToBoardItems,
-    itemBounds, topmostHit, translateItem, resizeItem, duplicateItem, updateItems, sceneStroke,
+    itemBounds, topmostHit, translateItem, rotateItem, resizeItem, duplicateItem, updateItems, sceneStroke,
   };
 });

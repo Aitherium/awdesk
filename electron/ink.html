@@ -271,10 +271,22 @@
     ctx.restore();
   }
 
+  const ROTATE_HANDLE_OFFSET = 26;
+  const ROTATE_HANDLE_HIT = 14;
+
+  function rotateHandlePos(item) {
+    const b = core.itemBounds(item);
+    if (!b) return null;
+    return { x: b.x + b.width / 2, y: b.y - ROTATE_HANDLE_OFFSET };
+  }
+
   // Fade ages are measured against item.createdAt (Date.now()), so marks are
   // faded on the epoch clock -- never performance.now() (which starts at ~0).
   function dragged(item) {
     if (!drag || item.id !== drag.id) return item;
+    if (drag.gesture === "rotate") {
+      return core.rotateItem(item, drag.angle || 0, drag.origin);
+    }
     const dx = drag.now.x - drag.start.x;
     const dy = drag.now.y - drag.start.y;
     if (drag.gesture === "resize") {
@@ -295,19 +307,36 @@
     if (current) drawOne(inkCtx, current, 1);
   }
 
-  /** The hover outline main asks for while interacting (something to grab). */
+  /** The hover outline main asks for while interacting (something to grab / rotate). */
   function drawHover() {
     const id = drag ? drag.id : (st.view && st.view.hoverId);
     if (!id) return;
     const item = doc.items.find((i) => i.id === id);
     if (!item) return;
-    const b = core.itemBounds(dragged(item));
+    const shown = dragged(item);
+    const b = core.itemBounds(shown);
     if (!b) return;
     fxCtx.save();
     fxCtx.setLineDash([5, 4]);
     fxCtx.lineWidth = 1.5;
     fxCtx.strokeStyle = "rgba(122,162,255,0.95)";
     fxCtx.strokeRect(b.x - 4, b.y - 4, b.width + 8, b.height + 8);
+    // Rotation stem & handle above top-centre
+    const cx = b.x + b.width / 2;
+    const topY = b.y - 4;
+    const handleY = b.y - ROTATE_HANDLE_OFFSET;
+    fxCtx.setLineDash([]);
+    fxCtx.beginPath();
+    fxCtx.moveTo(cx, topY);
+    fxCtx.lineTo(cx, handleY + 7);
+    fxCtx.stroke();
+    fxCtx.fillStyle = "#0c0e13";
+    fxCtx.beginPath();
+    fxCtx.arc(cx, handleY, 7, 0, Math.PI * 2);
+    fxCtx.fill();
+    fxCtx.strokeStyle = "#7aa2ff";
+    fxCtx.lineWidth = 2;
+    fxCtx.stroke();
     fxCtx.restore();
   }
 
@@ -488,14 +517,35 @@
     } catch { /* already released */ }
   }
 
-  // ── middle-drag: move / resize (Shift) / duplicate (Ctrl), in ANY mode ──────
-  function middleDown(e) {
+  // ── grab / rotate: left-click while interacting OR middle-drag in ANY mode ──
+  function startRotate(e, item) {
+    const p = local(e);
+    const b = core.itemBounds(item);
+    if (!b) return false;
+    const origin = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    capturePointer(e);
+    drag = {
+      id: item.id,
+      gesture: "rotate",
+      start: p,
+      now: p,
+      origin,
+      startAngle: Math.atan2(p.y - origin.y, p.x - origin.x),
+      angle: 0,
+    };
+    e.preventDefault();
+    return true;
+  }
+  function middleDown(e, { allowLeft = false } = {}) {
     const p = local(e);
     const hit = core.topmostHit(doc.items, p, gesture.HIT_PX);
     if (!hit) return false; // empty space: nothing (while interacting it never got here)
+    if (allowLeft && e.altKey) return startRotate(e, hit);
     // The ONE rule (middle-drag.js): the page classifies, main re-decides with the
     // same file (middle-drag-load.cjs) and the item it recorded.
-    const g = window.AitherMiddleDrag.classify(e, true);
+    const g = allowLeft
+      ? (e.ctrlKey || e.metaKey ? "duplicate" : e.shiftKey ? "resize" : "move")
+      : window.AitherMiddleDrag.classify(e, true);
     if (!g || g === "pan") return false;
     capturePointer(e);
     drag = { id: hit.id, gesture: g, start: p, now: p };
@@ -508,6 +558,14 @@
     const d = drag;
     drag = null;
     if (!d) return;
+    if (d.gesture === "rotate") {
+      if (d.angle && Math.abs(d.angle) > 0.002 && typeof api.rotate === "function") {
+        const state = await api.rotate(d.id, d.angle, d.origin);
+        if (state) applyState(state);
+      }
+      drawMarks();
+      return;
+    }
     const state = await api.grabEnd({ dx: d.now.x - d.start.x, dy: d.now.y - d.start.y });
     if (state) applyState(state);
     drawMarks();
@@ -518,8 +576,24 @@
     if (e.pointerType === "pen" && !st.active) { void api.mode({ type: "pen-enter" }); return; }
     if (e.button === 1) { middleDown(e); return; }
     if (e.button === 2) { e.preventDefault(); void api.mode({ type: "right-click" }); return; }
-    if (!st.active) return;
+    if (!st.active) {
+      if (e.button === 0) {
+        const p = local(e);
+        const hoveredId = st.view && st.view.hoverId;
+        const hovered = hoveredId ? doc.items.find((i) => i.id === hoveredId) : null;
+        if (hovered) {
+          const handle = rotateHandlePos(hovered);
+          if (handle && Math.hypot(p.x - handle.x, p.y - handle.y) <= ROTATE_HANDLE_HIT) {
+            startRotate(e, hovered);
+            return;
+          }
+        }
+        middleDown(e, { allowLeft: true });
+      }
+      return;
+    }
     if (e.button !== undefined && e.button !== 0) return;
+    if (e.altKey) { if (middleDown(e, { allowLeft: true })) return; }
     capturePointer(e);
     const p = local(e);
     ripples.push({ x: p.x, y: p.y, t0: performance.now() });
@@ -546,7 +620,19 @@
   function onMove(e) {
     const p = local(e);
     cursor = { x: p.x, y: p.y, on: Boolean(st.active) };
-    if (drag) { drag.now = p; drawMarks(); return; }
+    if (drag) {
+      drag.now = p;
+      if (drag.gesture === "rotate") {
+        let delta = Math.atan2(p.y - drag.origin.y, p.x - drag.origin.x) - drag.startAngle;
+        if (e.shiftKey) {
+          const step = Math.PI / 12;
+          delta = Math.round(delta / step) * step;
+        }
+        drag.angle = delta;
+      }
+      drawMarks();
+      return;
+    }
     // Pen: a pen arriving while interacting draws; the mouse moving under pen mode
     // hands the desktop back. (Click-through forwards MOUSE moves only -- Electron:
     // "forwards mouse move messages to Chromium" -- so a pen is seen here only once

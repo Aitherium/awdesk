@@ -118,7 +118,7 @@ function createOverlay(display) {
     webPreferences: {
       preload: path.join(__dirname, "ink-preload.cjs"),
       contextIsolation: true, nodeIntegration: false, sandbox: true,
-      backgroundThrottling: false,
+      backgroundThrottling: true,
     },
   });
   win.setAlwaysOnTop(true, "screen-saver");
@@ -765,6 +765,22 @@ function handlers() {
       const result = commitGrab(found.id, raw);
       dispatch({ type: "middle-up" });
       return { ...publicState(found.id), result };
+    },
+    "ink:rotate": (event, raw) => {
+      const found = senderEntry(event);
+      if (!found || !raw || !raw.id) return null;
+      const angle = Number(raw.angle);
+      if (!Number.isFinite(angle) || angle === 0) return publicState(found.id);
+      const doc = docFor(found.id);
+      const item = doc.items.find((i) => i.id === String(raw.id));
+      if (!item) return publicState(found.id);
+      const origin = raw.origin && Number.isFinite(Number(raw.origin.x)) && Number.isFinite(Number(raw.origin.y))
+        ? { x: Number(raw.origin.x), y: Number(raw.origin.y) }
+        : null;
+      const rotated = core.rotateItem(item, angle, origin);
+      setDoc(found.id, core.updateItems(doc, [rotated]));
+      broadcast();
+      return publicState(found.id);
     },
     "ink:to-board": (event) => {
       if (!senderEntry(event)) return null;

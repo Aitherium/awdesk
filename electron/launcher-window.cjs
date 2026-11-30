@@ -1044,19 +1044,28 @@ function createLauncher({
           total += items.length;
         }
       } catch { /* the command center is optional on an empty box */ }
+      const waitBounded = (promise, ms = 120) => Promise.race([
+        promise,
+        new Promise((resolve) => {
+          const t = setTimeout(() => resolve(null), ms);
+          if (t.unref) t.unref();
+        }),
+      ]).catch(() => null);
       if (pressAssist && assist) {
-        const captured = await pressAssist;
+        const captured = await waitBounded(pressAssist, 120);
         if (token !== searchSeq) return { ok: true, token, superseded: true, groups: [] };
-        const writing = assist.group(captured, "");
+        const writing = captured ? assist.group(captured, "") : null;
         if (writing) { groups.unshift(writing); total += writing.items.length; }
       }
       if (pressContext) {
-        const sample = await pressContext;
+        const sample = await waitBounded(pressContext, 120);
         if (token !== searchSeq) return { ok: true, token, superseded: true, groups: [] };
-        const hasAction = (id) => Boolean(registry && registry.byId && registry.byId(id));
-        const built = context.rightNowGroup(sample, hasAction);
-        if (built.group) { groups.push(built.group); total += built.items.length; }
-        if (built.status) status = built.status;
+        if (sample) {
+          const hasAction = (id) => Boolean(registry && registry.byId && registry.byId(id));
+          const built = context.rightNowGroup(sample, hasAction);
+          if (built.group) { groups.push(built.group); total += built.items.length; }
+          if (built.status) status = built.status;
+        }
       }
       groups.push(...memoryGroups());
       if (groups.length === 0) {

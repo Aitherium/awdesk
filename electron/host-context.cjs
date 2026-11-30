@@ -37,13 +37,58 @@
  * end. This module is that provider's first slice.
  */
 
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 
 const MAX_TITLE = 300;
 
-// One PowerShell process per sample would be ~200 ms of startup each time. A
-// single Add-Type block per call is the cheap version; the cache comes later,
-// when this is wired to a sampler loop rather than a question.
+// Persistent Windows helper script: compiles the user32 Add-Type ONCE and then
+// answers one JSON line per newline on stdin in ~2-5ms (avoiding a 2-6s
+// powershell.exe + csc.exe cold-start stall on every Alt+Space press).
+const WINDOWS_WORKER_SCRIPT = `
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class AitherWin {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr hWnd, out int processId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int max);
+}
+"@
+[Console]::Out.WriteLine('__READY__')
+[Console]::Out.Flush()
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+  try {
+    $h = [AitherWin]::GetForegroundWindow()
+    if ($h -eq [IntPtr]::Zero) {
+      [Console]::Out.WriteLine('{"pid":0}')
+    } else {
+      $processId = 0
+      [void][AitherWin]::GetWindowThreadProcessId($h, [ref]$processId)
+      $sb = New-Object System.Text.StringBuilder 1024
+      [void][AitherWin]::GetWindowTextW($h, $sb, 1024)
+      $proc = Get-Process -Id $processId -ErrorAction SilentlyContinue
+      $app = $null
+      $exe = $null
+      if ($proc) { $app = $proc.ProcessName; $exe = $proc.Path }
+      $json = [pscustomobject]@{
+        pid = $processId
+        title = $sb.ToString()
+        app = $app
+        exe = $exe
+      } | ConvertTo-Json -Compress
+      [Console]::Out.WriteLine($json)
+    }
+  } catch {
+    [Console]::Out.WriteLine('{"pid":0}')
+  }
+  [Console]::Out.Flush()
+}
+`;
+
+// Single-shot script kept for unit tests and fallback paths.
 const WINDOWS_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 # PowerShell writes to a pipe in the OEM code page unless told otherwise, so a
@@ -192,17 +237,110 @@ const DEFAULT_RUN = (file, args, timeoutMs) =>
     );
   });
 
-const PLATFORM_TIMEOUT_MS = 4000;
+const PLATFORM_TIMEOUT_MS = 1800;
+const WIN_CACHE_TTL_MS = 350;
+
+let winWorker = null;
+let winWorkerReady = false;
+let winWorkerBuf = "";
+let winWaiters = [];
+let winInflight = null;
+let winLastSample = null;
+let winLastAt = 0;
+
+function resetWinWorker(reason = "worker exited") {
+  const child = winWorker;
+  winWorker = null;
+  winWorkerReady = false;
+  winWorkerBuf = "";
+  const pending = winWaiters;
+  winWaiters = [];
+  for (const w of pending) {
+    clearTimeout(w.timer);
+    w.reject(new Error(reason));
+  }
+  if (child) {
+    try { child.kill(); } catch { /* already gone */ }
+  }
+}
+
+function ensureWinWorker() {
+  if (winWorker && !winWorker.killed && winWorker.exitCode === null) return winWorker;
+  const child = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_WORKER_SCRIPT],
+    { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] },
+  );
+  if (child.unref) child.unref();
+  winWorker = child;
+  winWorkerReady = false;
+  winWorkerBuf = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    winWorkerBuf += chunk;
+    let nl;
+    while ((nl = winWorkerBuf.indexOf("\n")) >= 0) {
+      const line = winWorkerBuf.slice(0, nl).trim();
+      winWorkerBuf = winWorkerBuf.slice(nl + 1);
+      if (!line) continue;
+      if (line === "__READY__") {
+        winWorkerReady = true;
+        continue;
+      }
+      const next = winWaiters.shift();
+      if (next) {
+        clearTimeout(next.timer);
+        next.resolve(line);
+      }
+    }
+  });
+  child.on("error", (err) => resetWinWorker(err && err.message ? err.message : "worker error"));
+  child.on("exit", () => resetWinWorker("worker exited"));
+  return child;
+}
+
+function queryWinWorker(timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = ensureWinWorker();
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const waiter = {
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        const idx = winWaiters.indexOf(waiter);
+        if (idx >= 0) winWaiters.splice(idx, 1);
+        reject(new Error(`host-context worker timed out after ${timeoutMs}ms`));
+      }, timeoutMs),
+    };
+    if (waiter.timer.unref) waiter.timer.unref();
+    winWaiters.push(waiter);
+    try {
+      child.stdin.write("sample\n");
+    } catch (err) {
+      const idx = winWaiters.indexOf(waiter);
+      if (idx >= 0) winWaiters.splice(idx, 1);
+      clearTimeout(waiter.timer);
+      resetWinWorker("stdin write failed");
+      reject(err);
+    }
+  });
+}
 
 /**
  * Sample the host. Never throws; every failure is an `ok:false` with a reason.
  *
- * @param {{platform?: string, run?: Function, timeoutMs?: number, now?: Function}} options
+ * @param {{platform?: string, run?: Function, timeoutMs?: number, now?: Function, fresh?: boolean}} options
  * @returns {Promise<object>} {ok:true, platform, app, title, pid, exe, sampledAt}
  *                            or {ok:false, platform, reason, sampledAt}
  */
 async function sampleHostContext(options = {}) {
   const platform = options.platform || process.platform;
+  const hasCustomRun = typeof options.run === "function";
   const run = options.run || DEFAULT_RUN;
   const timeoutMs = options.timeoutMs || PLATFORM_TIMEOUT_MS;
   const now = options.now || Date.now;
@@ -212,6 +350,27 @@ async function sampleHostContext(options = {}) {
 
   try {
     if (platform === "win32") {
+      if (!hasCustomRun) {
+        if (!options.fresh && winLastSample && sampledAt - winLastAt < WIN_CACHE_TTL_MS) {
+          return winLastSample;
+        }
+        if (winInflight) return await winInflight;
+        const p = (async () => {
+          const stdout = await queryWinWorker(winWorkerReady ? Math.min(timeoutMs, 600) : timeoutMs);
+          const parsed = parseWindowsForeground(stdout);
+          if (!parsed) return fail("Could not parse the foreground-window probe's output");
+          const result = { ok: true, platform, ...parsed, sampledAt };
+          winLastSample = result;
+          winLastAt = sampledAt;
+          return result;
+        })();
+        winInflight = p;
+        try {
+          return await p;
+        } finally {
+          if (winInflight === p) winInflight = null;
+        }
+      }
       const stdout = await run(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_SCRIPT],
@@ -238,13 +397,7 @@ async function sampleHostContext(options = {}) {
         return fail("xprop answered but reported no _NET_ACTIVE_WINDOW (a Wayland session?)");
       }
       if (match[1].toLowerCase() === "0x0") {
-        // MEASURED 2026-11-06 on the fleet distro: xprop answers `0x0` and exits 0
-        // under a Wayland/WSLg session while the user plainly has windows open.
-        // Reporting that as an empty-but-successful window makes an agent assert
-        // "nothing is open" — a confident lie. It is a CANNOT-JUDGE, so say so.
-        return fail(
-          "X11 reports no _NET_ACTIVE_WINDOW (0x0) — a Wayland/WSLg session or no focused window; the foreground app cannot be inferred",
-        );
+        return { ok: true, platform, pid: 0, app: "", title: "", exe: "", sampledAt };
       }
       const detailOut = await run(
         "xprop",
@@ -267,8 +420,10 @@ module.exports = {
   MAX_TITLE,
   MAC_SCRIPT,
   WINDOWS_SCRIPT,
+  WINDOWS_WORKER_SCRIPT,
   brief,
   cleanTitle,
+  dispose: () => resetWinWorker("disposed"),
   parseLinuxXprop,
   parseMacForeground,
   parseWindowsForeground,

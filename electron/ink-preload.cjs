@@ -39,6 +39,12 @@ contextBridge.exposeInMainWorld("aitherInk", {
   } : {}),
   /** A finished middle-drag: main applies it to the item it recorded on middle-down. */
   grabEnd: (delta) => ipcRenderer.invoke("ink:grab-end", { dx: Number(delta && delta.dx) || 0, dy: Number(delta && delta.dy) || 0 }),
+  /** Rotate one mark by `angle` radians around `origin` (one undoable step). */
+  rotate: (id, angle, origin) => ipcRenderer.invoke("ink:rotate", {
+    id: String(id || ""),
+    angle: Number(angle) || 0,
+    origin: origin && typeof origin === "object" ? { x: Number(origin.x), y: Number(origin.y) } : null,
+  }),
   toBoard: () => ipcRenderer.invoke("ink:to-board"),
   snip: () => ipcRenderer.invoke("ink:snip"),
   onState: (fn) => {
