@@ -186,7 +186,14 @@ test("POST /link/pair-qr pairs an enrolled phone over Wi-Fi/LAN with a single-us
     const sps = Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f]);
     ws.sock.write(encodeClientWsFrame(0x2, encodeVideoPacket({ config: true, key: false, pts: 0, width: 1080, height: 2340, data: sps })));
 
-    await new Promise((r) => setTimeout(r, 40));
+    const waitFor = async (pred, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!pred() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    await waitFor(() => hub.status().state === "live" && pushedNotifs.length >= 1 && events.some((e) => e.type === "frame" && e.config === true));
 
     assert.equal(hub.status().connected, true);
     assert.equal(hub.status().state, "live");
@@ -200,7 +207,7 @@ test("POST /link/pair-qr pairs an enrolled phone over Wi-Fi/LAN with a single-us
     assert.equal(hub.sendInput({ kind: "touch", action: 0, x: 540, y: 1200 }), true);
     assert.equal(hub.pushNotifyCommand("kvh-fold", { id: "pcmd_1", key: "0|com.whatsapp|1", kind: "reply", text: "On my way" }), true);
 
-    await new Promise((r) => setTimeout(r, 40));
+    await waitFor(() => serverMessages.some((m) => m.kind === "touch") && serverMessages.some((m) => m.kind === "notify.cmd"));
     assert.ok(serverMessages.some((m) => m.kind === "touch" && m.x === 540 && m.y === 1200));
     assert.ok(serverMessages.some((m) => m.kind === "notify.cmd" && m.text === "On my way"));
 
