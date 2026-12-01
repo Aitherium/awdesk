@@ -34,6 +34,7 @@ const STALE_MS = 30_000;
 const CAP = 6;
 /** Session states that mean the session is over (awsh daemon rows). */
 const ENDED_RE = /^(ended|exited|done|completed|finished|stopped|killed|failed|dead|closed|cancelled)$/i;
+const WAITING_RE = /^(waiting|waiting[_-]approval|waiting[_-]permission|waiting[_-]input|blocked\??)$/i;
 const BUSY_RE = /^(busy|running|working|thinking|active|streaming)$/i;
 
 function clip(s, n) {
@@ -103,9 +104,10 @@ function sessionRows(sources) {
     const key = agentFairy.sessionKey(sid);
     if (!key) return;
     const prev = out.get(key);
-    const state = BUSY_RE.test(String(status || "").trim()) ? "working" : "idle";
+    const rawStatus = String(status || "").trim();
+    const state = WAITING_RE.test(rawStatus) ? "waiting" : BUSY_RE.test(rawStatus) ? "working" : "idle";
     if (prev) {
-      if (state === "working") prev.state = "working";
+      if (state === "waiting" || (state === "working" && prev.state === "idle")) prev.state = state;
       if (!prev.label && label) prev.label = label;
       // The daemon row outranks the tab's bare status: it is the one that names the tool.
       if (!prev.detail && detail) prev.detail = clip(detail, 120);
@@ -146,7 +148,9 @@ function sessionEntries(rows) {
       tool: call ? call.tool : "", surface: call ? call.surface : "",
       title: call
         ? `${s.label || "Session"} is using ${call.tool}`
-        : s.state === "working" ? `${s.label || "Session"} is working` : `${s.label || "Session"} is idle`,
+        : s.state === "waiting"
+          ? `${s.label || "Session"} needs you`
+          : s.state === "working" ? `${s.label || "Session"} is working` : `${s.label || "Session"} is idle`,
       count: 0,
     };
   });

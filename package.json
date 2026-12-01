@@ -1,6 +1,6 @@
 {
   "name": "awdesk",
-  "version": "0.1.43",
+  "version": "0.1.44",
   "description": "Aither: your Aitherium agent, browser and workspace on the desktop.",
   "author": {
     "name": "Aitherium",
@@ -28,7 +28,7 @@
     "esbuild@0.28.1": true,
     "fsevents@2.3.3": true
   },
-  "main": "electron/unified/unified-main.cjs",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",

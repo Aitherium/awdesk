@@ -17,7 +17,16 @@ contextBridge.exposeInMainWorld("aitherUnified", {
   setSelectedVrm: (vrmId) => ipcRenderer.invoke("unified:set-selected-vrm", vrmId),
   listVrmModels: () => ipcRenderer.invoke("unified:vrm-list"),
   loadVrmBytes: (vrmId) => ipcRenderer.invoke("unified:vrm-load", vrmId),
+  listVrmAnimations: () => ipcRenderer.invoke("unified:vrm-animations-list"),
+  loadVrmAnimationBytes: (animId) => ipcRenderer.invoke("unified:vrm-animation-load", animId),
   listSwarms: () => ipcRenderer.invoke("unified:swarms-list"),
+  getFairiesStatus: () => ipcRenderer.invoke("unified:fairies-status"),
+  toggleFairies: (visible) => ipcRenderer.invoke("unified:fairies-toggle", visible),
+  openFairyRing: () => ipcRenderer.invoke("unified:fairies-ring"),
+  getFairyCluster: () => ipcRenderer.invoke("unified:fairies-cluster"),
+  setLivingDesktopShell: (shellId) => ipcRenderer.invoke("unified:desktop-set-shell", shellId),
+  reloadLivingDesktop: () => ipcRenderer.invoke("unified:desktop-reload"),
+  toggleLivingDesktopOverlay: () => ipcRenderer.invoke("unified:desktop-toggle-overlay"),
 
   // Native middle-mouse drag & frameless edge resize
   dragStart: (x, y) => ipcRenderer.send("unified:drag-start", { x, y }),
@@ -75,4 +84,5 @@ contextBridge.exposeInMainWorld("aitherUnified", {
   onDownloads: (fn) => onChannel("unified:downloads", fn),
   onChatChunk: (fn) => onChannel("unified:chat-chunk", fn),
   onShortcutUi: (fn) => onChannel("unified:shortcut-ui", fn),
+  onFairies: (fn) => onChannel("unified:fairies", fn),
 });

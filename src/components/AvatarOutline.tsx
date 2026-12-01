@@ -34,7 +34,7 @@ import {
  * and the "selected" band became a permanent part of the avatar.
  */
 
-const REDRAW_MS = 100;
+const REDRAW_MS = 250;
 /** Ring width in CSS px, and opacity: hover is a hint, a selection is a statement. */
 const HOVER = { ring: 1.25, alpha: 0.7 };
 const SELECTED = { ring: 2, alpha: 0.95 };
@@ -84,8 +84,9 @@ export function AvatarOutline() {
     }
     const scratch = document.createElement('canvas');
     const draw = () => {
-      // The overlay is painted at DEVICE resolution, so the ring is not stretched again.
-      const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      if (document.hidden) return;
+      // Cap DPR at 1.5 so HiDPI displays do not pay 9x canvas pixel fill for a 1-2 px outline.
+      const dpr = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1));
       const w = Math.max(8, Math.round(window.innerWidth * dpr));
       const h = Math.max(8, Math.round(window.innerHeight * dpr));
       if (canvas.width !== w || canvas.height !== h) {
@@ -131,7 +132,25 @@ export function AvatarOutline() {
           top: Math.max(4, b.y / scale - 26),
         });
       }
-      setTags(nextTags);
+      setTags((prev) => {
+        if (
+          prev.length === nextTags.length
+          && prev.every((t, i) => {
+            const n = nextTags[i];
+            return (
+              t.key === n.key
+              && t.label === n.label
+              && t.color === n.color
+              && t.selected === n.selected
+              && Math.abs(t.left - n.left) < 1
+              && Math.abs(t.top - n.top) < 1
+            );
+          })
+        ) {
+          return prev;
+        }
+        return nextTags;
+      });
     };
     draw();
     const id = window.setInterval(draw, REDRAW_MS);

@@ -140,6 +140,16 @@ contextBridge.exposeInMainWorld("aitherOrb", {
   // opt-in idle timeout, which is OFF unless the owner sets one in Settings.
   pinCard: (pinned) => ipcRenderer.invoke("desk:orb-pin-card", Boolean(pinned)),
   activity: () => ipcRenderer.invoke("desk:orb-activity"),
+  // Bubble voice, retry, clear, and Alt+Space launcher / fairy ring bridges.
+  voiceTalk: () => ipcRenderer.invoke("desk:orb-voice-talk"),
+  voiceSpeak: (text, agent) => ipcRenderer.invoke("desk:orb-voice-speak", String(text || ""), String(agent || "")),
+  voiceAutoSpeak: (on) => ipcRenderer.invoke("desk:orb-auto-speak", Boolean(on)),
+  onVoiceState: (fn) => on("orb:voice", fn),
+  retryAsk: () => ipcRenderer.invoke("desk:orb-retry"),
+  clearLine: () => ipcRenderer.invoke("desk:orb-clear-line"),
+  openLauncher: () => ipcRenderer.invoke("desk:orb-launcher"),
+  openRing: () => ipcRenderer.invoke("desk:orb-ring"),
+  toggleBody: () => ipcRenderer.invoke("desk:orb-toggle-body"),
   // Right click: a companion's menu (its card) or the orb's; a pick names an item id.
   fairyMenu: (id, agent) => ipcRenderer.invoke("desk:fairy-menu", String(id || ""), String(agent || "")),
   orbMenu: () => ipcRenderer.invoke("desk:orb-menu"),

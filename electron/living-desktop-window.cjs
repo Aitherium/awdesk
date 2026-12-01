@@ -36,7 +36,7 @@ const chatPopout = require("./chat-popout.cjs");
 //: overlay origin -- this webContents holds the host bearer, daemon relay and host-page
 //: planes (fromOverlay), so an allowed_hosts tenant stays browser/tray-only.
 let TENANT = deskTenant.currentTenant();
-let BASE_URL = process.env.LIVING_DESKTOP_URL || deskTenant.overlayBaseUrl(TENANT, "https://aitherium.com/");
+let BASE_URL = process.env.LIVING_DESKTOP_URL || deskTenant.overlayBaseUrl(TENANT, "https://aitherium.com/os/");
 const LOG_FILE = path.join(os.tmpdir(), "desk-living-desktop.log");
 
 /** `?mode=overlay` is Aitheros Online's OWN first-party overlay mode (Veil
@@ -249,17 +249,15 @@ function cursorOnChrome(win) {
   try { return cursorOverInteractive(); } catch { return false; }
 }
 
+let lastGhostKey = "";
 function applyGhostTick() {
   if (!isOpen() || !desktopWin.isVisible()) return;
-  if (!ghostMode || !transparentMode) {
-    if (ignoringMouse) {
-      ignoringMouse = false;
-      desktopWin.setIgnoreMouseEvents(false);
-    }
-    return;
-  }
+  const cursor = screen.getCursorScreenPoint();
+  const key = `${cursor.x},${cursor.y}|${hitState.reportedAt}|${pointProbe ? pointProbe.at : 0}|${forceInteractive ? 1 : 0}|${ghostMode ? 1 : 0}|${transparentMode ? 1 : 0}`;
+  if (key === lastGhostKey) return;
+  lastGhostKey = key;
   // Interact mode (toolkit.cjs, Ctrl+Alt+Y): the desk holds the mouse until Esc.
-  const shouldInteract = forceInteractive || cursorOverCompanion() || cursorOverInteractive();
+  const shouldInteract = forceInteractive || !ghostMode || !transparentMode || cursorOverCompanion() || cursorOverInteractive();
   const shouldIgnore = !shouldInteract;
   if (shouldIgnore !== ignoringMouse) {
     ignoringMouse = shouldIgnore;
@@ -273,16 +271,19 @@ let forceInteractive = false;
 /** toolkit.cjs interact mode: true = this overlay takes every click until it is turned off. */
 function setForceInteractive(on) {
   forceInteractive = Boolean(on);
-  try { applyGhostTick(); } catch { /* the 150 ms loop applies it */ }
+  lastGhostKey = "";
+  try { applyGhostTick(); } catch { /* the 60 ms loop applies it */ }
 }
 
 function startGhostLoop() {
+  lastGhostKey = "";
   startCompanionWatch(); // idempotent: it returns when its own timer exists
   if (ghostTimer) return;
-  ghostTimer = setInterval(applyGhostTick, 150);
+  ghostTimer = setInterval(applyGhostTick, 60);
 }
 
 function stopGhostLoop() {
+  lastGhostKey = "";
   if (ghostTimer) {
     clearInterval(ghostTimer);
     ghostTimer = null;

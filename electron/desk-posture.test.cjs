@@ -27,7 +27,7 @@ test("the owner looking into a customer workspace from his own box keeps the own
   const looking = deskPosture({ env: {}, tenant: { ...GARG, ownerSwitch: true } });
   assert.equal(looking.customer, false);
   assert.match(looking.reason, /owner's box, looking into garg\.aitherium\.com/);
-  assert.equal(looking.priority, "above");
+  assert.equal(looking.priority, "normal");
   assert.equal(looking.lendByDefault, true);
   // a real workspace install (no owner-switch) is still a customer desk, and the override still wins
   assert.equal(deskPosture({ env: {}, tenant: { ...GARG, ownerSwitch: false } }).customer, true);
@@ -50,17 +50,17 @@ test("a customer desk: normal priority, Chromium throttling on, Lend memory off,
   assert.equal(p.throttle, true);
   assert.equal(p.lendByDefault, false);
   const o = deskPosture({ env: {}, tenant: null });
-  assert.equal(o.priority, "above");
-  assert.equal(o.present, "software", "the owner's fleet box: measured stall-free under the fleet poller");
-  assert.equal(o.throttle, false);
+  assert.equal(o.priority, "normal");
+  assert.equal(o.present, "gpu", "owner defaults to GPU present too; DESK_PRESENT=software opts in");
+  assert.equal(o.throttle, true);
   assert.equal(o.lendByDefault, true);
 });
 
-test("process priority: a customer desk is left at normal unless DESK_PRIORITY=above asks", () => {
+test("process priority: both customer and owner stay at normal unless DESK_PRIORITY=above asks", () => {
   const customer = deskPosture({ env: {}, tenant: GARG });
   assert.equal(wantedPriority({}, customer), null);
   assert.equal(wantedPriority({ DESK_PRIORITY: "above" }, customer), os.constants.priority.PRIORITY_ABOVE_NORMAL);
-  assert.equal(wantedPriority({}), os.constants.priority.PRIORITY_ABOVE_NORMAL, "the owner's box is unchanged");
+  assert.equal(wantedPriority({}), os.constants.priority.PRIORITY_ABOVE_NORMAL, "no posture still allows default");
 });
 
 test("present policy: the posture's own ask reaches the GPU branch; DESK_PRESENT still wins", () => {
@@ -72,8 +72,8 @@ test("present policy: the posture's own ask reaches the GPU branch; DESK_PRESENT
     "an explicit software override still wins");
   assert.equal(presentPolicy({ env: { DESK_PRESENT: "gpu" }, platform: "win32", posture: customer }).present, "gpu");
   const owner = deskPosture({ env: {}, tenant: null });
-  assert.equal(presentPolicy({ env: {}, platform: "win32", posture: owner }).present, "software", "the owner's box is unchanged");
-  assert.equal(presentPolicy({ env: { DESK_PRESENT: "gpu" }, platform: "win32", posture: owner }).present, "gpu");
+  assert.equal(presentPolicy({ env: {}, platform: "win32", posture: owner }).present, "gpu");
+  assert.equal(presentPolicy({ env: { DESK_PRESENT: "software" }, platform: "win32", posture: owner }).present, "software");
   assert.equal(presentPolicy({ env: {}, platform: "win32" }).present, "gpu", "no posture: auto presents on the GPU");
 });
 

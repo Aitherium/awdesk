@@ -235,6 +235,23 @@ test("door 0 failing falls through to the other doors, and says why", async () =
   assert.match(m.error, /502/);
 });
 
+test("door 0: a 502/503 on bonsai2-27b-5090 falls back once to bonsai-4b-5090", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbvis-fb-"));
+  const file = path.join(dir, "s.png");
+  fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const tried = [];
+  const r = await vision.askViaScheduler(file, "what is on my screen?", {
+    postJson: async (_url, payload) => {
+      tried.push(payload.model);
+      if (payload.model === "bonsai2-27b-5090") return { status: 503, body: "" };
+      return { status: 200, body: JSON.stringify({ model: payload.model, choices: [{ message: { content: "Fallback 4B answer." } }] }) };
+    },
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.text, "Fallback 4B answer.");
+  assert.deepEqual(tried, ["bonsai2-27b-5090", "bonsai-4b-5090"]);
+});
+
 test("the first Bonsai lane to answer wins the race, and the loser is aborted", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbvis-"));
   const file = path.join(dir, "s.png");

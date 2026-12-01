@@ -80,6 +80,26 @@ test("prefixes and ordinary words are never verbs", () => {
   }
 });
 
+test("screen, region, voice, and fairy Alt+Space verbs wire directly into vision, voice, and fairies", () => {
+  const sc = verbRows(parseDeskVerb("screen"));
+  assert.equal(actionOf(sc.rows).id, "orb.ask-screen");
+  assert.equal(parseDeskVerb("screen recorder"), null, "ordinary searches stay searches");
+
+  const rg = verbRows(parseDeskVerb("region"));
+  assert.deepEqual(actionOf(rg.rows), { type: "orb", verb: "ask-region" });
+
+  const vo = verbRows(parseDeskVerb("voice"));
+  assert.equal(actionOf(vo.rows).id, "voice.talk");
+  assert.equal(actionOf(verbRows(parseDeskVerb("mic mute")).rows).id, "voice.mute");
+
+  const fa = verbRows(parseDeskVerb("fairy"));
+  assert.deepEqual(actionOf(fa.rows), { type: "orb", verb: "open" });
+  const fd = verbRows(parseDeskVerb("fairy demi"));
+  assert.deepEqual(actionOf(fd.rows), { type: "orb", verb: "open", arg: "demi" });
+  const fg = verbRows(parseDeskVerb("fairies gather"));
+  assert.deepEqual(actionOf(fg.rows), { type: "orb-view", mode: "gather" });
+});
+
 test("verbGroup strips actions from what the page sees", () => {
   const v = parseDeskVerb("draw");
   const g = verbGroup(v, verbRows(v).rows);

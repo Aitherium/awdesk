@@ -24,7 +24,10 @@ const path = require("node:path");
 const PHONE_PORT = 47937;
 const APP_COMPONENT = "com.aitherium.aither/.MainActivity";
 const LINK_URL = "https://app.aitherium.com/?app=control&tab=pc";
-const SERIAL = /^[A-Za-z0-9._:-]{1,64}$/;
+const SERIAL = /^[A-Za-z0-9._:-]{1,96}$/;
+const HOST_PORT = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[A-Za-z0-9.-]+):\d{2,5}$/;
+const PAIR_CODE = /^\d{6}$/;
+const PKG_NAME = /^[A-Za-z][A-Za-z0-9_.]*$/;
 /** Single-quoted on the device's sh, so only characters that need no escaping. */
 const SAFE_URL = /^https:\/\/app\.aitherium\.com\/[A-Za-z0-9/?=&._-]{0,200}$/;
 const POLL_MS = 3000;
@@ -51,11 +54,26 @@ function resolveAdb(env = process.env, exists = fs.existsSync, readdir = fs.read
 }
 
 /**
- * The only adb argv this desk runs. kind: devices | reverse | unreverse | launch | screencap.
- * Throws on any other kind, a bad serial, a bad port or a URL outside app.aitherium.com.
+ * The only adb argv this desk runs. kind: devices | reverse | unreverse | launch |
+ * screencap | connect | disconnect | pair | open-pkg.
+ * Throws on any other kind, a bad serial, a bad port or an unsafe argument.
  */
-function adbArgv(kind, { serial = "", pcPort = 0, url = LINK_URL } = {}) {
+function adbArgv(kind, { serial = "", pcPort = 0, url = LINK_URL, hostPort = "", code = "", pkg = "" } = {}) {
   if (kind === "devices") return ["devices", "-l"];
+  if (kind === "mdns") return ["mdns", "services"];
+  if (kind === "connect") {
+    if (!HOST_PORT.test(String(hostPort))) throw new Error("bad host:port");
+    return ["connect", String(hostPort)];
+  }
+  if (kind === "disconnect") {
+    if (!HOST_PORT.test(String(hostPort))) throw new Error("bad host:port");
+    return ["disconnect", String(hostPort)];
+  }
+  if (kind === "pair") {
+    if (!HOST_PORT.test(String(hostPort))) throw new Error("bad host:port");
+    if (!PAIR_CODE.test(String(code))) throw new Error("bad pairing code");
+    return ["pair", String(hostPort), String(code)];
+  }
   if (!SERIAL.test(String(serial))) throw new Error("bad serial");
   if (kind === "reverse") {
     if (!Number.isInteger(pcPort) || pcPort < 1024 || pcPort > 65535) throw new Error("bad port");
@@ -67,6 +85,10 @@ function adbArgv(kind, { serial = "", pcPort = 0, url = LINK_URL } = {}) {
     // adb joins shell args into ONE device command line: the URL is single-quoted there.
     return ["-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW",
       "-n", APP_COMPONENT, "-d", `'${url}'`];
+  }
+  if (kind === "open-pkg") {
+    if (!PKG_NAME.test(String(pkg))) throw new Error("bad package");
+    return ["-s", serial, "shell", "monkey", "-p", String(pkg), "-c", "android.intent.category.LAUNCHER", "1"];
   }
   if (kind === "screencap") return ["-s", serial, "exec-out", "screencap", "-p"];
   throw new Error(`adb ${kind} is not allowed`);
@@ -80,21 +102,31 @@ function isUsbSerial(serial, { allowEmulator = false } = {}) {
   return true;
 }
 
+/** A paired wireless/LAN/Tailnet ADB phone (`host:port` or Android 11+ `_adb-tls-connect._tcp`). */
+function isWirelessSerial(serial) {
+  if (!SERIAL.test(serial)) return false;
+  return /:\d+$/.test(serial) || serial.includes("._adb-tls-") || serial.includes("_adb._tcp");
+}
+
 /**
- * `adb devices -l` -> [{serial, state, model}] for USB phones. state is adb's word:
- * device (debugging allowed), unauthorized (the phone is asking), offline, ...
+ * `adb devices -l` -> [{serial, state, model, transport}] for phones.
+ * By default USB only; pass `allowWireless: true` to also include live (`device`)
+ * Wi-Fi / Tailnet ADB phones (offline ghosts are never returned as wireless phones).
  */
 function parseDevices(text, opts = {}) {
   const out = [];
   for (const line of String(text || "").split(/\r?\n/)) {
     const [serial, state, ...rest] = line.trim().split(/\s+/);
     if (!serial || !state || serial === "List" || serial.startsWith("*")) continue;
-    if (!isUsbSerial(serial, opts)) continue;
+    const usb = isUsbSerial(serial, opts);
+    const wireless = !usb && Boolean(opts.allowWireless) && isWirelessSerial(serial) && state === "device";
+    if (!usb && !wireless) continue;
     const model = /(?:^|\s)model:(\S+)/.exec(rest.join(" "));
     out.push({
       serial,
       state: state === "no" ? "no-permissions" : state,
       model: model ? model[1].replace(/_/g, " ").replace(/[^\w .-]/g, "").slice(0, 40) : "Android phone",
+      transport: wireless ? "wifi" : "usb",
     });
   }
   return out;
@@ -120,17 +152,35 @@ function run(execFileImpl, bin, argv, timeoutMs = 10_000) {
  * (or one's state) changes. Returns {stop, phones, reverse, unreverse, launch}.
  */
 function createPhoneUsb({ execFileImpl = execFile, bin = resolveAdb(), env = process.env,
-  onChange = () => {}, setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout, pollMs = POLL_MS } = {}) {
+  onChange = () => {}, setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout, pollMs = POLL_MS,
+  allowWireless = false } = {}) {
   const allowEmulator = env.AWDESK_PHONE_ALLOW_EMULATOR === "1";
   let phones = new Map();
   let timer = null;
   let stopped = false;
   let adbMissing = false;
+  let lastMdnsAt = 0;
 
   const adb = (kind, opts) => run(execFileImpl, bin, adbArgv(kind, opts));
 
+  async function tryMdnsAutoConnect() {
+    if (!allowWireless) return;
+    const now = Date.now();
+    if (now - lastMdnsAt < 10_000) return;
+    lastMdnsAt = now;
+    try {
+      const m = await adb("mdns");
+      if (!m.ok || !m.stdout) return;
+      const { parseMdnsServices } = require("./phone-qr.cjs");
+      const svcs = parseMdnsServices(m.stdout).filter((s) => s.type.includes("_adb-tls-connect"));
+      for (const s of svcs.slice(0, 2)) {
+        await adb("connect", { hostPort: s.hostPort });
+      }
+    } catch { /* best-effort wireless auto-connect */ }
+  }
+
   async function pollOnce() {
-    const r = await adb("devices");
+    let r = await adb("devices");
     if (!r.ok) {
       adbMissing = Boolean(r.error && r.error.code === "ENOENT");
       if (phones.size) {
@@ -141,7 +191,15 @@ function createPhoneUsb({ execFileImpl = execFile, bin = resolveAdb(), env = pro
       return;
     }
     adbMissing = false;
-    const next = new Map(parseDevices(r.stdout, { allowEmulator }).map((p) => [p.serial, p]));
+    let parsed = parseDevices(r.stdout, { allowEmulator, allowWireless });
+    // If no device is attached yet and wireless ADB is enabled, auto-connect any
+    // already-paired phone advertising `_adb-tls-connect._tcp` on the LAN.
+    if (allowWireless && parsed.length === 0) {
+      await tryMdnsAutoConnect();
+      const r2 = await adb("devices");
+      if (r2.ok) parsed = parseDevices(r2.stdout, { allowEmulator, allowWireless });
+    }
+    const next = new Map(parsed.map((p) => [p.serial, p]));
     const added = [...next.values()].filter((p) => {
       const was = phones.get(p.serial);
       return !was || was.state !== p.state;
@@ -169,6 +227,11 @@ function createPhoneUsb({ execFileImpl = execFile, bin = resolveAdb(), env = pro
     reverse: (serial, pcPort) => adb("reverse", { serial, pcPort }),
     unreverse: (serial) => adb("unreverse", { serial }),
     launch: (serial, url = LINK_URL) => adb("launch", { serial, url }),
+    openPackage: (serial, pkg) => adb("open-pkg", { serial, pkg }),
+    connect: (hostPort) => adb("connect", { hostPort }),
+    disconnect: (hostPort) => adb("disconnect", { hostPort }),
+    pair: (hostPort, code) => adb("pair", { hostPort, code }),
+    adbBin: () => bin,
     /** The phone's screen as PNG bytes: {ok, png} (the owner asked; nothing polls this). */
     async screencap(serial) {
       const r = await runBinary(execFileImpl, bin, adbArgv("screencap", { serial }));
@@ -184,5 +247,5 @@ function createPhoneUsb({ execFileImpl = execFile, bin = resolveAdb(), env = pro
 }
 
 module.exports = {
-  APP_COMPONENT, LINK_URL, PHONE_PORT, adbArgv, createPhoneUsb, isUsbSerial, parseDevices, resolveAdb,
+  APP_COMPONENT, LINK_URL, PHONE_PORT, adbArgv, createPhoneUsb, isUsbSerial, isWirelessSerial, parseDevices, resolveAdb,
 };

@@ -242,10 +242,12 @@ test("an auth failure names the bearer mint tool", () => {
   assert.match(f.remedy, /mint_session_bearer/);
 });
 
-test("an unavailable vision lane points at the status endpoint", () => {
-  const f = core.classifyVisionFailure("vision lane unavailable: model returned no analysis");
+test("an unavailable vision lane points at the status endpoint and strips trailing JSON blobs", () => {
+  const f = core.classifyVisionFailure('vision lane unavailable: no local vision lane answered -- bonsai2: HTTP 503: {"id":"chatcmpl-123');
   assert.equal(f.code, "no-provider");
   assert.match(f.remedy, /8084\/status/);
+  assert.doesNotMatch(f.text, /chatcmpl/);
+  assert.match(f.text, /HTTP 503$/);
 });
 
 test("a timeout warns about the cold load and the provider table", () => {
@@ -300,7 +302,7 @@ test("a bubble is never placed off-screen when the orb is in a negative-origin d
 // ── state file ──────────────────────────────────────────────────────────────
 
 test("a saved state is small and sanitized; junk costs settings, not a launch", () => {
-  const off = { tenantCompanion: false, companionsV: 0, swarm: false, cluster: true, reducedMotion: false, neurons: false, follow: true, swarmView: require("./fairy-control.cjs").normalizeView(null), drop: { mode: "pin", seconds: 10 }, dropBy: {}, desktopRing: true, ringAt: "centre", card: { pin: false, mode: "open", idleSeconds: 60, x: null, y: null, corner: null, width: 420, height: 188, fit: true } };
+  const off = { autoSpeak: false, tenantCompanion: false, companionsV: 0, swarm: false, cluster: true, reducedMotion: false, neurons: false, follow: true, swarmView: require("./fairy-control.cjs").normalizeView(null), drop: { mode: "pin", seconds: 10 }, dropBy: {}, desktopRing: true, ringAt: "centre", card: { pin: false, mode: "open", idleSeconds: 60, x: null, y: null, corner: null, width: 420, height: 188, fit: true } };
   // Hidden by default (owner 2026-11-13): no file, or a file that never said "visible".
   assert.deepEqual(core.sanitizeState(null), { visible: false, pinned: false, x: null, y: null, freeRoam: false, sounds: true, muteUntil: 0, ownerHid: false, ownerHidIds: [], ...off });
   assert.deepEqual(core.sanitizeState({ visible: false, x: "12.7", y: 400 }), { visible: false, pinned: false, x: 13, y: 400, freeRoam: false, sounds: true, muteUntil: 0, ownerHid: false, ownerHidIds: [], ...off });

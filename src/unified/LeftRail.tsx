@@ -44,6 +44,11 @@ interface LeftRailProps {
   onClearDownloads?: () => void;
   onToggleAvatarRenderer: () => void;
   onSelectVrm: (vrmId: string) => void;
+  fairiesVisible?: boolean;
+  livingDesktopOverlayOpen?: boolean;
+  onToggleFairies?: () => void;
+  onOpenFairyRing?: () => void;
+  onToggleLivingDesktopOverlay?: () => void;
 }
 
 function formatAge(ts: number): string {
@@ -85,6 +90,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onClearDownloads,
   onToggleAvatarRenderer,
   onSelectVrm,
+  fairiesVisible = false,
+  livingDesktopOverlayOpen = false,
+  onToggleFairies,
+  onOpenFairyRing,
+  onToggleLivingDesktopOverlay,
 }) => {
   const [section, setSection] = useState<'conversations' | 'sessions' | 'automations' | 'swarms' | 'library' | 'projects'>(
     initialSection,
@@ -324,6 +334,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           {(quickWorkspaces.length > 0
             ? quickWorkspaces
             : [
+                { slug: '', name: 'AitherOS Living Desktop · aitherium.com', url: 'https://aitherium.com/', accent: '#00e5ff' },
                 { slug: '', name: 'AitherNet · aithr.net', url: 'https://aithr.net', accent: '#7c8cff' },
                 { slug: 'garg', name: 'GargBot · garg.aitherium.com', url: 'https://garg.aitherium.com/', accent: '#e05254' },
               ]
@@ -340,11 +351,41 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               <span className="ab-rail__conv-age">{ws.slug || 'Home'}</span>
             </button>
           ))}
-          <div className="ab-rail__section-title">Surfaces &amp; Avatar</div>
+          <div className="ab-rail__section-title">Surfaces, Fairies &amp; Avatar</div>
           <button type="button" className="ab-rail__conv" onClick={() => onMorph('desktop')}>
-            <span className="ab-rail__conv-title">Blow Up → Full App View</span>
+            <span className="ab-rail__conv-title">AitherOS Living Desktop</span>
             <span className="ab-rail__conv-age">Alt+3</span>
           </button>
+          {!customer && onToggleLivingDesktopOverlay && (
+            <button
+              type="button"
+              className={`ab-rail__conv ${livingDesktopOverlayOpen ? 'is-active' : ''}`}
+              onClick={onToggleLivingDesktopOverlay}
+            >
+              <span className="ab-rail__conv-title">
+                Transparent Overlay ({livingDesktopOverlayOpen ? 'On' : 'Off'})
+              </span>
+              <span className="ab-rail__conv-age">Ctrl+Shift+D</span>
+            </button>
+          )}
+          {!customer && onToggleFairies && (
+            <button
+              type="button"
+              className={`ab-rail__conv ${fairiesVisible ? 'is-active' : ''}`}
+              onClick={onToggleFairies}
+            >
+              <span className="ab-rail__conv-title">
+                ✦ Desktop Fairies ({fairiesVisible ? 'On' : 'Off'})
+              </span>
+              <span className="ab-rail__conv-age">Toggle</span>
+            </button>
+          )}
+          {!customer && onOpenFairyRing && (
+            <button type="button" className="ab-rail__conv" onClick={onOpenFairyRing}>
+              <span className="ab-rail__conv-title">✦ Open Fairy Radial Ring</span>
+              <span className="ab-rail__conv-age">Ring</span>
+            </button>
+          )}
           <button type="button" className="ab-rail__conv" onClick={() => onMorph('avatar')}>
             <span className="ab-rail__conv-title">Shrink → Avatar + Rail</span>
             <span className="ab-rail__conv-age">Alt+1</span>

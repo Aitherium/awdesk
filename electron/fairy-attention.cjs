@@ -738,6 +738,56 @@ function flutterOffset(nowMs, level) {
   };
 }
 
+const CARD_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
+const GH_ISSUE_RE = /^https?:\/\/github\.com\/[^/]+\/[^/]+\/(issues|pull)\/(\d+)(?:[/?#].*)?$/i;
+
+function labelForCardUrl(url, prefix = "") {
+  const gh = GH_ISSUE_RE.exec(url);
+  if (gh) return `${gh[1].toLowerCase() === "pull" ? "PR" : "Issue"} #${gh[2]} ↗`;
+  const cleanPrefix = String(prefix || "").replace(/[:\s]+$/, "").trim();
+  if (cleanPrefix && cleanPrefix.length <= 20) {
+    return `${cleanPrefix.charAt(0).toUpperCase()}${cleanPrefix.slice(1)} ↗`;
+  }
+  try {
+    return `${new URL(url).hostname.replace(/^www\./, "")} ↗`;
+  } catch {
+    return "Open link ↗";
+  }
+}
+
+/**
+ * Extract clickable http(s) links from a card's facts and summary so the fairy
+ * whisper can surface direct links (e.g. `Issue #19465 ↗`) without forcing the
+ * owner to open "Show details". GitHub issues/PRs sort first; max 3 links.
+ */
+function cardLinks(card) {
+  if (!card || lower(card.kind) === "credential") return [];
+  const seen = new Set();
+  const out = [];
+  const scan = (raw, allowPrefix) => {
+    const text = String(raw || "");
+    if (!text) return;
+    let m;
+    CARD_URL_RE.lastIndex = 0;
+    while ((m = CARD_URL_RE.exec(text)) !== null) {
+      const url = m[0].replace(/[.,;:!?]+$/, "");
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      const before = allowPrefix ? text.slice(0, m.index).trim() : "";
+      const prefix = /^[A-Za-z][A-Za-z0-9 _-]{0,18}:$/.test(before) ? before : "";
+      const priority = GH_ISSUE_RE.test(url) ? 0 : 1;
+      out.push({ url, label: labelForCardUrl(url, prefix), priority });
+    }
+  };
+  for (const f of Array.isArray(card.facts) ? card.facts : []) {
+    if (typeof f === "string") scan(f, true);
+  }
+  scan(card.summary, false);
+  scan(card.detail, false);
+  out.sort((a, b) => a.priority - b.priority);
+  return out.slice(0, 3).map(({ url, label }) => ({ url, label }));
+}
+
 /** What the whisper shows: the card's own options (max 3), never invented ones. */
 function whisperView(decision, nowMs = Date.now()) {
   if (!decision || !decision.card) return null;
@@ -782,6 +832,7 @@ function whisperView(decision, nowMs = Date.now()) {
       .filter((f) => !(choices.length && CHOICE_FACT_RE.test(f.trim())))
       .slice(0, 4)
       .map((f) => clip(f.trim(), 220)),
+    links: kind === "credential" ? [] : cardLinks(card),
     options,
     credential: kind === "credential",
     more: Math.max(0, Number(decision.more) || 0),
@@ -926,6 +977,7 @@ module.exports = {
   sanitizeMems,
   nudgePlacement,
   flutterOffset,
+  cardLinks,
   whisperView,
   chimePattern,
   chatContext,

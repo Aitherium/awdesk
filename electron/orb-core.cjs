@@ -312,9 +312,17 @@ function interpretGatewayAnswer(result) {
  * @param {{gateway?: {active?: string}}} [ctx]
  * @returns {{code: string, title: string, text: string, remedy: string}}
  */
+function sanitizeVisionError(message) {
+  const raw = String(message || "").trim();
+  if (!raw) return "no reason was given";
+  // Strip raw trailing JSON fragments (e.g. `HTTP 503: {"id":"chatcmpl-...`) so the
+  // bubble never displays ugly truncated JSON payloads in place of a readable sentence.
+  return raw.replace(/:\s*\{[\s\S]*$/, "").replace(/\s+/g, " ").trim() || raw;
+}
+
 function classifyVisionFailure(message, ctx = {}) {
   const raw = String(message || "").trim();
-  const text = raw || "no reason was given";
+  const text = sanitizeVisionError(raw);
   const gateway = ctx.gateway && ctx.gateway.active ? ` (gateway ${ctx.gateway.active})` : "";
   // Measured 2026-11-02 on the owner's box: the MCP gateway resolves
   // PerceptionMedia to http:// while the service serves TLS, so the socket
@@ -494,6 +502,8 @@ function sanitizeState(raw) {
     freeRoam: src.freeRoam === true,
     // The fairy chimes when it nudges (owner 2026-11-08), on unless turned off.
     sounds: src.sounds !== false,
+    // Speak bubble answers aloud automatically (toggled right in the Ask bubble).
+    autoSpeak: src.autoSpeak === true,
     // The swarm of agent fairies around the orb: off unless asked for (owner 2026-11-13).
     swarm: src.swarm === true,
     // The fairy CLUSTER (fairy-cluster.cjs, owner 2026-11-16: "the cluster of fairies

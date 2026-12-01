@@ -54,7 +54,7 @@ const SIZE = Object.freeze({ width: 760, height: 480 });
 const FOCUS_CHECK_MS = 90;
 
 /** How often the physical key state is read while a press is pending. */
-const KEYS_POLL_MS = 35;
+const KEYS_POLL_MS = 20;
 /** A stuck key-state read is abandoned for the old focus path after this long. */
 const KEYS_MAX_MS = 8_000;
 
@@ -352,24 +352,53 @@ function createLauncher({
     send("launcher:focus");
   }
 
-  /** The HOLD outcome: the ONE ring takes over; its renderer reports the keyup. */
+  /** The HOLD outcome: the ONE ring takes over; its renderer reports the keyup, and
+   *  when physical keyState is available we also watch for key-up directly so Windows
+   *  Alt-key focus lock can never wedge the ring open after release. */
+  function startRadialReleasePoll() {
+    if (typeof keyState !== "function") return;
+    if (pressPoll) { clearInterval(pressPoll); pressPoll = null; }
+    let busy = false;
+    let sawDown = false;
+    pressPoll = setInterval(() => {
+      if (phase !== "radial-hold" || busy) return;
+      busy = true;
+      Promise.resolve()
+        .then(() => keyState())
+        .catch(() => null)
+        .then((keys) => {
+          busy = false;
+          if (phase !== "radial-hold" || !keys) return;
+          const down = keys.space === true || keys.alt === true;
+          if (down) { sawDown = true; return; }
+          if (sawDown) {
+            clearTimers();
+            release();
+          }
+        });
+    }, Math.max(15, Number(pollMs) || KEYS_POLL_MS));
+    if (pressPoll && typeof pressPoll.unref === "function") pressPoll.unref();
+  }
+
   function enterRadial() {
     clearTimers();
     phase = "radial-hold";
     if (typeof onHoldStart === "function") { try { onHoldStart(); } catch { /* voice optional */ } }
     if (alive()) win.hide();
     const done = () => {
+      clearTimers();
       phase = "idle"; lastPressAt = pressAt; releasedAt = now();
       if (typeof onHoldEnd === "function") { try { onHoldEnd(); } catch { /* voice optional */ } }
     };
     const fallback = () => {
       // No ring renderer (or it refused): end the hold and be a launcher.
+      clearTimers();
       if (typeof onHoldEnd === "function") { try { onHoldEnd(); } catch { /* voice optional */ } }
       phase = "idle";
       showAtCursor();
       enterLauncher();
     };
-    // The ONE ring: the fairy flies to the screen centre and the ring opens around it.
+    // The ONE ring: the fairy snaps to the ring anchor and the ring opens around it.
     if (typeof openRing === "function") {
       let verdict;
       try {
@@ -378,9 +407,14 @@ function createLauncher({
         verdict = null;
       }
       if (verdict && typeof verdict.then === "function") {
-        verdict.then((r) => { if (!r || r.ok === false) fallback(); }).catch(fallback);
+        verdict.then((r) => {
+          if (!r || r.ok === false) fallback();
+          else if (phase === "radial-hold") startRadialReleasePoll();
+        }).catch(fallback);
       } else if (!verdict || verdict.ok === false) {
         fallback();
+      } else {
+        startRadialReleasePoll();
       }
       return;
     }
@@ -390,6 +424,7 @@ function createLauncher({
       onDone: done,
     });
     if (!opened || !opened.ok) fallback();
+    else startRadialReleasePoll();
   }
 
   /**
@@ -856,7 +891,7 @@ function createLauncher({
     verbActions.clear();
     for (const r of rows) verbActions.set(r.key, r.action);
     const group = verbs.verbGroup(v, rows);
-    if (v.bare && ["draw", "board", "canvas", "pins"].includes(v.verb)) return { extraGroup: group, status };
+    if (v.bare && ["draw", "board", "canvas", "pins", "screen", "region", "voice", "fairy"].includes(v.verb)) return { extraGroup: group, status };
     return { ok: true, token, mode: "all", term: v.arg, phase: "idle", groups: group ? core.capGroups([group]) : [], status };
   }
 
@@ -926,6 +961,8 @@ function createLauncher({
     else if (action.type === "browse") verdict = require("./pins-window.cjs").openInBrowser(action.url);
     else if (action.type === "pin-show") verdict = require("./pins-window.cjs").showPin(action.id);
     else if (action.type === "pin-close") verdict = require("./pins-window.cjs").closePin(action.id);
+    else if (action.type === "orb") verdict = await require("./orb-window.cjs").run(action.verb, { arg: action.arg });
+    else if (action.type === "orb-view") verdict = { ok: true, view: require("./orb-window.cjs").setView({ mode: action.mode }) };
     else return { ok: false, error: `1 verb row has an unknown action ${action.type}` };
     const bad = sw.failureOf(verdict, "desk action");
     if (bad) return { ok: false, error: bad };

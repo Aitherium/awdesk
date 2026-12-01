@@ -559,6 +559,11 @@ function startHelper() {
     if (helper === g) helper = null;
     try { fs.unlinkSync(file); } catch { /* temp file already gone */ }
   };
+  for (const stream of [child.stdin, child.stdout]) {
+    if (stream && typeof stream.on === "function") {
+      stream.on("error", (error) => dead(String((error && error.message) || error || "pipe error")));
+    }
+  }
   child.on("error", (error) => dead(String((error && error.message) || error)));
   child.on("exit", (code) => dead(`helper exited (${code})`));
   helper = g;
@@ -656,13 +661,20 @@ function request(line, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
         stopHelperIfCurrent(g);
       }, timeoutMs);
       g.waiters.push(waiter);
-      try {
-        g.child.stdin.write(`${line}\n`);
-      } catch {
+      const failWrite = () => {
         clearTimeout(timer);
         detach();
         finish({ ok: false, error: "the Windows audio helper is gone" });
         stopHelperIfCurrent(g);
+      };
+      if (!g.child || !g.child.stdin || g.child.stdin.destroyed || g.child.exitCode != null) {
+        failWrite();
+        return;
+      }
+      try {
+        g.child.stdin.write(`${line}\n`, (err) => { if (err) failWrite(); });
+      } catch {
+        failWrite();
       }
     });
   };

@@ -291,10 +291,22 @@ function createQuickMenu({ electron, registry, run, runExtra = null, ids = ITEM_
     return pageSlices(registry, { page, pages: activePages });
   }
 
+  /** Build the current menu payload once so open/showPage push it directly (0 extra IPC hop). */
+  function buildPayload() {
+    if (mode === "radial") {
+      return {
+        ok: true, mode, hold, page, pages: activePages.map((p) => ({ id: p.id, label: p.label })),
+        slices: slicesForPage(),
+        radius: RADIAL.radius, item: RADIAL.item, deadZonePx: RADIAL.deadZonePx, size: RADIAL.size,
+      };
+    }
+    return { ok: true, mode: "grid", items: availableItems(registry) };
+  }
+
   /** Repaint the SAME open ring on another page (a page door is not an exit). */
   function showPage(next) {
     page = Math.min(Math.max(0, Math.trunc(Number(next) || 0)), activePages.length - 1);
-    if (win && win.webContents && typeof win.webContents.send === "function") win.webContents.send("quick:refresh");
+    if (win && win.webContents && typeof win.webContents.send === "function") win.webContents.send("quick:refresh", buildPayload());
     return { ok: true, page };
   }
 
@@ -323,14 +335,7 @@ function createQuickMenu({ electron, registry, run, runExtra = null, ids = ITEM_
     wired = true;
     ipcMain.handle("quick:items", (event) => {
       if (!fromMenu(event)) return { ok: false, reason: "not the quick menu" };
-      if (mode === "radial") {
-        return {
-          ok: true, mode, hold, page, pages: activePages.map((p) => ({ id: p.id, label: p.label })),
-          slices: slicesForPage(),
-          radius: RADIAL.radius, item: RADIAL.item, deadZonePx: RADIAL.deadZonePx, size: RADIAL.size,
-        };
-      }
-      return { ok: true, mode: "grid", items: availableItems(registry) };
+      return buildPayload();
     });
     ipcMain.handle("quick:run", (event, rawId) => {
       if (!fromMenu(event)) return { ok: false, reason: "not the quick menu" };
@@ -374,6 +379,7 @@ function createQuickMenu({ electron, registry, run, runExtra = null, ids = ITEM_
       webPreferences: {
         preload: path.join(__dirname, "quick-menu-preload.cjs"),
         contextIsolation: true, nodeIntegration: false, sandbox: true,
+        backgroundThrottling: false,
       },
     });
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -410,10 +416,10 @@ function createQuickMenu({ electron, registry, run, runExtra = null, ids = ITEM_
     win.setBounds(bounds);
     shownAt = now();
     if (win.isVisible()) { hide(); return { ok: true, closed: true }; }
+    if (win.webContents && !win.webContents.isLoading()) win.webContents.send("quick:refresh", buildPayload());
     win.show();
     try { win.setAlwaysOnTop(true, "screen-saver"); win.moveTop(); } catch { /* older Electron */ }
     win.focus();
-    if (win.webContents && !win.webContents.isLoading()) win.webContents.send("quick:refresh");
     return { ok: true, bounds };
   }
 
@@ -442,10 +448,10 @@ function createQuickMenu({ electron, registry, run, runExtra = null, ids = ITEM_
     center = box.center;
     win.setBounds({ x: box.x, y: box.y, width: box.width, height: box.height });
     shownAt = now();
+    if (win.webContents && !win.webContents.isLoading()) win.webContents.send("quick:refresh", buildPayload());
     win.show();
     try { win.setAlwaysOnTop(true, "screen-saver"); win.moveTop(); } catch { /* older Electron */ }
     win.focus();
-    if (win.webContents && !win.webContents.isLoading()) win.webContents.send("quick:refresh");
     return { ok: true, bounds: box, page, slices: slices.map((s) => s.id) };
   }
 

@@ -42,6 +42,12 @@ const { createAdblock } = require("../browser-adblock.cjs");
 const { createBridgeServer, DEFAULT_PORT: DEFAULT_BRIDGE_PORT } = require("../bridge-server.cjs");
 const { getWidevine } = require("../browser-widevine.cjs");
 const decisionCards = require("../decision-cards.cjs");
+const orbWindow = require("../orb-window.cjs");
+const fairyQueueWindow = require("../fairy-queue-window.cjs");
+const livingDesktopWindow = require("../living-desktop-window.cjs");
+const harnessRelay = require("../harness-relay.cjs");
+const browserPolicy = require("../browser-policy.cjs");
+const { createLocalNode } = require("../local-node.cjs");
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const IS_SMOKE = process.argv.includes("--smoke");
@@ -57,10 +63,15 @@ let voiceBridge = null;
 let stores = null;
 let bridgeServer = null;
 let bridgePort = null;
+let localNode = null;
+let fairiesStarted = false;
+let lastAwshSessions = [];
+let lastSwarmsSnapshot = { ok: false, offline: true, swarms: [], fairies: [] };
 let widevinePhase = "idle";
 let activeDrag = null;
 let activeResize = null;
 let decisionPollTimer = null;
+let deskHeartbeatStop = null;
 
 function activeDisplayWorkArea() {
   try {
@@ -110,10 +121,27 @@ function broadcastState() {
   if (tabManager) tabManager.syncLayout(layout);
 
   const mem = appMemoryStats();
+  const livingDesktopUrl = tenantCtx?.customer
+    ? tenantCtx.homeUrl
+    : morphState.livingDesktopUrlForShell(state.livingDesktopShell);
+  const fairiesVisible = fairiesStarted
+    ? (() => {
+        try { return Boolean(orbWindow.orbVisible()); } catch { return false; }
+      })()
+    : false;
+  const livingDesktopOverlayOpen = (() => {
+    try { return Boolean(livingDesktopWindow.isOpen()); } catch { return false; }
+  })();
   const payload = {
     mode: state.mode,
     previousMode: state.previousMode,
     homeUrl: state.homeUrl,
+    livingDesktopUrl,
+    livingDesktopShell: state.livingDesktopShell || "default",
+    livingDesktopShells: morphState.LIVING_DESKTOP_SHELLS,
+    livingDesktopOverlayOpen,
+    fairiesEnabled: state.fairiesEnabled !== false,
+    fairiesVisible,
     avatarRenderer: state.avatarRenderer,
     selectedVrm: state.selectedVrm,
     layout: state.layout,
@@ -246,7 +274,20 @@ function buildTray() {
       : [
           { label: "Avatar Mode (Alt+1)", click: () => { mainWindow?.show(); applyMode("avatar"); } },
           { label: "Workbench — AitherBrowser (Alt+2)", click: () => { mainWindow?.show(); applyMode("workbench"); } },
-          { label: "Living Desktop — aithr.net (Alt+3)", click: () => { mainWindow?.show(); applyMode("desktop"); } },
+          { label: "AitherOS Living Desktop (Alt+3)", click: () => { mainWindow?.show(); applyMode("desktop"); } },
+          {
+            label: "Transparent Living Desktop Overlay (Ctrl+Shift+D)",
+            click: () => toggleLivingDesktopOverlay(),
+          },
+          { type: "separator" },
+          { label: "Toggle Floating Fairies", click: () => toggleFairies() },
+          {
+            label: "Open Fairy Radial Ring",
+            click: () => {
+              if (!fairiesStarted) startFairiesRuntime();
+              try { orbWindow.showOrb(); orbWindow.openRing({ hold: false }); } catch { /* ignore */ }
+            },
+          },
           { type: "separator" },
           { label: "Quit AitherBrowser", click: () => app.quit() },
         ];
@@ -259,11 +300,220 @@ function buildTray() {
   } catch { /* tray optional in headless CI */ }
 }
 
+function currentFairyClusterSnapshot() {
+  const decisions = agentBridge ? agentBridge.listDecisions() : { cards: [] };
+  const cluster = agentBridge
+    ? agentBridge.buildFairyCluster({
+        decisions: decisions.cards || [],
+        awshSessions: lastAwshSessions,
+        swarms: lastSwarmsSnapshot.swarms || [],
+      })
+    : { total: 0, hidden: 0, label: "", entries: [] };
+  const desktopVisible = fairiesStarted
+    ? (() => {
+        try { return Boolean(orbWindow.orbVisible()); } catch { return false; }
+      })()
+    : false;
+  return { ...cluster, desktopVisible };
+}
+
+function syncFairiesRuntime() {
+  if (!fairiesStarted || !agentBridge) return;
+  try {
+    const rawQueue = decisionCards.bridgeQueue();
+    const rawCards = Array.isArray(rawQueue?.cards) ? rawQueue.cards : [];
+    if (typeof orbWindow.setAttentionCards === "function") {
+      orbWindow.setAttentionCards(rawCards, rawCards);
+    }
+    if (typeof orbWindow.setClusterSessions === "function") {
+      orbWindow.setClusterSessions([lastAwshSessions], { ok: true });
+    }
+    if (typeof orbWindow.setPresence === "function" && Array.isArray(lastSwarmsSnapshot?.swarms)) {
+      const presenceRows = lastSwarmsSnapshot.swarms.flatMap((s) =>
+        Array.isArray(s?.members)
+          ? s.members.map((m) => ({
+              agent: String(m?.lead || m?.name || m?.role || "").toLowerCase(),
+              label: m?.lead || m?.name || m?.role || "",
+              state: s?.status === "running" ? "working" : "idle",
+              work: [{ title: s?.title || "Swarm" }],
+            }))
+          : [],
+      );
+      if (presenceRows.length > 0) orbWindow.setPresence(presenceRows);
+    }
+  } catch { /* fairy sync is cosmetic */ }
+}
+
+function wireLivingDesktopOverlayHost() {
+  try {
+    livingDesktopWindow.setOverlayHost({
+      browse: (url) => {
+        const verdict = browserPolicy.sanitizeUrl(url);
+        if (!verdict.ok) return { ok: false, error: verdict.reason };
+        mainWindow?.show();
+        const tab = tabManager?.openTab({ url: verdict.url, activate: true });
+        if (state && state.mode !== "workbench") applyMode("workbench");
+        else broadcastState();
+        return { ok: true, url: tab?.url || verdict.url };
+      },
+      supervisor: (msg) => (localNode ? localNode.call(msg) : { ok: false, error: "local node supervisor unavailable" }),
+      command: (id) => {
+        if (id === "desk.hide") return void livingDesktopWindow.hideLivingDesktop();
+        if (id === "desk.quit") return void app.quit();
+        if (id === "browser.open") {
+          mainWindow?.show();
+          applyMode("workbench");
+        }
+      },
+    });
+  } catch { /* overlay host optional in headless */ }
+}
+
+function toggleLivingDesktopOverlay() {
+  if (IS_SMOKE || tenantCtx?.singleApp) return { ok: false, open: false };
+  wireLivingDesktopOverlayHost();
+  try {
+    if (livingDesktopWindow.isOpen()) {
+      livingDesktopWindow.hideLivingDesktop();
+      broadcastState();
+      return { ok: true, open: false };
+    }
+    livingDesktopWindow.showLivingDesktop();
+    broadcastState();
+    return { ok: true, open: true };
+  } catch (err) {
+    return { ok: false, open: false, error: String(err?.message || err) };
+  }
+}
+
+function startFairiesRuntime() {
+  if (fairiesStarted || IS_SMOKE || tenantCtx?.singleApp) return { ok: false, visible: false };
+  try {
+    fairyQueueWindow.configure({
+      cards: () => {
+        try {
+          const q = decisionCards.bridgeQueue();
+          return Array.isArray(q?.cards) ? q.cards : [];
+        } catch {
+          return [];
+        }
+      },
+      openCard: () => {
+        mainWindow?.show();
+        applyMode("workbench");
+      },
+    });
+    orbWindow.startOrb({
+      hideByDefault: false,
+      speak: (text) => {
+        if (!voiceBridge) return false;
+        void voiceBridge.speak(text);
+        return true;
+      },
+      openUrl: (url) => {
+        if (!url || !tabManager) return false;
+        mainWindow?.show();
+        tabManager.openTab({ url, activate: true });
+        if (state.mode !== "workbench") applyMode("workbench");
+        else broadcastState();
+        return true;
+      },
+      attention: {
+        answer: (id, key) => agentBridge.answerDecision(id, key),
+        cancel: (id, note) => agentBridge.cancelDecision(id, note),
+        open: () => {
+          mainWindow?.show();
+          if (state.mode === "desktop") applyMode("workbench");
+          return true;
+        },
+        openList: () => {
+          try { fairyQueueWindow.openQueue(); } catch { /* ignore */ }
+          return true;
+        },
+        door: (name) => {
+          if (name === "desktop") {
+            mainWindow?.show();
+            applyMode("desktop");
+            return true;
+          }
+          if (name === "chat" || name === "spaces" || name === "settings") {
+            mainWindow?.show();
+            applyMode("workbench");
+            return true;
+          }
+          if (name === "quit") {
+            app.quit();
+            return true;
+          }
+          return false;
+        },
+        expand: () => {
+          mainWindow?.show();
+          state = morphState.normalizeState({ ...state, avatarRenderer: "vrm-ondemand" }, activeDisplayWorkArea());
+          morphState.saveState(app.getPath("userData"), state);
+          applyMode("avatar");
+          return { ok: true };
+        },
+        collapse: () => {
+          try { orbWindow.showOrb(); } catch { /* ignore */ }
+          return { ok: true };
+        },
+        speak: (line) => {
+          if (!voiceBridge) return false;
+          void voiceBridge.speak(line);
+          return true;
+        },
+        avatarBounds: () => (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow.getBounds() : null),
+      },
+    });
+    if (state?.fairiesEnabled !== false) {
+      orbWindow.showOrb();
+    } else {
+      orbWindow.hideOrb();
+    }
+    fairiesStarted = true;
+    syncFairiesRuntime();
+    return { ok: true, visible: Boolean(orbWindow.orbVisible()) };
+  } catch (err) {
+    console.warn("[unified] fairies runtime unavailable:", err?.message || err);
+    return { ok: false, visible: false };
+  }
+}
+
+function toggleFairies(forceVisible) {
+  if (IS_SMOKE || tenantCtx?.singleApp) return { ok: false, visible: false };
+  if (!fairiesStarted) startFairiesRuntime();
+  try {
+    const currentlyVisible = Boolean(orbWindow.orbVisible());
+    const nextVisible = typeof forceVisible === "boolean" ? forceVisible : !currentlyVisible;
+    if (nextVisible) orbWindow.showOrb();
+    else orbWindow.hideOrb();
+    state = morphState.normalizeState({ ...state, fairiesEnabled: nextVisible }, activeDisplayWorkArea());
+    morphState.saveState(app.getPath("userData"), state);
+    broadcastState();
+    try {
+      shellView?.webContents?.send("unified:fairies", {
+        visible: nextVisible,
+        cluster: currentFairyClusterSnapshot(),
+      });
+    } catch { /* ignore */ }
+    return { ok: true, visible: nextVisible };
+  } catch {
+    return { ok: false, visible: false };
+  }
+}
+
 function startBridge() {
   const port = Number(process.env.DESK_BRIDGE_PORT) || DEFAULT_BRIDGE_PORT;
   bridgeServer = createBridgeServer({
     port,
-    onEvent: () => {},
+    onEvent: () => {
+      if (shellView && !shellView.webContents.isDestroyed()) {
+        try {
+          shellView.webContents.send("unified:decisions", agentBridge.listDecisions());
+        } catch { /* ignore */ }
+      }
+    },
     decisionsProvider: () => decisionCards.bridgeQueue(),
     needsYouProvider: () => decisionCards.bridgeNeedsYou(),
     wakesProvider: () => ({ ok: true, wakes: agentBridge.listAutomations() }),
@@ -354,7 +604,49 @@ function registerIpc() {
     agentBridge.listVrmModels(ROOT_DIR).map(({ id, label, sizeBytes }) => ({ id, label, sizeBytes })),
   );
   ipcMain.handle("unified:vrm-load", (_ev, vrmId) => agentBridge.readVrmBytes(vrmId, ROOT_DIR));
-  ipcMain.handle("unified:swarms-list", () => agentBridge.listSwarms());
+  ipcMain.handle("unified:vrm-animations-list", () =>
+    agentBridge.listVrmAnimations(ROOT_DIR).map(({ id, label, sizeBytes }) => ({ id, label, sizeBytes })),
+  );
+  ipcMain.handle("unified:vrm-animation-load", (_ev, animId) => agentBridge.readVrmAnimationBytes(animId, ROOT_DIR));
+  ipcMain.handle("unified:swarms-list", async () => {
+    const snap = await agentBridge.listSwarms();
+    lastSwarmsSnapshot = snap;
+    syncFairiesRuntime();
+    return snap;
+  });
+  ipcMain.handle("unified:fairies-status", () => {
+    const cluster = currentFairyClusterSnapshot();
+    return {
+      ok: true,
+      supported: !IS_SMOKE && !tenantCtx?.singleApp,
+      visible: cluster.desktopVisible,
+      count: cluster.total,
+      label: cluster.label,
+    };
+  });
+  ipcMain.handle("unified:fairies-toggle", (_ev, visible) => toggleFairies(visible));
+  ipcMain.handle("unified:fairies-ring", () => {
+    if (IS_SMOKE || tenantCtx?.singleApp) return { ok: false };
+    if (!fairiesStarted) startFairiesRuntime();
+    try {
+      orbWindow.showOrb();
+      orbWindow.openRing({ hold: false });
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+  ipcMain.handle("unified:fairies-cluster", () => currentFairyClusterSnapshot());
+  ipcMain.handle("unified:desktop-set-shell", (_ev, shellId) => {
+    if (tenantCtx?.customer) return broadcastState();
+    state = morphState.normalizeState({ ...state, livingDesktopShell: shellId }, activeDisplayWorkArea());
+    morphState.saveState(app.getPath("userData"), state);
+    const nextUrl = morphState.livingDesktopUrlForShell(state.livingDesktopShell);
+    tabManager?.setLivingDesktopUrl(nextUrl);
+    return broadcastState();
+  });
+  ipcMain.handle("unified:desktop-reload", () => Boolean(tabManager?.reloadDesktop()));
+  ipcMain.handle("unified:desktop-toggle-overlay", () => toggleLivingDesktopOverlay());
 
   // Deterministic middle-mouse / titlebar drag
   ipcMain.on("unified:drag-start", (_ev, pt) => {
@@ -526,7 +818,14 @@ function registerIpc() {
     return res;
   });
   ipcMain.handle("unified:automations-list", () => agentBridge.listAutomations());
-  ipcMain.handle("unified:awsh-sessions", () => agentBridge.listAwshSessions());
+  ipcMain.handle("unified:awsh-sessions", async () => {
+    const res = await agentBridge.listAwshSessions();
+    if (res && Array.isArray(res.sessions)) {
+      lastAwshSessions = res.sessions;
+      syncFairiesRuntime();
+    }
+    return res;
+  });
   ipcMain.handle("unified:models-list", () => agentBridge.listModels());
   ipcMain.handle("unified:voice-status", () => voiceBridge.status());
   ipcMain.handle("unified:voice-speak", (_ev, { text, voice }) => voiceBridge.speak(text, voice));
@@ -534,8 +833,8 @@ function registerIpc() {
     voiceBridge.transcribeBase64(audioBase64, format),
   );
 
-  // Living Desktop (https://aithr.net) host-protocol verbs
-  ipcMain.handle("unified:desktop-host-action", (_ev, payload) => {
+  // Living Desktop (https://aitherium.com/ & aither-host/1) host-protocol verbs
+  ipcMain.handle("unified:desktop-host-action", async (_ev, payload) => {
     const action = payload && payload.action;
     if (action === "status") {
       return { ok: true, mode: state.mode, windowCount: BaseWindow.getAllWindows().length, bridgePort };
@@ -544,10 +843,41 @@ function registerIpc() {
       applyMode(payload.mode);
       return { ok: true, mode: state.mode };
     }
+    if (action === "toggle-overlay") {
+      return toggleLivingDesktopOverlay();
+    }
     if (action === "open-tab" && typeof payload.url === "string" && /^https?:\/\//i.test(payload.url)) {
-      const tab = tabManager.openTab({ url: payload.url, activate: true });
+      const verdict = browserPolicy.sanitizeUrl(payload.url);
+      if (!verdict.ok) return { ok: false, error: verdict.reason };
+      const tab = tabManager.openTab({ url: verdict.url, activate: true });
       applyMode("workbench");
       return { ok: true, tabId: tab.id, url: tab.url };
+    }
+    if (action === "daemon-call") {
+      if (payload.target === "harness") return harnessRelay.relayHarness(payload);
+      if (payload.target === "supervisor") {
+        return localNode ? localNode.call(payload) : { ok: false, error: "local node supervisor unavailable" };
+      }
+      return { ok: false, error: "unsupported daemon target" };
+    }
+    if (action === "desk-command") {
+      const id = String(payload.id || "");
+      if (id === "browser.open") {
+        applyMode("workbench");
+        return { ok: true };
+      }
+      if (id === "desk.hide") {
+        applyMode("avatar");
+        return { ok: true };
+      }
+      return { ok: true };
+    }
+    if (action === "desk-verb") {
+      if (payload.verb === "canvas") {
+        applyMode("workbench");
+        return { ok: true };
+      }
+      return { ok: true };
     }
     return { ok: false, error: "unsupported desktop host action" };
   });
@@ -618,6 +948,13 @@ function createUnifiedWindow() {
     },
   });
 
+  const initialLivingDesktopUrl = tenantCtx.customer
+    ? tenantCtx.homeUrl
+    : morphState.livingDesktopUrlForShell(state.livingDesktopShell);
+  const initialLivingDesktopPartition = tenantCtx.customer
+    ? undefined
+    : "persist:living-desktop";
+
   tabManager = createTabManager({
     baseWindow: mainWindow,
     WebContentsViewCtor: WebContentsView,
@@ -627,6 +964,8 @@ function createUnifiedWindow() {
     desktopPreloadPath: path.join(__dirname, "desktop-preload.cjs"),
     defaultWorkspace: tenantCtx.workspaceSlug,
     homeUrl: state.homeUrl,
+    livingDesktopUrl: initialLivingDesktopUrl,
+    livingDesktopPartition: initialLivingDesktopPartition,
     onShortcut: handleFocusedShortcut,
     onChange: (snap) => {
       try { shellView?.webContents?.send("unified:tabs", snap); } catch { /* ignore */ }
@@ -654,6 +993,10 @@ function createUnifiedWindow() {
   });
   mainWindow.on("closed", () => {
     if (decisionPollTimer) clearInterval(decisionPollTimer);
+    if (deskHeartbeatStop) {
+      try { deskHeartbeatStop(); } catch { /* ignore */ }
+      deskHeartbeatStop = null;
+    }
     bridgeServer?.close?.().catch?.(() => {});
     tabManager?.dispose();
     mainWindow = null;
@@ -710,10 +1053,29 @@ function createUnifiedWindow() {
     } catch { /* non-Castlabs fallback */ }
 
     if (!isSingleApp) {
+      try {
+        localNode = createLocalNode({ log: (line) => console.log(`[unified-node] ${line}`) });
+        localNode.autoBootHarness?.();
+      } catch { /* local-node optional */ }
+
+      wireLivingDesktopOverlayHost();
+      startFairiesRuntime();
+
+      // Write ~/.aither/decisions/.desk-alive every 20s with attention="fairy" so
+      // adk.decisions.notify routes decision cards into the unified AitherBrowser
+      // instead of falling back to the legacy Tk popup.py window.
+      deskHeartbeatStop = decisionCards.startHeartbeat({
+        claim: () => (mainWindow && !mainWindow.isDestroyed() ? { attention: "fairy" } : null),
+      });
       decisionPollTimer = setInterval(() => {
         if (!shellView || shellView.webContents.isDestroyed()) return;
         try {
           shellView.webContents.send("unified:decisions", agentBridge.listDecisions());
+          syncFairiesRuntime();
+          shellView.webContents.send("unified:fairies", {
+            visible: fairiesStarted ? Boolean(orbWindow.orbVisible()) : false,
+            cluster: currentFairyClusterSnapshot(),
+          });
         } catch { /* ignore */ }
       }, 5000);
     }
@@ -728,7 +1090,8 @@ if (USE_LEGACY) {
     if (!gotLock) {
       app.quit();
     } else {
-      app.on("second-instance", () => {
+      app.on("second-instance", (_ev, argv) => {
+        if (Array.isArray(argv) && argv.includes("--keepalive")) return;
         if (!mainWindow || mainWindow.isDestroyed()) return;
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
@@ -745,12 +1108,24 @@ if (USE_LEGACY) {
         globalShortcut.register("Alt+1", () => { mainWindow?.show(); applyMode("avatar"); });
         globalShortcut.register("Alt+2", () => { mainWindow?.show(); applyMode("workbench"); });
         globalShortcut.register("Alt+3", () => { mainWindow?.show(); applyMode("desktop"); });
+        globalShortcut.register("CommandOrControl+Shift+D", () => { toggleLivingDesktopOverlay(); });
       } catch { /* headless fallback */ }
     }
   });
 
   app.on("will-quit", () => {
     globalShortcut.unregisterAll();
+    if (fairiesStarted) {
+      try { orbWindow.stopOrb(); } catch { /* ignore */ }
+      fairiesStarted = false;
+    }
+    try {
+      if (livingDesktopWindow.isOpen()) livingDesktopWindow.hideLivingDesktop();
+    } catch { /* ignore */ }
+    if (deskHeartbeatStop) {
+      try { deskHeartbeatStop(); } catch { /* ignore */ }
+      deskHeartbeatStop = null;
+    }
     bridgeServer?.close?.().catch?.(() => {});
   });
 

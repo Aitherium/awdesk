@@ -56,6 +56,8 @@ const ACTIONS = Object.freeze(new Set([
   "file.send", "file.list", "file.get",
   // Desktop pins + screen ink (2026-11-07): push a URL or a GIF to the desk, toggle ink.
   "pin.add", "pin.list", "pin.close", "gif.pin", "ink.toggle",
+  // Phone notifications -> Fairies -> Decision Cards (2026-11-27): replaces Phone Link.
+  "phone.notify.push", "phone.notify.removed", "phone.notify.sync", "phone.commands.poll",
 ]));
 
 function audienceOf(deskId) {
@@ -159,7 +161,7 @@ function createFileShelf({ inbox, outbox }) {
  * dialog); actions: {name: async (args) => result}.
  */
 function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, actions = {},
-  onChange = () => {}, now = () => Date.now(), listenHost = "127.0.0.1" }) {
+  onChange = () => {}, onUpgrade = null, now = () => Date.now(), listenHost = "127.0.0.1" }) {
   const pins = new PinStore(path.join(dataDir, "phone-link", "phones.json"));
   const nonces = new Map();
   const servers = new Map(); // serial -> {server, port, model, deviceId}
@@ -168,7 +170,42 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
   const checkedAt = new Map();
   const lookups = new Map(); // unpinned deviceId -> {e, at}
   const sessions = new Map(); // mesh/remote: deviceId -> {at, transport}
-  let mesh = null; // {server, host, port}
+  let mesh = null; // {server, host, advertiseHost, port}
+  let pairCode = null; // {code, expiresAt}
+
+  function issuePairCode({ ttlMs = 5 * 60_000 } = {}) {
+    const code = nodeCrypto.randomBytes(12).toString("hex");
+    const expiresAt = now() + Math.max(30_000, Number(ttlMs) || 5 * 60_000);
+    pairCode = { code, expiresAt };
+    onChange();
+    return { code, expiresAt };
+  }
+
+  function clearPairCode() {
+    if (!pairCode) return;
+    pairCode = null;
+    onChange();
+  }
+
+  function pairCodeStatus() {
+    if (!pairCode) return null;
+    if (now() > pairCode.expiresAt) {
+      pairCode = null;
+      return null;
+    }
+    return { code: pairCode.code, expiresAt: pairCode.expiresAt };
+  }
+
+  function consumePairCode(candidate) {
+    const active = pairCodeStatus();
+    if (!active) return false;
+    const a = Buffer.from(active.code, "utf8");
+    const b = Buffer.from(String(candidate || "").trim(), "utf8");
+    if (a.length !== b.length) return false;
+    if (!nodeCrypto.timingSafeEqual(a, b)) return false;
+    pairCode = null;
+    return true;
+  }
 
   function rememberNonce(n) {
     const t = now();
@@ -255,7 +292,7 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
       return send(200, { v: 1, desk_id: deskId(), transport,
         ...(ctx.kind === "cable" ? { name: deskName, linked: Boolean(entry && entry.deviceId) } : {}) });
     }
-    if (req.method !== "POST" || !["/link/hello", "/link/do", "/link/revoke"].includes(route)) {
+    if (req.method !== "POST" || !["/link/hello", "/link/pair-qr", "/link/do", "/link/revoke"].includes(route)) {
       return send(404, { error: "not a desk link route" });
     }
     const limit = route === "/link/do" ? MAX_FILE_BODY : MAX_BODY;
@@ -273,6 +310,26 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
     if (route === "/link/revoke") {
       forget(who.deviceId);
       return send(200, { ok: true, state: "forgotten" });
+    }
+    if (route === "/link/pair-qr") {
+      const code = body && body.code;
+      if (!consumePairCode(code)) {
+        return send(403, { error: "QR pairing code expired or invalid — click New QR code on the PC" });
+      }
+      const model = String((body && body.model) || (entry && entry.model) || (pins.get(who.deviceId) && pins.get(who.deviceId).model) || "Phone").slice(0, 60);
+      pins.pin(who.deviceId, { pub: who.pub, model, approvedAt: new Date(now()).toISOString() });
+      if (entry) entry.deviceId = who.deviceId;
+      else sessions.set(who.deviceId, { at: now(), transport });
+      onChange();
+      const where = meshAddress();
+      return send(200, {
+        state: "approved",
+        desk_id: deskId(),
+        name: deskName,
+        transport,
+        screen_path: "/link/screen",
+        ...(where ? { mesh: where } : {}),
+      });
     }
     if (route === "/link/hello") {
       if (who.pinned) {
@@ -307,7 +364,14 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
       return send(403, { error: `action not allowed: ${action.slice(0, 40)}` });
     }
     try {
-      const out = await actions[action]((body && typeof body.args === "object" && body.args) || {});
+      const args = (body && typeof body.args === "object" && body.args) || {};
+      const meta = {
+        deviceId: who.deviceId,
+        serial: ctx.kind === "cable" ? ctx.serial : "",
+        model: (entry && entry.model) || (pins.get(who.deviceId) && pins.get(who.deviceId).model) || "Phone",
+        transport,
+      };
+      const out = await actions[action](args, meta);
       return send(200, out === undefined ? { ok: true } : out);
     } catch (e) {
       return send(500, { ok: false, error: String((e && e.message) || e).slice(0, 300) });
@@ -324,22 +388,38 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
   }
 
   function meshAddress() {
-    return mesh ? { addr: mesh.host, port: mesh.port } : null;
+    if (!mesh) return null;
+    return { addr: mesh.advertiseHost || mesh.host, port: mesh.port };
+  }
+
+  function attachUpgrade(server, kind) {
+    if (typeof onUpgrade !== "function") return;
+    server.on("upgrade", (req, socket, head) => {
+      const transport = kind === "cable" ? "cable" : req.headers["x-aither-via"] === "tunnel" ? "remote" : "mesh";
+      const modelFor = (deviceId) => {
+        const p = pins.get(deviceId);
+        return (p && p.model) || "Phone";
+      };
+      Promise.resolve(onUpgrade(req, socket, head, { transport, authenticate, modelFor })).catch(() => {
+        try { socket.destroy(); } catch { /* gone */ }
+      });
+    });
   }
 
   /**
-   * The desk on the mesh (its tailnet address, MESH_PORT): reachable from a phone on the
-   * tailnet and from the Aither tunnel's proxy. Approved phones only.
+   * The desk on LAN + mesh (0.0.0.0 or tailnet address, MESH_PORT): reachable from a phone on
+   * Wi-Fi/LAN, Tailscale, and the Aither tunnel's proxy. Approved phones + one-time QR pair only.
    */
-  function openMesh(host, port = MESH_PORT) {
+  function openMesh(host, port = MESH_PORT, { advertiseHost = "" } = {}) {
     if (mesh) return Promise.resolve(mesh.port);
     const server = http.createServer((req, res) => {
       handle({ kind: "mesh" }, req, res).catch(() => { try { res.writeHead(500); res.end(); } catch { /* gone */ } });
     });
+    attachUpgrade(server, "mesh");
     return new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(port, host, () => {
-        mesh = { server, host, port: server.address().port };
+        mesh = { server, host, advertiseHost: advertiseHost || host, port: server.address().port };
         onChange();
         resolve(mesh.port);
       });
@@ -363,6 +443,7 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
     const server = http.createServer((req, res) => {
       handle({ kind: "cable", serial }, req, res).catch(() => { try { res.writeHead(500); res.end(); } catch { /* gone */ } });
     });
+    attachUpgrade(server, "cable");
     return new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, listenHost, () => {
@@ -393,6 +474,9 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
     openMesh,
     closeMesh,
     meshAddress,
+    issuePairCode,
+    clearPairCode,
+    pairCodeStatus,
     sessions: () => [...sessions.entries()].map(([deviceId, x]) => ({ deviceId, transport: x.transport, at: x.at })),
     links: () => [...servers.entries()].map(([serial, s]) => ({ serial, port: s.port, model: s.model, deviceId: s.deviceId })),
     pinned: () => pins.all(),
@@ -453,6 +537,23 @@ function meshAddressOf(ifaces) {
   return null;
 }
 
+/** Non-virtual private LAN IPv4 addresses (Wi-Fi / Ethernet) reachable by a phone on the same router. */
+function lanAddressesOf(ifaces) {
+  const out = [];
+  const skipName = /vethernet|wsl|docker|hyper-v|loopback|tailscale|wireguard|zerotier|vbox|vmware/i;
+  for (const [name, list] of Object.entries(ifaces || {})) {
+    if (skipName.test(name)) continue;
+    for (const a of list || []) {
+      if (a.internal || (a.family !== "IPv4" && a.family !== 4)) continue;
+      const ip = String(a.address || "");
+      const [x, y] = ip.split(".").map(Number);
+      const isPrivate = x === 10 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168);
+      if (isPrivate && !out.includes(ip)) out.push(ip);
+    }
+  }
+  return out;
+}
+
 /**
  * The tray rows for the phones on the cable: "Phone connected: <model>" and the one
  * click, "Use this phone with Aither"; once linked, "Unlink" and "Forget this phone".
@@ -481,6 +582,6 @@ function trayItems(phones, links, { use, unlink, forget }) {
 }
 
 module.exports = {
-  ACTIONS, IDLE_MS, MESH_PORT, meshAddressOf, trayItems, CLOCK_SKEW_S, HELLO_DOMAIN, PinStore, adkEnrollment, audienceOf, createFileShelf,
+  ACTIONS, IDLE_MS, MESH_PORT, lanAddressesOf, meshAddressOf, trayItems, CLOCK_SKEW_S, HELLO_DOMAIN, PinStore, adkEnrollment, audienceOf, createFileShelf,
   createPhoneLink, helloMessage, parseHelloHeader, safeFileName, verifySig,
 };

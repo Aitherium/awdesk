@@ -1407,6 +1407,56 @@ export function NeedsYouSection({
               >
                 Pop out
               </button>
+              <button
+                className="deck-chip"
+                title="Copy this card's full text, facts, and options to the clipboard"
+                onClick={(ev) => {
+                  const btn = ev.currentTarget;
+                  const lines = [
+                    card.title,
+                    `Card: ${card.id}`,
+                    card.summary || '',
+                    ...(card.facts || []).map((f) => `- ${f}`),
+                    ...(card.options || []).map((o, i) => `${i + 1}. ${o.label}${o.consequence ? ` — ${o.consequence}` : ''}`),
+                  ].filter(Boolean).join('\n');
+                  void navigator.clipboard?.writeText(lines).then(() => {
+                    btn.textContent = 'Copied ✓';
+                    window.setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+                  });
+                }}
+              >
+                Copy
+              </button>
+              <button
+                className="deck-chip"
+                title="Copy card context and open Aither Chat so an agent can handle it"
+                onClick={() => {
+                  const lines = [
+                    `Handle decision card ${card.id}: ${card.title}`,
+                    card.summary || '',
+                    ...(card.facts || []).map((f) => `- ${f}`),
+                  ].filter(Boolean).join('\n');
+                  void navigator.clipboard?.writeText(lines);
+                  void window.deskBridge?.runCommand?.('chat.open');
+                }}
+              >
+                Send to agent
+              </button>
+              <button
+                className="deck-chip"
+                title="Copy card context and open the built-in Terminal"
+                onClick={() => {
+                  const lines = [
+                    `# ${card.id}: ${card.title}`,
+                    card.summary || '',
+                    ...(card.facts || []).map((f) => `# - ${f}`),
+                  ].filter(Boolean).join('\n');
+                  void navigator.clipboard?.writeText(lines);
+                  void window.deskBridge?.runCommand?.('terminal.open');
+                }}
+              >
+                Terminal
+              </button>
               {onSpace && spaceCardLink(card.id) ? (
                 <a
                   className="deck-space-link"

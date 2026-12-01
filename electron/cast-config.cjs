@@ -1500,7 +1500,7 @@ const CANONICAL_FIELDS = Object.freeze(["voice"]);
  *  Kokoro lane, "local:piper" by the local Piper voice; "custom:<name>" is
  *  routed by the desk to Genesis /voice-builds). Anything else is an edge-tts
  *  name, which is the drift this map exists to end. */
-const CANONICAL_ENGINE_PREFIXES = Object.freeze(["kokoro:", "local:piper", "custom:"]);
+const CANONICAL_ENGINE_PREFIXES = Object.freeze(["chatterbox:", "kokoro:", "local:piper", "custom:"]);
 
 /** Validate one canonical voice id. Pure. */
 function isCanonicalVoiceId(value) {
@@ -1508,7 +1508,7 @@ function isCanonicalVoiceId(value) {
   if (!verdict.ok) return verdict;
   const v = verdict.value.toLowerCase();
   const known = CANONICAL_ENGINE_PREFIXES.some((p) => v === p || v.startsWith(p));
-  return known ? verdict : { ok: false, reason: "not a kokoro:/local:piper/custom: engine id" };
+  return known ? verdict : { ok: false, reason: "not a chatterbox:/kokoro:/local:piper/custom: engine id" };
 }
 
 /**

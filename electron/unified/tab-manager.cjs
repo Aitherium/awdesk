@@ -36,6 +36,8 @@ function createTabManager({
   desktopPreloadPath = null,
   defaultWorkspace = "",
   homeUrl = "https://aithr.net",
+  livingDesktopUrl = "",
+  livingDesktopPartition = "",
   onChange = null,
   onShortcut = null,
 } = {}) {
@@ -45,6 +47,10 @@ function createTabManager({
   let activeTabId = null;
   let secondaryTabId = null;
   let desktopView = null;
+  let currentLivingDesktopUrl = String(livingDesktopUrl || homeUrl || "https://aitherium.com/");
+  const currentLivingDesktopPartition = String(
+    livingDesktopPartition || (defaultWorkspace ? partitionForWorkspace(defaultWorkspace) : "persist:living-desktop"),
+  );
   const attachedViews = new Set();
   const wiredPartitions = new Set();
 
@@ -335,7 +341,9 @@ function createTabManager({
     const wanted = new Map();
     if (layoutResult.mode === "desktop" && layoutResult.browserViews.length > 0) {
       if (!desktopView && WebContentsViewCtor) {
-        desktopView = makeView(partitionForWorkspace(defaultWorkspace), homeUrl, null, { preload: desktopPreloadPath });
+        desktopView = makeView(currentLivingDesktopPartition, currentLivingDesktopUrl, null, {
+          preload: desktopPreloadPath,
+        });
       }
       if (desktopView) {
         wanted.set(desktopView, layoutResult.browserViews[0]);
@@ -384,6 +392,20 @@ function createTabManager({
     };
   }
 
+  function setLivingDesktopUrl(nextUrl) {
+    const normalized = normalizeUrlInput(nextUrl, currentLivingDesktopUrl);
+    currentLivingDesktopUrl = normalized;
+    if (desktopView?.webContents?.loadURL) {
+      Promise.resolve(desktopView.webContents.loadURL(normalized)).catch(() => {});
+    }
+    return currentLivingDesktopUrl;
+  }
+
+  function reloadDesktop() {
+    desktopView?.webContents?.reload?.();
+    return Boolean(desktopView);
+  }
+
   function dispose() {
     for (const v of Array.from(attachedViews)) detachView(v);
     for (const t of tabs) {
@@ -408,6 +430,10 @@ function createTabManager({
     zoomTab,
     replaceAllTabs,
     syncLayout,
+    setLivingDesktopUrl,
+    reloadDesktop,
+    getLivingDesktopUrl: () => currentLivingDesktopUrl,
+    getDesktopWebContents: () => desktopView?.webContents || null,
     snapshot,
     dispose,
     getActiveTab: () => tabs.find((t) => t.id === activeTabId) || null,

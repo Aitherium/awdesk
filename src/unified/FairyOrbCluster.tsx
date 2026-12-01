@@ -4,9 +4,11 @@ import type { FairyLead } from './types';
 interface FairyOrbClusterProps {
   fairies: FairyLead[];
   waitingCount: number;
+  clusterLabel?: string;
   thinking?: boolean;
   onCoreClick: () => void;
   onWaitingClick?: () => void;
+  onFairyClick?: (fairy: FairyLead) => void;
 }
 
 const DEFAULT_FAIRIES: FairyLead[] = [
@@ -19,16 +21,18 @@ const DEFAULT_FAIRIES: FairyLead[] = [
 ];
 
 /**
- * Unified Aither Orb + Orbiting Sovereign Fairies cluster.
- * Pure CSS GPU-composited (zero WebGL context, zero readPixels) and automatically
- * freezes animations when the window/tab is hidden for 0% idle GPU usage.
+ * Unified Aither Orb + Orbiting Sovereign & Live Cluster Fairies.
+ * Renders real live fairy-cluster entries (queued decisions, active sessions, working agents)
+ * with clickable orbiting fairies while staying pure CSS GPU-composited (0% idle GPU when hidden).
  */
 export const FairyOrbCluster: React.FC<FairyOrbClusterProps> = ({
   fairies,
   waitingCount,
+  clusterLabel = '',
   thinking = false,
   onCoreClick,
   onWaitingClick,
+  onFairyClick,
 }) => {
   const [hidden, setHidden] = useState(
     typeof document !== 'undefined' ? document.hidden : false,
@@ -41,29 +45,45 @@ export const FairyOrbCluster: React.FC<FairyOrbClusterProps> = ({
   }, []);
 
   const list = fairies.length > 0 ? fairies : DEFAULT_FAIRIES;
-  const radius = 64;
+  const radius = 66;
 
   return (
     <div
       className={`ab-cluster ${hidden ? 'is-paused' : ''} ${thinking ? 'is-thinking' : ''}`}
       aria-label="Aither fairy orb cluster"
+      data-cluster-label={clusterLabel || undefined}
     >
       <div className="ab-cluster__ring">
         {list.map((f, idx) => {
           const angle = (idx / list.length) * Math.PI * 2 - Math.PI / 2;
           const x = Math.round(Math.cos(angle) * radius);
           const y = Math.round(Math.sin(angle) * radius);
+          const isDecision = f.kind === 'decision';
+          const isMore = f.kind === 'more';
           return (
-            <span
-              key={f.id}
-              className={`ab-fairy-dot ${f.active ? 'is-active' : ''}`}
+            <button
+              key={f.key || f.id}
+              type="button"
+              className={`ab-fairy-dot ${f.active ? 'is-active' : ''} ${isDecision ? 'is-decision' : ''}`}
               style={{
                 transform: `translate(${x}px, ${y}px)`,
                 background: f.color,
-                boxShadow: `0 0 ${f.active ? 16 : 10}px ${f.color}`,
+                boxShadow: `0 0 ${f.active || isDecision ? 18 : 10}px ${f.glow || f.color}`,
               }}
-              title={`${f.label} (${f.role})${f.active ? ' · active in swarm' : ''}`}
-            />
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onFairyClick) onFairyClick(f);
+                else if (isDecision && onWaitingClick) onWaitingClick();
+                else onCoreClick();
+              }}
+              title={
+                f.title ||
+                `${f.label} (${f.role})${f.active ? ' · active' : ''}`
+              }
+              aria-label={f.title || `${f.label} fairy`}
+            >
+              {isMore && f.count ? <span className="ab-fairy-dot__count">+{f.count}</span> : null}
+            </button>
           );
         })}
       </div>
@@ -72,7 +92,7 @@ export const FairyOrbCluster: React.FC<FairyOrbClusterProps> = ({
         type="button"
         className={`ab-cluster__core ${waitingCount > 0 ? 'is-waiting' : ''}`}
         onClick={onCoreClick}
-        title="Click to expand to AitherBrowser · Middle-drag anywhere to move"
+        title="Click to expand to AitherBrowser · Drag background to move"
       >
         <span className="ab-cluster__halo" />
         <span className="ab-cluster__sun" />

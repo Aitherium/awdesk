@@ -1103,7 +1103,10 @@ function watch({
   // vanished); both fall back to the interval, which is why it stays.
   let watcher = null;
   let debounce = null;
-  const onFsEvent = () => {
+  const onFsEvent = (_eventType, filename) => {
+    // Ignore non-card writes like `.desk-alive` (touched every 20 s) so the heartbeat
+    // never triggers a 2,000+ file stat scan across the decisions directory.
+    if (filename && !isCardFile(String(filename))) return;
     if (debounce) clearTimeoutFn(debounce);
     debounce = setTimeoutFn(() => {
       debounce = null;

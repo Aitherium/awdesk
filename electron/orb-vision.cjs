@@ -282,7 +282,12 @@ function postJson(url, payload, timeoutMs, signal) {
       method: "POST", timeout: timeoutMs,
       ...(signal ? { signal } : {}),
       ...(secure ? internalCaOptions() : {}),
-      headers: { "Content-Type": "application/json", "Content-Length": body.length },
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": body.length,
+        "X-Priority": "critical",
+        "X-Caller-Priority": "0",
+      },
     }, (res) => {
       const chunks = [];
       res.on("data", (d) => chunks.push(d));
@@ -332,7 +337,21 @@ async function askViaScheduler(imagePath, question, opts = {}) {
       ] }],
     };
     const res = await post(`${schedulerUrl()}/v1/chat/completions`, payload, opts.schedulerTimeoutMs || SCHEDULER_TIMEOUT_MS, opts.signal);
-    if (res.status !== 200) return { ok: false, via: "scheduler", error: `MicroScheduler answered ${res.status}` };
+    if (res.status !== 200) {
+      // If the primary 27B lane is transiently 502/503 (loading/busy), fall back once
+      // to the lightweight local 4B vision lane when no explicit model override was set.
+      if (!opts.model && !opts._triedFallback && (res.status === 502 || res.status === 503)) {
+        const primary = String(payload.model || "");
+        const fallbackModel = String(process.env.AWDESK_VISION_FALLBACK_MODEL || "bonsai-4b-5090").trim();
+        if (fallbackModel && fallbackModel !== primary) {
+          const fb = await askViaScheduler(imagePath, question, {
+            ...opts, model: fallbackModel, _triedFallback: true,
+          });
+          if (fb && fb.ok) return fb;
+        }
+      }
+      return { ok: false, via: "scheduler", error: `MicroScheduler answered ${res.status}` };
+    }
     const doc = JSON.parse(res.body || "{}");
     const text = String(((doc.choices || [])[0] || {}).message?.content || "").trim();
     if (!text) return { ok: false, via: "scheduler", error: "MicroScheduler answered with no text" };

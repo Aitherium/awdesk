@@ -50,21 +50,40 @@ function projectSlug(cwd) {
   return String(cwd || "").replace(/[^A-Za-z0-9]/g, "-");
 }
 
+const transcriptPathCache = new Map(); // `${home}|${sessionId}|${cwd}` -> { at, file }
+const TRANSCRIPT_CACHE_MS = 60_000;
+
 /** The journal for a session, or "" when it cannot be found. */
 function transcriptPath(sessionId, cwd, { home = claudeHome(), fsImpl = fs } = {}) {
   if (!SESSION_ID_RE.test(String(sessionId || ""))) return "";
+  const useCache = fsImpl === fs;
+  const cacheKey = `${home}|${sessionId}|${cwd || ""}`;
+  if (useCache) {
+    const hit = transcriptPathCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < TRANSCRIPT_CACHE_MS) return hit.file;
+  }
+  const store = (file) => {
+    if (useCache) {
+      transcriptPathCache.set(cacheKey, { at: Date.now(), file });
+      if (transcriptPathCache.size > 512) {
+        const first = transcriptPathCache.keys().next().value;
+        if (first !== undefined) transcriptPathCache.delete(first);
+      }
+    }
+    return file;
+  };
   const projects = path.join(home, "projects");
   if (cwd) {
     const direct = path.join(projects, projectSlug(cwd), `${sessionId}.jsonl`);
-    try { if (fsImpl.statSync(direct).isFile()) return direct; } catch { /* fall through to the scan */ }
+    try { if (fsImpl.statSync(direct).isFile()) return store(direct); } catch { /* fall through to the scan */ }
   }
   let dirs;
-  try { dirs = fsImpl.readdirSync(projects); } catch { return ""; }
+  try { dirs = fsImpl.readdirSync(projects); } catch { return store(""); }
   for (const dir of dirs.slice(0, 400)) {
     const candidate = path.join(projects, dir, `${sessionId}.jsonl`);
-    try { if (fsImpl.statSync(candidate).isFile()) return candidate; } catch { /* next */ }
+    try { if (fsImpl.statSync(candidate).isFile()) return store(candidate); } catch { /* next */ }
   }
-  return "";
+  return store("");
 }
 
 function pidAlive(pid, killImpl = process.kill) {
@@ -126,9 +145,17 @@ function liveSessionsChecked({ home = claudeHome(), fsImpl = fs, alive = pidAliv
  * another harness leaves neither here, so "not running" says nothing about it. Used by
  * ended-cards.cjs: a card is only closed when the session is known here AND not alive.
  */
-function sessionKnownHere(sessionId, { home = claudeHome(), fsImpl = fs } = {}) {
-  const id = String(sessionId || "");
-  if (!SESSION_ID_RE.test(id)) return false;
+const knownHereCache = new Map(); // `${home}|${id}` -> { at, known }
+let sessionDirIdsCache = { home: "", at: 0, ids: new Set() };
+const KNOWN_CACHE_MS = 30_000;
+const SESSION_DIR_CACHE_MS = 10_000;
+
+function readSessionDirIds(home, fsImpl) {
+  const now = Date.now();
+  if (fsImpl === fs && sessionDirIdsCache.home === home && now - sessionDirIdsCache.at < SESSION_DIR_CACHE_MS) {
+    return sessionDirIdsCache.ids;
+  }
+  const ids = new Set();
   const dir = path.join(home, "sessions");
   let names = [];
   try { names = fsImpl.readdirSync(dir); } catch { /* fall through to the transcript */ }
@@ -136,10 +163,32 @@ function sessionKnownHere(sessionId, { home = claudeHome(), fsImpl = fs } = {}) 
     if (!/^\d+\.json$/.test(name)) continue;
     try {
       const raw = JSON.parse(fsImpl.readFileSync(path.join(dir, name), "utf8"));
-      if (raw && raw.sessionId === id) return true;
+      if (raw && typeof raw.sessionId === "string") ids.add(raw.sessionId);
     } catch { /* next */ }
   }
-  return Boolean(transcriptPath(id, "", { home, fsImpl }));
+  if (fsImpl === fs) sessionDirIdsCache = { home, at: now, ids };
+  return ids;
+}
+
+function sessionKnownHere(sessionId, { home = claudeHome(), fsImpl = fs } = {}) {
+  const id = String(sessionId || "");
+  if (!SESSION_ID_RE.test(id)) return false;
+  const useCache = fsImpl === fs;
+  const cacheKey = `${home}|${id}`;
+  if (useCache) {
+    const hit = knownHereCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < KNOWN_CACHE_MS) return hit.known;
+  }
+  let known = readSessionDirIds(home, fsImpl).has(id);
+  if (!known) known = Boolean(transcriptPath(id, "", { home, fsImpl }));
+  if (useCache) {
+    knownHereCache.set(cacheKey, { at: Date.now(), known });
+    if (knownHereCache.size > 512) {
+      const first = knownHereCache.keys().next().value;
+      if (first !== undefined) knownHereCache.delete(first);
+    }
+  }
+  return known;
 }
 
 // ── journal text ────────────────────────────────────────────────────────────

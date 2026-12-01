@@ -118,4 +118,60 @@ function sweep(cards, { transcript, read = (p) => readTail(p), cancel } = {}) {
   return { closed, failed };
 }
 
-module.exports = { ASK_KEY_RE, NOTE, isAskCard, parseRecords, lastAskAnswerAt, answeredSince, readTail, sweep };
+const tailCache = new Map(); // file -> { stamp, records }
+
+async function readRecordsCachedAsync(file, bytes = TAIL_BYTES) {
+  let fh = null;
+  try {
+    const st = await fs.promises.stat(file);
+    const stamp = `${st.mtimeMs}:${st.size}`;
+    const hit = tailCache.get(file);
+    if (hit && hit.stamp === stamp) return hit.records;
+    const start = Math.max(0, st.size - bytes);
+    const len = st.size - start;
+    fh = await fs.promises.open(file, "r");
+    const buf = Buffer.alloc(len);
+    const { bytesRead } = await fh.read(buf, 0, len, start);
+    const records = parseRecords(buf.subarray(0, bytesRead).toString("utf8"));
+    tailCache.set(file, { stamp, records });
+    if (tailCache.size > 256) {
+      const first = tailCache.keys().next().value;
+      if (first !== undefined) tailCache.delete(first);
+    }
+    return records;
+  } catch {
+    tailCache.delete(file);
+    return [];
+  } finally {
+    if (fh) { try { await fh.close(); } catch { /* closed */ } }
+  }
+}
+
+async function sweepAsync(cards, { transcript, read = null, cancel } = {}) {
+  const closed = [];
+  const failed = [];
+  const cache = new Map();
+  for (const card of Array.isArray(cards) ? cards : []) {
+    if (!isAskCard(card)) continue;
+    let records = cache.get(card.sessionId);
+    if (!records) {
+      let file;
+      try { file = String(transcript(card) || ""); } catch { file = ""; }
+      if (!file) {
+        records = [];
+      } else if (typeof read === "function") {
+        records = parseRecords(await read(file));
+      } else {
+        records = await readRecordsCachedAsync(file);
+      }
+      cache.set(card.sessionId, records);
+    }
+    if (!answeredSince(card, records)) continue;
+    let ok;
+    try { ok = Boolean(cancel(card.id, NOTE)); } catch { ok = false; }
+    (ok ? closed : failed).push(card.id);
+  }
+  return { closed, failed };
+}
+
+module.exports = { ASK_KEY_RE, NOTE, isAskCard, parseRecords, lastAskAnswerAt, answeredSince, readTail, sweep, sweepAsync };

@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld("aitherQuick", {
   release: () => ipcRenderer.invoke("quick:release"),
   hide: () => ipcRenderer.invoke("quick:hide"),
   onRefresh: (fn) => {
-    const listener = () => { try { fn(); } catch { /* page bug stays in the page */ } };
+    const listener = (_event, payload) => { try { fn(payload); } catch { /* page bug stays in the page */ } };
     ipcRenderer.on("quick:refresh", listener);
     return () => ipcRenderer.removeListener("quick:refresh", listener);
   },

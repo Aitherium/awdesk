@@ -28,12 +28,19 @@ function idMaterial(index: number): THREE.MeshBasicMaterial {
   return m;
 }
 
+const meshCache = new WeakMap<PickGroup, { count: number; meshes: MeshLike[] }>();
 function meshesOf(group: PickGroup): MeshLike[] {
+  const childCount = Array.isArray((group as unknown as { children?: unknown[] }).children)
+    ? (group as unknown as { children: unknown[] }).children.length
+    : -1;
+  const cached = meshCache.get(group);
+  if (cached && cached.count === childCount && childCount >= 0) return cached.meshes;
   const out: MeshLike[] = [];
   group.traverse((o) => {
     const mesh = o as MeshLike;
     if (mesh.isMesh && !mesh.userData?.pickProxy) out.push(mesh);
   });
+  if (childCount >= 0) meshCache.set(group, { count: childCount, meshes: out });
   return out;
 }
 
@@ -146,6 +153,25 @@ export function AvatarPicker() {
       boxes = next;
     };
 
+    const prevColorScratch = new THREE.Color();
+    const px4 = new Uint8Array(4);
+    let patchPx = new Uint8Array(0);
+    let silPx = new Uint8Array(0);
+    let silAlpha = new Uint8Array(0);
+    const wearScratch = new Map<MeshLike, THREE.Material>();
+    const wearingScratch = new Set<MeshLike>();
+    const swappedScratch: Array<[MeshLike, THREE.Material | THREE.Material[] | undefined]> = [];
+    const hiddenScratch: THREE.Object3D[] = [];
+
+    // Short memoization for pickNear so rapid hover moves / resting ticks within 2 px
+    // reuse the last GPU readback instead of stalling the WebGL pipeline back-to-back.
+    const PICK_NEAR_CACHE_MS = 80;
+    let lastNearX = NaN;
+    let lastNearY = NaN;
+    let lastNearR = -1;
+    let lastNearAt = 0;
+    let lastNearSlot: string | null = null;
+
     /** Render with `wear` (mesh -> material) applied, everything else hidden; always restores. */
     const renderIds = (
       target: THREE.WebGLRenderTarget,
@@ -153,16 +179,17 @@ export function AvatarPicker() {
       view: { fullW: number; fullH: number; x: number; y: number; w?: number; h?: number } | null,
     ) => {
       const camera = getState().camera as THREE.PerspectiveCamera;
-      const swapped: Array<[MeshLike, THREE.Material | THREE.Material[] | undefined]> = [];
-      const hidden: THREE.Object3D[] = [];
-      const wearing = new Set(wear.keys());
+      swappedScratch.length = 0;
+      hiddenScratch.length = 0;
+      wearingScratch.clear();
+      for (const m of wear.keys()) wearingScratch.add(m);
       // Hide every mesh that is not one of the bodies being drawn (the grab proxies, anything else).
       scene.traverse((o) => {
         const m = o as MeshLike;
-        if (m.isMesh && !wearing.has(m) && m.visible) { m.visible = false; hidden.push(m); }
+        if (m.isMesh && !wearingScratch.has(m) && m.visible) { m.visible = false; hiddenScratch.push(m); }
       });
       for (const [mesh, material] of wear) {
-        swapped.push([mesh, mesh.material]);
+        swappedScratch.push([mesh, mesh.material]);
         const count = Array.isArray(mesh.material) ? mesh.material.length : 1;
         mesh.material = count > 1 ? new Array(count).fill(material) : material;
       }
@@ -170,7 +197,7 @@ export function AvatarPicker() {
       const prevView = hadView ? { ...camera.view! } : null;
       const prevTarget = gl.getRenderTarget();
       const prevAlpha = gl.getClearAlpha();
-      const prevColor = gl.getClearColor(new THREE.Color());
+      const prevColor = gl.getClearColor(prevColorScratch);
       const prevAuto = gl.autoClear;
       try {
         if (view) camera.setViewOffset(view.fullW, view.fullH, view.x, view.y, view.w ?? 1, view.h ?? 1);
@@ -187,8 +214,12 @@ export function AvatarPicker() {
           if (prevView) camera.setViewOffset(prevView.fullWidth, prevView.fullHeight, prevView.offsetX, prevView.offsetY, prevView.width, prevView.height);
           else camera.clearViewOffset();
         }
-        for (const [mesh, material] of swapped) mesh.material = material as THREE.Material;
-        for (const o of hidden) o.visible = true;
+        for (let i = 0; i < swappedScratch.length; i += 1) {
+          swappedScratch[i][0].material = swappedScratch[i][1] as THREE.Material;
+        }
+        for (let i = 0; i < hiddenScratch.length; i += 1) hiddenScratch[i].visible = true;
+        swappedScratch.length = 0;
+        hiddenScratch.length = 0;
       }
     };
 
@@ -220,18 +251,19 @@ export function AvatarPicker() {
         const x = Math.floor(clientX - rect.left);
         const y = Math.floor(clientY - rect.top);
         if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return null;
-        const wear = new Map<MeshLike, THREE.Material>();
+        wearScratch.clear();
         slots.forEach((slotId, i) => {
           const group = registeredGroup(slotId);
           if (!group) return;
-          for (const mesh of meshesOf(group)) wear.set(mesh, idMaterial(i + 1));
+          const mat = idMaterial(i + 1);
+          const meshes = meshesOf(group);
+          for (let j = 0; j < meshes.length; j += 1) wearScratch.set(meshes[j], mat);
         });
         const target = ensureTarget(1, 1);
         try {
-          renderIds(target, wear, { fullW: Math.round(rect.width), fullH: Math.round(rect.height), x, y });
-          const px = new Uint8Array(4);
-          gl.readRenderTargetPixels(target, 0, 0, 1, 1, px);
-          const index = decodeId(px, slots.length);
+          renderIds(target, wearScratch, { fullW: Math.round(rect.width), fullH: Math.round(rect.height), x, y });
+          gl.readRenderTargetPixels(target, 0, 0, 1, 1, px4);
+          const index = decodeId(px4, slots.length);
           return index ? slots[index - 1] : null;
         } catch {
           return null;
@@ -240,6 +272,16 @@ export function AvatarPicker() {
       pickNear(clientX: number, clientY: number, radius: number): string | null {
         const slots = registeredSlots();
         if (!slots.length) return null;
+        const now = performance.now();
+        if (
+          now - lastNearAt < PICK_NEAR_CACHE_MS
+          && now - movedAt >= MOVED_RECENT_MS
+          && lastNearR === radius
+          && Math.abs(clientX - lastNearX) <= 2
+          && Math.abs(clientY - lastNearY) <= 2
+        ) {
+          return lastNearSlot;
+        }
         const canvas = gl.domElement;
         const rect = canvas.getBoundingClientRect();
         if (!rect.width || !rect.height) return null;
@@ -248,20 +290,29 @@ export function AvatarPicker() {
         const x = Math.floor(clientX - rect.left);
         const y = Math.floor(clientY - rect.top);
         if (x < -r || y < -r || x >= rect.width + r || y >= rect.height + r) return null;
-        const wear = new Map<MeshLike, THREE.Material>();
+        wearScratch.clear();
         slots.forEach((slotId, i) => {
           const group = registeredGroup(slotId);
           if (!group) return;
-          for (const mesh of meshesOf(group)) wear.set(mesh, idMaterial(i + 1));
+          const mat = idMaterial(i + 1);
+          const meshes = meshesOf(group);
+          for (let j = 0; j < meshes.length; j += 1) wearScratch.set(meshes[j], mat);
         });
         const target = ensurePatch(size);
+        const need = size * size * 4;
+        if (patchPx.length !== need) patchPx = new Uint8Array(need);
         try {
           // The patch centred on the pointer: (x - r, y - r) .. (x + r, y + r) of the full view.
-          renderIds(target, wear, { fullW: Math.round(rect.width), fullH: Math.round(rect.height), x: x - r, y: y - r, w: size, h: size });
-          const px = new Uint8Array(size * size * 4);
-          gl.readRenderTargetPixels(target, 0, 0, size, size, px);
-          const index = nearestIdInPatch(px, size, slots.length);
-          return index ? slots[index - 1] : null;
+          renderIds(target, wearScratch, { fullW: Math.round(rect.width), fullH: Math.round(rect.height), x: x - r, y: y - r, w: size, h: size });
+          gl.readRenderTargetPixels(target, 0, 0, size, size, patchPx);
+          const index = nearestIdInPatch(patchPx, size, slots.length);
+          const hit = index ? slots[index - 1] : null;
+          lastNearX = clientX;
+          lastNearY = clientY;
+          lastNearR = radius;
+          lastNearAt = now;
+          lastNearSlot = hit;
+          return hit;
         } catch {
           return null;
         }
@@ -272,20 +323,25 @@ export function AvatarPicker() {
         const canvas = gl.domElement;
         const w = Math.max(8, Math.round(canvas.clientWidth * scale));
         const h = Math.max(8, Math.round(canvas.clientHeight * scale));
-        const wear = new Map<MeshLike, THREE.Material>();
-        for (const mesh of meshesOf(group)) wear.set(mesh, idMaterial(1));
+        wearScratch.clear();
+        const mat = idMaterial(1);
+        const meshes = meshesOf(group);
+        for (let j = 0; j < meshes.length; j += 1) wearScratch.set(meshes[j], mat);
         const target = ensureSilhouetteTarget(w, h);
+        const needRgba = w * h * 4;
+        const needAlpha = w * h;
+        if (silPx.length !== needRgba) silPx = new Uint8Array(needRgba);
+        if (silAlpha.length !== needAlpha) silAlpha = new Uint8Array(needAlpha);
         try {
-          renderIds(target, wear, null);
-          const px = new Uint8Array(w * h * 4);
-          gl.readRenderTargetPixels(target, 0, 0, w, h, px);
+          renderIds(target, wearScratch, null);
+          gl.readRenderTargetPixels(target, 0, 0, w, h, silPx);
           // readRenderTargetPixels is bottom-up; flip into screen order while taking alpha.
-          const alpha = new Uint8Array(w * h);
           for (let row = 0; row < h; row += 1) {
             const src = (h - 1 - row) * w * 4;
-            for (let col = 0; col < w; col += 1) alpha[row * w + col] = px[src + col * 4 + 3];
+            const dst = row * w;
+            for (let col = 0; col < w; col += 1) silAlpha[dst + col] = silPx[src + col * 4 + 3];
           }
-          return { width: w, height: h, alpha };
+          return { width: w, height: h, alpha: silAlpha };
         } catch {
           return null;
         }

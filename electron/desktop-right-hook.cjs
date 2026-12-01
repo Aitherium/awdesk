@@ -143,6 +143,14 @@ function createDesktopRightHook({
       });
     }
     if (c.stderr) c.stderr.on("data", () => { /* the helper reports errors on stdout */ });
+    for (const stream of [c.stdin, c.stdout, c.stderr]) {
+      if (stream && typeof stream.on === "function") {
+        stream.on("error", () => {
+          if (child === c) child = null;
+          ready = false;
+        });
+      }
+    }
     c.on("error", (error) => {
       log(`desktop hook failed: ${error && error.message ? error.message : error}`);
       if (child === c) child = null;

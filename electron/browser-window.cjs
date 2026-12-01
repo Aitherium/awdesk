@@ -3349,12 +3349,17 @@ function sendDockState() {
  * dock's open state. The strip is a different document from the dock, so it is told too.
  */
 const TASKBAR_COMMANDS = Object.freeze(["terminal-dock.toggle"]);
-function sendTaskbarState() {
+let lastTaskbarStateKey = "";
+function sendTaskbarState({ force = false } = {}) {
   if (!alive(taskbarView)) return;
   const p = getPrefs();
   const commands = p.dock && dockStatus !== "unavailable" ? TASKBAR_COMMANDS.slice() : [];
+  const open = Boolean(p.dockOpen);
+  const key = `${commands.join(",")}|${open ? 1 : 0}`;
+  if (!force && key === lastTaskbarStateKey) return;
+  lastTaskbarStateKey = key;
   try {
-    taskbarView.webContents.send("desk:taskbar-state", { commands, terminalDock: { open: Boolean(p.dockOpen) } });
+    taskbarView.webContents.send("desk:taskbar-state", { commands, terminalDock: { open } });
   } catch { /* the page is going away */ }
 }
 
@@ -3919,7 +3924,7 @@ function ensureTaskbar() {
   const stateTimer = setInterval(() => sendTaskbarState(), 5000);
   taskbarView.webContents.once("destroyed", () => clearInterval(stateTimer));
   taskbarView.webContents.on("did-finish-load", () => {
-    for (const ms of [0, 1500, 4000]) setTimeout(() => sendTaskbarState(), ms);
+    for (const ms of [0, 1500, 4000]) setTimeout(() => sendTaskbarState({ force: true }), ms);
   });
   taskbarStatus = "loading";
   taskbarOpen = false;

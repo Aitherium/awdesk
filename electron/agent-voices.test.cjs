@@ -53,7 +53,7 @@ test("agent-voices.generated.json: no agent resolves to a stock *Neural voice, a
   for (const [agent, record] of Object.entries(doc.agents)) {
     assert.equal(typeof record.voice, "string", `${agent} has no voice`);
     assert.doesNotMatch(record.voice, /Neural$/i, `${agent} still carries a stock Edge voice: ${record.voice}`);
-    assert.match(record.voice, /^(kokoro:[a-z0-9_]+|local:piper|custom:[a-z0-9_-]+)$/i,
+    assert.match(record.voice, /^(chatterbox:[a-z0-9_-]+|kokoro:[a-z0-9_]+|local:piper|custom:[a-z0-9_-]+)$/i,
       `${agent}'s voice is not an id AitherVoice understands: ${record.voice}`);
   }
 });

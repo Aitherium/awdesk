@@ -59,9 +59,13 @@ function deskPosture({ env = process.env, tenant = null } = {}) {
   return {
     customer,
     reason,
-    priority: customer ? "normal" : "above",
-    present: customer ? "gpu" : "software",
-    throttle: customer,
+    // Keep priority normal, GPU compositing ON, and Chromium background throttling ON
+    // on the owner's box too (2026-11-27: ABOVE_NORMAL + software present + unthrottled
+    // renderers starved Windows DWM and burned >1000s CPU across 13 Electron processes).
+    // Explicit env vars (DESK_PRIORITY=above, DESK_PRESENT=software) still override.
+    priority: "normal",
+    present: "gpu",
+    throttle: true,
     lendByDefault: !customer,
   };
 }

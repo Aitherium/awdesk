@@ -212,6 +212,11 @@ function createWorker({ spawn, timeoutMs = TIMEOUT_MS, startMs = 20000 }) {
           if (w) w.resolve({ line });
         }
       });
+      for (const stream of [proc.stdin, proc.stdout]) {
+        if (stream && typeof stream.on === "function") {
+          stream.on("error", () => { if (child === proc) drop("worker-pipe-error"); resolve(false); });
+        }
+      }
       proc.on("exit", () => { if (child === proc) drop("worker-exited"); });
       proc.on("error", () => { if (child === proc) drop("worker-error"); resolve(false); });
       try { proc.stdin.write(`${WORKER_SCRIPT}\n`); } catch { drop("worker-write"); resolve(false); }

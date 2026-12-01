@@ -37,10 +37,22 @@ export interface QuickWorkspace {
   accent: string;
 }
 
+export interface LivingDesktopShellOption {
+  id: string;
+  label: string;
+  url: string;
+}
+
 export interface ShellState {
   mode: MorphMode;
   previousMode: MorphMode;
   homeUrl: string;
+  livingDesktopUrl?: string;
+  livingDesktopShell?: string;
+  livingDesktopShells?: LivingDesktopShellOption[];
+  livingDesktopOverlayOpen?: boolean;
+  fairiesEnabled?: boolean;
+  fairiesVisible?: boolean;
   avatarRenderer: AvatarRendererMode;
   selectedVrm: string;
   layout: LayoutPrefs;
@@ -111,12 +123,37 @@ export interface VrmModelInfo {
   sizeBytes: number;
 }
 
-export interface FairyLead {
+export interface VrmAnimationInfo {
   id: string;
   label: string;
+  sizeBytes: number;
+}
+
+export interface FairyLead {
+  id: string;
+  key?: string;
+  kind?: 'decision' | 'session' | 'agent' | 'more' | string;
+  agent?: string;
+  label: string;
   color: string;
+  core?: string;
+  glow?: string;
+  wings?: string;
+  state?: string;
+  cardId?: string;
+  sessionId?: string;
+  title?: string;
+  count?: number;
   role: string;
   active: boolean;
+}
+
+export interface FairyClusterSnapshot {
+  total: number;
+  hidden: number;
+  label: string;
+  entries: FairyLead[];
+  desktopVisible?: boolean;
 }
 
 export interface SwarmItem {
@@ -241,7 +278,16 @@ export interface UnifiedApi {
   setSelectedVrm: (vrmId: string) => Promise<ShellState>;
   listVrmModels: () => Promise<VrmModelInfo[]>;
   loadVrmBytes: (vrmId: string) => Promise<{ id: string; label: string; bytes: Uint8Array } | null>;
+  listVrmAnimations?: () => Promise<VrmAnimationInfo[]>;
+  loadVrmAnimationBytes?: (animId: string) => Promise<{ id: string; label: string; bytes: Uint8Array } | null>;
   listSwarms: () => Promise<SwarmsSnapshot>;
+  getFairiesStatus?: () => Promise<{ ok: boolean; visible: boolean; supported: boolean; count?: number; label?: string }>;
+  toggleFairies?: (visible?: boolean) => Promise<{ ok: boolean; visible: boolean }>;
+  openFairyRing?: () => Promise<{ ok: boolean }>;
+  getFairyCluster?: () => Promise<FairyClusterSnapshot>;
+  setLivingDesktopShell?: (shellId: string) => Promise<ShellState>;
+  reloadLivingDesktop?: () => Promise<boolean>;
+  toggleLivingDesktopOverlay?: () => Promise<{ ok: boolean; open: boolean }>;
   dragStart: (x: number, y: number) => void;
   dragMove: (x: number, y: number) => void;
   dragEnd: () => void;
@@ -289,6 +335,7 @@ export interface UnifiedApi {
   onDownloads: (fn: (rows: DownloadRow[]) => void) => () => void;
   onChatChunk: (fn: (c: { conversationId: string; messageId: string; delta: string }) => void) => () => void;
   onShortcutUi: (fn: (ev: { action: string }) => void) => () => void;
+  onFairies?: (fn: (f: { visible: boolean; cluster?: FairyClusterSnapshot }) => void) => () => void;
 }
 
 declare global {

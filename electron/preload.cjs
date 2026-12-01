@@ -224,37 +224,110 @@ window.addEventListener(
 
 // Measured: LEFT-drag rotates the model (OrbitControls) and RIGHT-drag pans it,
 // so neither button is free to move the WINDOW without breaking something
-// that already works. A dedicated top-edge drag strip exists but is only
-// 18px tall and easy to miss ("the avatar is trapped in a box" — reported
-// live after the strip-only fix, because dragging the body of the model does
-// nothing). MIDDLE-mouse-drag is unused by anything here, so it moves the
-// window from ANYWHERE on the avatar, no modifier key needed.
+// that already works. MIDDLE-mouse-drag moves the window from ANYWHERE on the
+// avatar, and Shift+MIDDLE-drag resizes it (owner's middle-drag rule).
+// Capture BOTH pointer* and mouse* events and stopImmediatePropagation so
+// Three.js OrbitControls (which listens to pointerdown and defaults MIDDLE to
+// MOUSE.DOLLY) never zooms the camera into the avatar during a window drag,
+// and suppress accidental scroll-wheel-click ticks while the middle button is
+// held or just released.
 let middleDragActive = false;
+let middleDragPointerId = null;
+let middleDragTarget = null;
+let middleDragEndedAt = 0;
+const MIDDLE_WHEEL_COOLDOWN_MS = 140;
+
+function beginMiddleDrag(event) {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (middleDragActive) return;
+  middleDragActive = true;
+  if (typeof event.pointerId === "number" && event.target && typeof event.target.setPointerCapture === "function") {
+    try {
+      event.target.setPointerCapture(event.pointerId);
+      middleDragPointerId = event.pointerId;
+      middleDragTarget = event.target;
+    } catch {
+      middleDragPointerId = null;
+      middleDragTarget = null;
+    }
+  }
+  ipcRenderer.send("desk:drag-start", {
+    x: event.screenX,
+    y: event.screenY,
+    mode: event.shiftKey ? "resize" : "move",
+  });
+}
+
+function endMiddleDrag(event) {
+  if (!middleDragActive) return;
+  if (event) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  middleDragActive = false;
+  middleDragEndedAt = Date.now();
+  if (middleDragTarget && middleDragPointerId != null && typeof middleDragTarget.releasePointerCapture === "function") {
+    try { middleDragTarget.releasePointerCapture(middleDragPointerId); } catch { /* already released */ }
+  }
+  middleDragPointerId = null;
+  middleDragTarget = null;
+  ipcRenderer.send("desk:drag-end");
+}
+
+for (const downEvt of ["pointerdown", "mousedown"]) {
+  window.addEventListener(
+    downEvt,
+    (event) => {
+      if (event.button === 1) beginMiddleDrag(event);
+    },
+    true,
+  );
+}
+for (const moveEvt of ["pointermove", "mousemove"]) {
+  window.addEventListener(
+    moveEvt,
+    (event) => {
+      if (!middleDragActive) return;
+      if (typeof event.buttons === "number" && (event.buttons & 4) === 0) {
+        endMiddleDrag(event);
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      ipcRenderer.send("desk:drag-move", { x: event.screenX, y: event.screenY });
+    },
+    true,
+  );
+}
+for (const upEvt of ["pointerup", "mouseup"]) {
+  window.addEventListener(
+    upEvt,
+    (event) => {
+      if (event.button === 1 && middleDragActive) endMiddleDrag(event);
+    },
+    true,
+  );
+}
 window.addEventListener(
-  "mousedown",
+  "auxclick",
   (event) => {
     if (event.button === 1) {
-      middleDragActive = true;
-      ipcRenderer.send("desk:drag-start", { x: event.screenX, y: event.screenY });
       event.preventDefault();
+      event.stopImmediatePropagation();
     }
   },
   true,
 );
 window.addEventListener(
-  "mousemove",
+  "wheel",
   (event) => {
-    if (middleDragActive) ipcRenderer.send("desk:drag-move", { x: event.screenX, y: event.screenY });
-  },
-  true,
-);
-window.addEventListener(
-  "mouseup",
-  (event) => {
-    if (event.button === 1 && middleDragActive) {
-      middleDragActive = false;
-      ipcRenderer.send("desk:drag-end");
+    if (middleDragActive || Date.now() - middleDragEndedAt < MIDDLE_WHEEL_COOLDOWN_MS) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
     }
   },
-  true,
+  { capture: true, passive: false },
 );
+window.addEventListener("pointercancel", () => endMiddleDrag(null), true);
+window.addEventListener("blur", () => endMiddleDrag(null));

@@ -18,7 +18,7 @@
 
 const deskTenant = require("../desk-tenant.cjs");
 const { deskPosture } = require("../desk-posture.cjs");
-const { DEFAULT_HOME_URL } = require("./morph-state.cjs");
+const { DEFAULT_HOME_URL, DEFAULT_LIVING_DESKTOP_URL } = require("./morph-state.cjs");
 
 const GARG_DEFAULT_ORIGIN = "https://garg.aitherium.com/";
 const GARG_ACCENT = "#e05254";
@@ -67,8 +67,9 @@ function resolveUnifiedTenant({ tenant = undefined, env = process.env } = {}) {
     quickWorkspaces: customer
       ? [{ slug, name: brandName, url: homeUrl, accent }]
       : [
+          { slug: "", name: "AitherOS Living Desktop · aitherium.com", url: DEFAULT_LIVING_DESKTOP_URL, accent: "#00e5ff" },
           { slug: "", name: "AitherNet · aithr.net", url: DEFAULT_HOME_URL, accent: "#7c8cff" },
-          { slug: "garg", name: "GargBot · garg.aitherium.com", url: GARG_DEFAULT_ORIGIN, accent: GARG_ACCENT },
+          { slug: "garg", name: "GargBot · garg.aitherium.com", url: GARG_DEFAULT_ORIGIN, accent: "#e05254" },
         ],
   };
 }

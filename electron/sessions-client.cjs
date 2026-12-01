@@ -37,26 +37,35 @@ function harnessToken() {
 }
 
 const FOCUS_ROOT = process.env.AITHER_FOCUS_DIR || path.join(os.homedir(), ".aither", "focus");
+const FOCUS_INDEX_TTL_MS = 30_000;
+const focusIndexByRoot = new Map(); // root -> { at, bySid: Map<string, string>, inflight: Promise|null }
+const focusRecordCache = new Map(); // file -> { mtimeMs, value }
+
+function parseFocusRecord(rec) {
+  if (!rec || typeof rec !== "object") return null;
+  return { goal: rec.first_ask || "", latest: rec.last_ask || "", next: rec.next || "", ended: rec.report || "" };
+}
 
 /** The goal / next step a Claude Code session left behind (written by the
  *  session-focus.py Stop hook as <FOCUS_ROOT>/<project>/<session_id>.json).
  *  A row that says WHAT it was doing is what makes resume pick the right one.
  *  Missing or unreadable -> null, never a thrown error. */
-function focusFor(sessionId, root = FOCUS_ROOT) {
+function focusFor(sessionId, root = FOCUS_ROOT, projectsOverride = null) {
   const sid = String(sessionId || "");
   if (!sid || /[\\/]|\.\./.test(sid)) return null;
-  let projects;
-  try {
-    projects = fs.readdirSync(root);
-  } catch {
-    return null;
+  let projects = projectsOverride;
+  if (!Array.isArray(projects)) {
+    try {
+      projects = fs.readdirSync(root);
+    } catch {
+      return null;
+    }
   }
   for (const proj of projects) {
     try {
       const rec = JSON.parse(fs.readFileSync(path.join(root, proj, `${sid}.json`), "utf8"));
-      if (rec && typeof rec === "object") {
-        return { goal: rec.first_ask || "", latest: rec.last_ask || "", next: rec.next || "", ended: rec.report || "" };
-      }
+      const parsed = parseFocusRecord(rec);
+      if (parsed) return parsed;
     } catch {
       // not in this project dir, or unreadable: keep looking
     }
@@ -65,10 +74,93 @@ function focusFor(sessionId, root = FOCUS_ROOT) {
 }
 
 function withFocus(sessions, root = FOCUS_ROOT) {
+  let projects = null;
+  try {
+    projects = fs.readdirSync(root);
+  } catch {
+    return sessions;
+  }
   return sessions.map((s) => {
-    const focus = focusFor(s.harness_session_id || s.session_id || s.id, root);
+    const focus = focusFor(s.harness_session_id || s.session_id || s.id, root, projects);
     return focus ? { ...s, focus } : s;
   });
+}
+
+/**
+ * Non-blocking focus enrichment for listSessions() (runs every 6s on main).
+ * Previously withFocus() synchronously scanned every project dir (200+ dirs)
+ * per session on the main thread (~2.5s stall per poll). Build a sid -> path
+ * index asynchronously with a 30s TTL and cache parsed records by mtimeMs.
+ */
+async function ensureFocusIndex(root = FOCUS_ROOT) {
+  const now = Date.now();
+  let entry = focusIndexByRoot.get(root);
+  if (entry && entry.bySid && now - entry.at < FOCUS_INDEX_TTL_MS) return entry.bySid;
+  if (entry && entry.inflight) return entry.inflight;
+  const inflight = (async () => {
+    const bySid = new Map();
+    let projects;
+    try {
+      projects = await fs.promises.readdir(root);
+    } catch {
+      focusIndexByRoot.set(root, { at: Date.now(), bySid, inflight: null });
+      return bySid;
+    }
+    const BATCH = 24;
+    for (let i = 0; i < projects.length; i += BATCH) {
+      const slice = projects.slice(i, i + BATCH);
+      await Promise.all(slice.map(async (proj) => {
+        const dir = path.join(root, proj);
+        try {
+          const files = await fs.promises.readdir(dir);
+          for (const f of files) {
+            if (!f.endsWith(".json")) continue;
+            const sid = f.slice(0, -5);
+            if (!bySid.has(sid)) bySid.set(sid, path.join(dir, f));
+          }
+        } catch {
+          // not a directory or unreadable
+        }
+      }));
+    }
+    focusIndexByRoot.set(root, { at: Date.now(), bySid, inflight: null });
+    return bySid;
+  })();
+  focusIndexByRoot.set(root, { at: entry ? entry.at : 0, bySid: entry ? entry.bySid : null, inflight });
+  return inflight;
+}
+
+async function readFocusCachedAsync(file) {
+  try {
+    const st = await fs.promises.stat(file);
+    const cached = focusRecordCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs) return cached.value;
+    const raw = await fs.promises.readFile(file, "utf8");
+    const parsed = parseFocusRecord(JSON.parse(raw));
+    focusRecordCache.set(file, { mtimeMs: st.mtimeMs, value: parsed });
+    if (focusRecordCache.size > 512) {
+      const firstKey = focusRecordCache.keys().next().value;
+      if (firstKey !== undefined) focusRecordCache.delete(firstKey);
+    }
+    return parsed;
+  } catch {
+    focusRecordCache.delete(file);
+    return null;
+  }
+}
+
+async function withFocusAsync(sessions, root = FOCUS_ROOT) {
+  if (!Array.isArray(sessions) || !sessions.length) return [];
+  const bySid = await ensureFocusIndex(root);
+  if (!bySid || bySid.size === 0) return sessions;
+  return Promise.all(sessions.map(async (s) => {
+    const sid = String((s && (s.harness_session_id || s.session_id || s.id)) || "");
+    if (!sid || /[\\/]|\.\./.test(sid)) return s;
+    const file = bySid.get(sid);
+    if (!file) return s;
+    const focus = await readFocusCachedAsync(file);
+    return focus ? { ...s, focus } : s;
+  }));
 }
 
 /** The verbs the daemon decides per row (adk.harnesses.session_verbs.VERBS). */
@@ -114,7 +206,8 @@ async function listSessions({ fetchImpl = globalThis.fetch, timeoutMs = 6000 } =
     }
     if (!res.ok) return { ok: false, sessions: [], note: `daemon answered ${res.status}` };
     const body = await res.json();
-    const sessions = withFocus(Array.isArray(body.sessions) ? body.sessions : []).map(withActions);
+    const focused = await withFocusAsync(Array.isArray(body.sessions) ? body.sessions : []);
+    const sessions = focused.map(withActions);
     return { ok: true, sessions, note: `${sessions.length} session(s)` };
   } catch (error) {
     const why = error && error.name === "AbortError"
@@ -194,4 +287,4 @@ function sessionsBrief(result, { max = 15 } = {}) {
   );
 }
 
-module.exports = { listSessions, tailTranscript, harnessToken, sessionsBrief, focusFor, withFocus, withActions, VERBS, DAEMON };
+module.exports = { listSessions, tailTranscript, harnessToken, sessionsBrief, focusFor, withFocus, withFocusAsync, withActions, VERBS, DAEMON };

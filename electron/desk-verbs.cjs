@@ -39,8 +39,14 @@ const ALIASES = Object.freeze({
   board: "board", whiteboard: "board",
   canvas: "canvas",
   pins: "pins",
+  screen: "screen", see: "screen",
+  region: "region",
+  talk: "voice", voice: "voice", mic: "voice",
+  fairy: "fairy", fairies: "fairy",
 });
 const DRAW_MODES = Object.freeze(["through", "board", "snip", "clear", "laser", "spotlight"]);
+const VOICE_MODES = Object.freeze(["talk", "listen", "mute", "unmute", "mute-all", "voices", "cast"]);
+const FAIRY_MODES = Object.freeze(["ring", "show", "hide", "gather", "scatter", "dock", "orb"]);
 const TAB_WORDS = /^(this\s+tab|tab|current\s+tab|this\s+page|page)$/i;
 const MAX_ARG = 300;
 
@@ -74,9 +80,19 @@ function parseDeskVerb(text) {
     if (!arg) out.target = "help";
     else if (youtubeId(withScheme(arg))) { out.target = "video"; out.value = withScheme(arg); }
     else { out.target = "search"; out.value = arg; }
-  } else if ((verb === "board" || verb === "canvas" || verb === "pins") && arg) {
-    // "board games", "canvas print": an ordinary search.
+  } else if ((verb === "board" || verb === "canvas" || verb === "pins" || verb === "screen" || verb === "region") && arg) {
+    // "board games", "canvas print", "screen recorder", "region settings": an ordinary search.
     return null;
+  } else if (verb === "voice") {
+    const mode = arg.toLowerCase();
+    if (arg && !VOICE_MODES.includes(mode)) return null;
+    out.mode = mode || "talk";
+  } else if (verb === "fairy") {
+    const lower = arg.toLowerCase();
+    if (!arg) out.mode = "open";
+    else if (FAIRY_MODES.includes(lower)) out.mode = lower;
+    else if (/^[a-z0-9_-]{2,24}$/.test(lower)) { out.mode = "agent"; out.value = lower; }
+    else return null;
   }
   return out;
 }
@@ -194,6 +210,64 @@ function verbRows(v, { gifs = null, apps = [], pins = [], hasCanvas = false } = 
     rows.push(row("gif-picker", "Pin a GIF…", "The GIF picker · Ctrl+Alt+I", { type: "gif-picker", query: "" }));
     return { rows, status: sorted.length ? `${sorted.length} pin${sorted.length === 1 ? "" : "s"} on the desk` : "0 pins — pin <address> or gif <word>" };
   }
+  if (v.verb === "screen") {
+    return {
+      rows: [
+        row("screen-ask", "Ask Aither about my screen", "Captures current display and answers in the fairy bubble · Alt+1", { type: "command", id: "orb.ask-screen" }),
+        row("screen-region", "Explain a screen region", "Select a region to analyze in the fairy bubble · Alt+2", { type: "orb", verb: "ask-region" }),
+        row("screen-bubble", "Open Ask Aither bubble", "Type, speak, or pick a fairy", { type: "orb", verb: "open" }),
+      ],
+      status: "Enter asks Aither what is on your screen",
+    };
+  }
+  if (v.verb === "region") {
+    return {
+      rows: [
+        row("region-ask", "Explain a screen region", "Drag a box and ask Aither about it · Alt+2", { type: "orb", verb: "ask-region" }),
+        row("region-snip", "Snip a region", "Save or copy a region capture · PrintScreen", { type: "command", id: "snip.region" }),
+      ],
+      status: "Enter starts a region capture for Aither",
+    };
+  }
+  if (v.verb === "voice") {
+    const modes = {
+      talk: row("voice-talk", "Talk to Aither (Push-to-Talk / Open mic)", "Start or stop listening · Ctrl+Shift+Space", { type: "command", id: "voice.talk" }),
+      listen: row("voice-listen", "Talk to Aither (Push-to-Talk / Open mic)", "Start or stop listening · Ctrl+Shift+Space", { type: "command", id: "voice.talk" }),
+      mute: row("voice-mute", "Mute / unmute microphone", "Toggle desktop mic · Ctrl+Shift+M", { type: "command", id: "voice.mute" }),
+      unmute: row("voice-unmute", "Mute / unmute microphone", "Toggle desktop mic · Ctrl+Shift+M", { type: "command", id: "voice.mute" }),
+      "mute-all": row("voice-mute-all", "Mute / unmute all voices", "Silence or restore all agent speech · Ctrl+Alt+M", { type: "command", id: "voice.mute-all" }),
+      voices: row("voice-cast", "Cast & voices…", "Pick voices, talk mode, and audio devices", { type: "command", id: "cast.open" }),
+      cast: row("voice-cast", "Cast & voices…", "Pick voices, talk mode, and audio devices", { type: "command", id: "cast.open" }),
+    };
+    const first = modes[v.mode] || modes.talk;
+    const rest = v.bare ? [modes.mute, modes["mute-all"], modes.cast] : [];
+    return { rows: [first, ...rest], status: "Enter toggles voice · hold Alt+Space in hold-to-talk mode" };
+  }
+  if (v.verb === "fairy") {
+    if (v.mode === "agent") {
+      const name = v.value.charAt(0).toUpperCase() + v.value.slice(1);
+      return {
+        rows: [
+          row(`fairy-agent:${v.value}`, `Talk to ${name} in the fairy bubble`, `Targets ${name} for text & voice`, { type: "orb", verb: "open", arg: v.value }),
+          row("fairy-ring", "Open Fairy Ring", "Radial fairy menu · hold Alt+Space", { type: "command", id: "fairy.menu" }),
+        ],
+        status: `Enter opens the Ask bubble targeted at ${name}`,
+      };
+    }
+    const modes = {
+      open: row("fairy-open", "Open Ask Aither bubble", "Screen, region, voice, and active fairies", { type: "orb", verb: "open" }),
+      ring: row("fairy-ring", "Open Fairy Ring", "Radial fairy menu · hold Alt+Space", { type: "command", id: "fairy.menu" }),
+      show: row("fairy-show", "Show companion fairies", "Bring back the orbiting agent fairies", { type: "command", id: "companions.show" }),
+      hide: row("fairy-hide", "Hide companion fairies", "Keep the desktop clear", { type: "command", id: "companions.hide" }),
+      gather: row("fairy-gather", "Fairies: Gather in a ring", "Orbit tightly around Aither", { type: "orb-view", mode: "gather" }),
+      scatter: row("fairy-scatter", "Fairies: Scatter loosely", "Wide loose spread around Aither", { type: "orb-view", mode: "scatter" }),
+      dock: row("fairy-dock", "Fairies: Dock along screen edge", "Tidy line along the taskbar", { type: "orb-view", mode: "dock" }),
+      orb: row("fairy-orb", "Fairies: Fold into one orb", "Collapse companion fairies into Aither", { type: "orb-view", mode: "orb" }),
+    };
+    const first = modes[v.mode] || modes.open;
+    const rest = v.bare ? [modes.ring, modes.gather, modes.dock, modes.orb] : [];
+    return { rows: [first, ...rest], status: "Enter runs it · fairy <agent> targets that fairy" };
+  }
   return { rows: [], status: "" };
 }
 
@@ -201,8 +275,8 @@ function verbRows(v, { gifs = null, apps = [], pins = [], hasCanvas = false } = 
 function verbGroup(v, rows) {
   if (!rows || !rows.length) return null;
   const label = { draw: "Draw", gif: "GIFs", pin: "Pin to desktop", youtube: "YouTube", board: "Boards",
-    canvas: "Canvas", pins: "Pins" }[v.verb] || "Desk";
+    canvas: "Canvas", pins: "Pins", screen: "Screen Vision", region: "Region Vision", voice: "Voice", fairy: "Fairies" }[v.verb] || "Desk";
   return { id: "verbs", label, total: rows.length, items: rows.map((r) => ({ key: r.key, kind: r.kind, title: r.title, subtitle: r.subtitle })) };
 }
 
-module.exports = { ALIASES, DRAW_MODES, parseDeskVerb, verbRows, verbGroup };
+module.exports = { ALIASES, DRAW_MODES, VOICE_MODES, FAIRY_MODES, parseDeskVerb, verbRows, verbGroup };

@@ -72,9 +72,11 @@ for (const name of ["pointerup", "pointercancel", "blur"]) {
   window.addEventListener(name, () => ipcRenderer.send("living-desktop:companion-hold", false), true);
 }
 
+let lastRegionsAt = 0;
 window.addEventListener("message", (event) => {
   const data = event && event.data;
   if (!data || data.__aither !== "os-regions") return;
+  lastRegionsAt = Date.now();
   ipcRenderer.send("living-desktop:regions", {
     regions: Array.isArray(data.regions) ? data.regions : [],
     dock: data.dock && typeof data.dock === "object" ? data.dock : null,
@@ -85,8 +87,9 @@ window.addEventListener("message", (event) => {
 // page) used to make the whole overlay swallow the customer's desktop. While the window
 // ignores the mouse, Windows still forwards mousemove here; this reports what the element
 // under the cursor PAINTS (it and up to 11 ancestors), and main's overlay-hit.cjs decides
-// whether that is UI (take the click) or bare backdrop (let Windows have it). At most one
-// report per 40 ms, and only while the mouse moves.
+// whether that is UI (take the click) or bare backdrop (let Windows have it).
+// Skip completely while the page IS actively reporting os-regions (avoids 25 Hz forced
+// getComputedStyle layout recalcs on AitherOS Online).
 const alphaOf = (color) => {
   const m = /rgba?\(([^)]+)\)/.exec(String(color || ""));
   if (!m) return String(color || "") === "transparent" ? 0 : 1;
@@ -96,7 +99,8 @@ const alphaOf = (color) => {
 let lastPointAt = 0;
 window.addEventListener("mousemove", (event) => {
   const now = Date.now();
-  if (now - lastPointAt < 40) return;
+  if (lastRegionsAt && now - lastRegionsAt < 1500) return;
+  if (now - lastPointAt < 80) return;
   lastPointAt = now;
   try {
     const vw = Math.max(1, window.innerWidth);

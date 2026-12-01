@@ -70,7 +70,7 @@ const fairyDrop = require("./fairy-drop.cjs");
 const cardStay = require("./card-stay.cjs");
 
 const ORB_SIZE = Object.freeze({ width: 72, height: 72 });
-const BUBBLE_SIZE = Object.freeze({ width: 392, height: 480 });
+const BUBBLE_SIZE = Object.freeze({ width: 424, height: 540 });
 /** The whisper: the card the fairy carries, beside it. Small on purpose. */
 const NUDGE_SIZE = Object.freeze({ width: 420, height: 188 });
 /** The whisper grows to its content (full button labels), within these bounds. */
@@ -92,13 +92,16 @@ const FOLLOW_MS = 250;
  *  stale attach, a window on the far side of the desk) it is not drawn at all: the
  *  dashed line across unrelated windows the owner saw was exactly that. */
 const TETHER_MAX_PX = 280;
-/** The orbit around an avatar is drawn at ~30 fps; the body's rect is re-read at FOLLOW_MS. */
-const ORBIT_MS = 33;
+/** The orbit around an avatar is drawn at ~15 fps (deduped on integer px); the body's rect is re-read at FOLLOW_MS. */
+const ORBIT_MS = 66;
+/** Idle gentle hover drift (orb.html already runs a smooth GPU CSS bob; keep Win32 SetWindowPos minimal). */
+const HOVER_MS = 600;
+const HOVER_REST_IDLE_MS = 10_000;
 /** How often a free spirit looks for an avatar to orbit (unless the owner set it free). */
 const ORBIT_SEEK_MS = 2000;
 let orbitTimer = null;
 let seekTimer = null;
-const FLIGHT_STEP_MS = 16;
+const FLIGHT_STEP_MS = 33;
 const TRAIL_MAX = 26;
 const TRAIL_GAP_MS = 26;
 const CAPTURE_HIDE_MS = 90;
@@ -638,6 +641,10 @@ function exchangeText(r) {
  * 16.9 GB working set, twice driving the host's commit charge past 92%.
  * setBounds() that repeats width/height cannot drift.
  */
+let lastOrbPos = null;
+let lastOrbActivityAt = Date.now();
+let lastSummonedAt = 0;
+
 function moveOrb(x, y) {
   if (!alive(orbWindow)) return;
   // Every move lands on a real screen (owner 2026-11-07: the fairy flew off-screen
@@ -650,9 +657,13 @@ function moveOrb(x, y) {
     const area = screen.getDisplayNearestPoint(centre).workArea;
     pos = orbCore.clampToWorkArea(pos, ORB_SIZE, area);
   } catch { /* no screen module (tests): keep the requested spot */ }
+  const rx = Math.round(Number(pos.x));
+  const ry = Math.round(Number(pos.y));
+  if (lastOrbPos && lastOrbPos.x === rx && lastOrbPos.y === ry) return;
+  lastOrbPos = { x: rx, y: ry };
   orbWindow.setBounds({
-    x: Math.round(Number(pos.x)),
-    y: Math.round(Number(pos.y)),
+    x: rx,
+    y: ry,
     width: ORB_SIZE.width,
     height: ORB_SIZE.height,
   });
@@ -722,6 +733,9 @@ function ensureOrb() {
     webPreferences: {
       preload: path.join(__dirname, "orb-preload.cjs"),
       contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
+      // Transparent focusable:false fairy windows are treated as occluded/background by
+      // Chromium if backgroundThrottling is true, collapsing render FPS to ~2 FPS.
+      backgroundThrottling: false,
       // The nudge chime (WebAudio) plays without a click: the fairy is never clicked first.
       autoplayPolicy: "no-user-gesture-required",
     },
@@ -752,6 +766,7 @@ function ensureBubble() {
     webPreferences: {
       preload: path.join(__dirname, "orb-preload.cjs"),
       contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
+      backgroundThrottling: true,
     },
   });
   bubbleWindow.setAlwaysOnTop(true, "screen-saver");
@@ -810,6 +825,7 @@ function ensureSwarm() {
     webPreferences: {
       preload: path.join(__dirname, "orb-preload.cjs"),
       contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
+      backgroundThrottling: false,
     },
   });
   swarmWindow.setAlwaysOnTop(true, "screen-saver");
@@ -1062,7 +1078,7 @@ function sendSwarmView({ force = false } = {}) {
   const key = JSON.stringify(payload);
   if (!force && key === lastSwarmViewKey) return payload;
   lastSwarmViewKey = key;
-  for (const win of [swarmWindow, orbWindow]) {
+  for (const win of [swarmWindow, orbWindow, bubbleWindow]) {
     try { if (alive(win)) win.webContents.send("orb:swarm-view", payload); } catch { /* page mid-load: init() carries it */ }
   }
   return payload;
@@ -1733,6 +1749,7 @@ function ensureVeil() {
     webPreferences: {
       preload: path.join(__dirname, "orb-preload.cjs"),
       contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
+      backgroundThrottling: true,
     },
   });
   veilWindow.setAlwaysOnTop(true, "screen-saver");
@@ -2036,12 +2053,19 @@ function hideVeil({ force = false } = {}) {
     drawVeil();
     return;
   }
-  if (alive(veilWindow)) veilWindow.hide();
+  if (alive(veilWindow)) {
+    const old = veilWindow;
+    veilWindow = null;
+    try { old.hide(); } catch { /* closing */ }
+    try { old.destroy(); } catch { /* closing */ }
+  }
 }
 
 // ── visibility ──────────────────────────────────────────────────────────────
 
 function showOrb({ auto = false } = {}) {
+  lastOrbActivityAt = Date.now();
+  lastOrbPos = null;
   if (!auto) { autoSurfaced = false; ownerHidIds = null; state.ownerHid = false; state.ownerHidIds = []; }
   // One cluster on this machine, ever (owner 2026-11-13): a second desk process (another
   // profile, a test build) never shows its own fairies while another desk owns them.
@@ -2064,8 +2088,9 @@ function showOrb({ auto = false } = {}) {
   }
   suppressed = false;
   if (!win.isVisible()) win.showInactive();
+  try { win.setAlwaysOnTop(true, "screen-saver"); win.moveTop(); } catch { /* older Electron */ }
   if (attach) showVeil();
-  placeSwarm();
+  placeSwarm(swarmCompanions, { raise: true });
   if (!was) {
     notifyCompanions();
     // Shown while an AitherOS window is up: ride it (one cluster, PR #68).
@@ -2074,6 +2099,62 @@ function showOrb({ auto = false } = {}) {
     }
   }
   return { ok: true, visible: true };
+}
+
+/**
+ * Explicitly summon the main fairy and its swarm cluster right to `at` (default: the
+ * cursor) and raise them above every maximized window (including unified app windows).
+ * Clears stand-down, owner-hide, and minimized-attach locks so fairies are NEVER stuck invisible.
+ */
+function summonFairies({ at = null, swarm = true } = {}) {
+  lastSummonedAt = Date.now();
+  stoodDownForAvatar = false;
+  suppressed = false;
+  expanded = false;
+  // Clear any pending ring return so summoning FROM the Alt+Space wheel keeps the
+  // fairies right where they were summoned instead of yanking them back on ring close.
+  ringReturn = null;
+  // Release any auto/follow attach and mark manualPlacement so follow/dock ticks do
+  // not immediately drag or hide the fairies after an explicit summon.
+  if (attach && (attach.minimised || attach.follow || attach.auto)) {
+    attach = null;
+    stopFollow();
+  }
+  manualPlacement = true;
+  state.visible = true;
+  state.ownerHid = false;
+  state.ownerHidIds = [];
+  state.cluster = true;
+  if (swarm) state.swarm = true;
+  saveState();
+  const res = showOrb();
+  let target = at && Number.isFinite(Number(at.x)) && Number.isFinite(Number(at.y))
+    ? { x: Number(at.x), y: Number(at.y) }
+    : null;
+  if (!target) {
+    try { target = electron().screen.getCursorScreenPoint(); } catch { target = null; }
+  }
+  if (target) {
+    lastOrbPos = null;
+    setOrbCenter(target);
+    state.x = Math.round(target.x - ORB_SIZE.width / 2);
+    state.y = Math.round(target.y - ORB_SIZE.height / 2);
+    saveState();
+  }
+  if (alive(orbWindow)) {
+    try { orbWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* older Electron */ }
+    if (!orbWindow.isVisible()) orbWindow.showInactive();
+    try { orbWindow.moveTop(); } catch { /* older Electron */ }
+  }
+  sendFairy();
+  placeSwarm(swarmCompanions, { raise: true });
+  if (alive(swarmWindow)) {
+    try { swarmWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* older Electron */ }
+    if (!swarmWindow.isVisible() && swarmCompanions.length) swarmWindow.showInactive();
+    try { swarmWindow.moveTop(); } catch { /* older Electron */ }
+    raiseOrbOverSwarm();
+  }
+  return { ok: true, visible: Boolean(alive(orbWindow) && orbWindow.isVisible()), swarm: Boolean(alive(swarmWindow) && swarmWindow.isVisible()), companions: swarmCompanions.length, base: res };
 }
 
 function hideOrb({ auto = false } = {}) {
@@ -2256,6 +2337,7 @@ function ensurePump() {
 }
 
 function kick() {
+  lastOrbActivityAt = Date.now();
   ensurePump();
   pump();
 }
@@ -2623,6 +2705,33 @@ async function askText(text, { slotId = null } = {}) {
       fail(r.line || r.reason || "that page could not be read", { code: "web" });
       return r;
     }
+    // If the owner selected a specific companion fairy in the bubble (e.g. Demiurge,
+    // Lyra, Atlas) and we're not in a card/file/web hold, talk directly to that fairy.
+    if (selectedAgent && selectedAgent !== "aither" && typeof (attentionHooks && attentionHooks.askAgent) === "function") {
+      const f = agentFairy.crewFairy(selectedAgent);
+      const who = (f && f.label) || selectedAgent;
+      pushStatus(`Asking ${who}…`, 120000);
+      try {
+        const res = await attentionHooks.askAgent(selectedAgent, said);
+        dropStatuses();
+        const reply = typeof res === "string"
+          ? res.trim()
+          : String((res && (res.reply || res.text || res.answer)) || "").trim();
+        if (reply) {
+          answer(reply, { via: "fairy", agent: who });
+          speakAnswer(reply, slotId, { onlyIfAttached: true, agent: selectedAgent });
+          return { ok: true, via: "fairy", agent: selectedAgent, text: reply };
+        }
+        const err = (res && (res.error || res.reason)) || `${who} could not answer right now.`;
+        fail(err, { code: "fairy", title: `${who} did not answer` });
+        return { ok: false, error: err };
+      } catch (err) {
+        dropStatuses();
+        const msg = String((err && err.message) || err);
+        fail(msg, { code: "fairy", title: `${who} did not answer` });
+        return { ok: false, error: msg };
+      }
+    }
     const context = pickContext();
     if (context) {
       const prompt = orbCore.buildPrompt("text", said, { isFollowUp: true, lastQuestion: context.question });
@@ -2646,18 +2755,77 @@ async function askText(text, { slotId = null } = {}) {
   }
 }
 
-// ── voice: the avatar speaks when the spirit is attached to one ─────────────
+// ── voice: live state + speaking through the active fairy or attached avatar ─
 
-function speakAnswer(text, slotId, { onlyIfAttached = false } = {}) {
+let voiceState = {
+  listening: false,
+  transcribing: false,
+  speaking: false,
+  openMic: false,
+  micMuted: false,
+  voiceMuted: false,
+  talkMode: "toggle",
+  speakerAgent: "",
+};
+let lastVoiceStateKey = "";
+let lastAskSpec = null;
+
+function currentVoiceState() {
+  return { ...voiceState, autoSpeak: state.autoSpeak === true };
+}
+
+function sendVoiceState({ force = false } = {}) {
+  const payload = currentVoiceState();
+  const key = JSON.stringify(payload);
+  if (!force && key === lastVoiceStateKey) return payload;
+  lastVoiceStateKey = key;
+  send("orb:voice", payload);
+  return payload;
+}
+
+function setVoiceState(patch = {}) {
+  if (patch && typeof patch === "object") {
+    voiceState = { ...voiceState, ...patch };
+  }
+  return sendVoiceState();
+}
+
+function setAutoSpeak(on) {
+  state.autoSpeak = Boolean(on);
+  saveState();
+  return { ok: true, voice: sendVoiceState({ force: true }) };
+}
+
+/** Mirror a spoken question & answer from desk voice into the open bubble card. */
+function deliverVoiceExchange({ q = "", a = "", agent = "", kind = "answer" } = {}) {
+  const said = String(q || "").trim();
+  const reply = String(a || "").trim();
+  if (!reply) return { ok: false };
+  const f = agent ? agentFairy.crewFairy(agent) : null;
+  const who = f && (f.known || f.crew) ? f.label : (agent || "");
+  if (cardOpen) {
+    if (kind === "error") fail(reply, { via: "voice", ...(who ? { agent: who } : {}) });
+    else answer(reply, { via: "voice", ...(who ? { agent: who } : {}) });
+  }
+  if (said) {
+    fairyPanel.recordExchange(panelHistory, panelKey(), { q: said, a: reply, kind });
+    sendPanelView();
+  }
+  return { ok: true };
+}
+
+function speakAnswer(text, slotId, { onlyIfAttached = false, force = false, agent = null } = {}) {
   const body = String(text == null ? "" : text).trim();
   if (!body) return { ok: false, reason: "nothing to say" };
   const slot = slotId || (attach && attach.kind === "avatar" ? attach.slotId : null);
-  if (!slot && onlyIfAttached) return { ok: false, reason: "not attached to a body" };
+  const wantSpeak = force || state.autoSpeak === true;
+  if (!slot && onlyIfAttached && !wantSpeak) return { ok: false, reason: "not attached to a body" };
   if (!speakImpl) return { ok: false, reason: "no voice is wired" };
+  const who = agent || (selectedAgent && selectedAgent !== "aither" ? selectedAgent : null);
   try {
-    const verdict = speakImpl(body, { slotId: slot || "slot0", origin: "desk:spirit" });
+    const verdict = speakImpl(body, { slotId: slot || "slot0", origin: "desk:spirit", ...(who ? { agent: who } : {}) });
     if (verdict && typeof verdict.catch === "function") verdict.catch(() => { /* the caption still says it */ });
-    return { ok: true, slotId: slot || "slot0" };
+    return { ok: true, slotId: slot || "slot0", ...(who ? { agent: who } : {}) };
   } catch {
     return { ok: false, reason: "the voice service refused" };
   }
@@ -2894,8 +3062,11 @@ function restoreAfterRing(back) {
     state.x = back.x;
     state.y = back.y;
     saveState();
+    moveOrb(state.x, state.y);
+    return;
   }
-  void flyHome(420);
+  const h = restSpot();
+  if (h) moveOrb(h.x, h.y);
 }
 
 /**
@@ -2939,7 +3110,9 @@ async function openRing({ at = null, hold = false, onDone = null, page = 0, fly 
   hideVeil({ force: true });
   if (flight) { flight.cancelled = true; finishFlight(); }
   try {
-    if (fly) await flyTo({ x: destination.x, y: destination.y }, { durationMs: 420 });
+    // Open the radial ring immediately on Alt+Space hold — never block it behind a
+    // 420 ms multi-frame flyTo() Win32 SetWindowPos + full-screen veil repaint storm.
+    if (fly) setOrbCenter({ x: destination.x, y: destination.y });
     const opened = openFn({
       at: destination,
       hold: Boolean(hold),
@@ -3156,9 +3329,14 @@ async function refreshAttach() {
     }
     followMisses = 0;
     attach.title = now.title || attach.title;
-    // A minimised window: the fairy waits with it (hidden) and comes back when the
-    // window is restored. A closed window resolves as null above and flies home.
+    // A minimised/vanished window: if the fairy was only auto-following or auto-docked,
+    // detach cleanly and stay VISIBLE on screen instead of vanishing with a toast/window.
+    // Only a hand-attached fairy waits hidden with its minimised window.
     if (now.minimised || fairyDrop.windowState(now.bounds, { visible: now.visible }) === "minimised") {
+      if (attach.follow || attach.auto) {
+        detach({ silent: true });
+        return;
+      }
       if (!attach.minimised) {
         attach.minimised = true;
         if (alive(orbWindow) && orbWindow.isVisible()) {
@@ -3239,12 +3417,16 @@ function startHover() {
   hoverTimer = setInterval(() => {
     if (attach || flight || tripBusy || dragging || nudging || resolvingDrop || ringOpen || !orbVisible()) return;
     if (state.x == null || state.y == null) return;
+    // Performance: orb.html already animates a GPU-composited CSS bob inside the 72x72 window.
+    // Once the fairy has been quiet for HOVER_REST_IDLE_MS, stop calling Win32 SetWindowPos
+    // completely so DWM pays 0 layered-window moves while idle.
+    if (!inflight && Date.now() - lastOrbActivityAt > HOVER_REST_IDLE_MS) return;
     const d = spiritCore.hoverOffset(Date.now());
     // The hover circles the RESTING spot: the saved one, kept inside the area the
     // fairy may use right now (restSpot), so it never drifts back onto a reserved box.
     const rest = restSpot();
     setOrbCenter({ x: rest.x + ORB_SIZE.width / 2 + d.x, y: rest.y + ORB_SIZE.height / 2 + d.y });
-  }, ORBIT_MS);
+  }, HOVER_MS);
   if (hoverTimer.unref) hoverTimer.unref();
 }
 
@@ -4309,7 +4491,7 @@ function surfaceForCards() {
 /** Reconcile on a clock too: a fairy whose source went silent leaves within ~30 s. */
 function ensureClusterClock() {
   if (clusterTimer || quitting) return;
-  clusterTimer = setInterval(() => { try { sendFairy(); } catch { /* cosmetic */ } }, 10_000);
+  clusterTimer = setInterval(() => { try { sendFairy(); } catch { /* cosmetic */ } }, 20_000);
   if (clusterTimer.unref) clusterTimer.unref();
 }
 
@@ -4412,10 +4594,17 @@ function setSpeaker(agent, text = "") {
   const key = agentFairy.normalizeAgent(agent);
   if (!key) return { ok: false, reason: "not an agent with a fairy" };
   const ms = agentFairy.speakingMs(text);
+  const f = agentFairy.crewFairy(key);
   fairySpeaker = { agent: key, until: Date.now() + ms };
   agentPosts.set(key, Date.now() + ms); // its companion flashes while it talks
+  setVoiceState({ speaking: true, speakerAgent: (f && f.label) || key });
   if (fairySpeakerTimer) clearTimeout(fairySpeakerTimer);
-  fairySpeakerTimer = setTimeout(() => { fairySpeakerTimer = null; fairySpeaker = null; sendFairy(); }, ms + 50);
+  fairySpeakerTimer = setTimeout(() => {
+    fairySpeakerTimer = null;
+    fairySpeaker = null;
+    setVoiceState({ speaking: false, speakerAgent: "" });
+    sendFairy();
+  }, ms + 50);
   if (fairySpeakerTimer.unref) fairySpeakerTimer.unref();
   // Visual neurons: a spoken line is a step the owner can see.
   noteNeuron({ agent: key, kind: "line", text });
@@ -4656,6 +4845,19 @@ async function attentionTick() {
  *  height (fit, capped at 70% of the display) or the height they left it at. */
 let nudgeContentH = 0;
 let nudgeSettingBounds = false;
+let nudgeDrag = null;
+
+function formatCardClipboard(card) {
+  if (!card) return "";
+  const lines = [String(card.title || "").trim(), card.id ? `Card: ${card.id}` : ""].filter(Boolean);
+  const summary = String(card.summary || card.detail || "").trim();
+  if (summary) lines.push("", summary);
+  const facts = Array.isArray(card.facts) ? card.facts.filter((f) => typeof f === "string" && f.trim()) : [];
+  if (facts.length) lines.push("", ...facts.map((f) => `- ${f.trim()}`));
+  const opts = Array.isArray(card.options) ? card.options.filter((o) => o && o.label) : [];
+  if (opts.length) lines.push("", "Options:", ...opts.map((o, i) => `${i + 1}. ${o.label}${o.consequence ? ` — ${o.consequence}` : ""}`));
+  return lines.join("\n").trim();
+}
 function cardWindowSize(area = null) {
   const card = cardStay.normalizeCard(state.card);
   const cap = cardStay.heightCap(area || displayForOrb().workArea);
@@ -4669,7 +4871,7 @@ function ensureNudge() {
   const size = cardWindowSize();
   nudgeWindow = new BrowserWindow({
     ...size,
-    show: false, frame: false, transparent: true, resizable: true, movable: false,
+    show: false, frame: false, transparent: true, resizable: true, movable: true,
     minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true,
     // focusable:false -- the whisper NEVER takes the keyboard from what the owner is doing.
     alwaysOnTop: true, hasShadow: false, focusable: false, title: "Aither nudge",
@@ -4965,6 +5167,64 @@ async function nudgeAct(action, key) {
     n.hovered = key === true || key === "true";
     return { ok: true };
   }
+  if (what === "drag-start") {
+    if (!alive(nudgeWindow)) return { ok: false };
+    try {
+      const { screen } = electron();
+      const bounds = nudgeWindow.getBounds();
+      const cursor = screen.getCursorScreenPoint();
+      nudgeDrag = { cursor, bounds, mode: key === "resize" ? "resize" : "move", lastBounds: bounds };
+      n.until = Math.max(n.until, Date.now() + 60_000);
+      return { ok: true };
+    } catch { return { ok: false }; }
+  }
+  if (what === "drag-move") {
+    if (!nudgeDrag || !alive(nudgeWindow)) return { ok: false };
+    try {
+      const { screen } = electron();
+      const { applyWindowDrag } = require("./window-size.cjs");
+      const cursor = screen.getCursorScreenPoint();
+      const areas = nudgeDrag.mode === "resize"
+        ? [screen.getDisplayMatching(nudgeDrag.bounds).workArea]
+        : screen.getAllDisplays().map((d) => d.workArea);
+      const next = applyWindowDrag(nudgeDrag, cursor, areas, { minW: 280, minH: 140 });
+      nudgeDrag.lastBounds = next;
+      nudgeSettingBounds = true;
+      nudgeWindow.setBounds(next, false);
+      nudgeSettingBounds = false;
+      n.whisperAt = { x: next.x, y: next.y };
+      n.until = Math.max(n.until, Date.now() + 30_000);
+      return { ok: true, bounds: next };
+    } catch { return { ok: false }; }
+  }
+  if (what === "drag-end") {
+    if (nudgeDrag && nudgeDrag.mode === "resize" && nudgeDrag.lastBounds) {
+      state = {
+        ...state,
+        card: cardStay.normalizeCard({ ...state.card, width: nudgeDrag.lastBounds.width, height: nudgeDrag.lastBounds.height, fit: false }),
+      };
+      saveState();
+    }
+    nudgeDrag = null;
+    return { ok: true };
+  }
+  if (what === "copy" || what === "copy-text") {
+    const text = what === "copy-text" && String(key || "").trim()
+      ? String(key)
+      : formatCardClipboard(card);
+    try { electron().clipboard.writeText(text); } catch { return { ok: false, error: "no clipboard" }; }
+    n.until = Math.max(n.until, Date.now() + 15_000);
+    sendNudge("orb:nudge-flash", { text: "Copied to clipboard", keep: true });
+    return { ok: true, bytes: text.length };
+  }
+  if (what === "terminal") {
+    const text = formatCardClipboard(card);
+    try { electron().clipboard.writeText(text); } catch { /* best-effort */ }
+    const opened = hookValue("openTerminal", card);
+    if (opened === false) return { ok: false, error: "terminal unavailable" };
+    if (nudging === n) endNudge("seen", { stay: true });
+    return { ok: true, copied: true };
+  }
   if (what === "answer") {
     const opt = (Array.isArray(card.options) ? card.options : []).find((o) => o && o.key === String(key));
     if (!opt || String(card.kind).toLowerCase() === "credential") {
@@ -5006,6 +5266,15 @@ async function nudgeAct(action, key) {
   }
   // "Open in AitherBrowser" under the card's answers: its page, AitherBrowser first.
   if (what === "browser") return openCardPage(card.id, "aither");
+  // Direct link surfaced from the card's facts/summary (e.g. GitHub issue #19465).
+  if (what === "open-url") {
+    const target = String(key || "").trim();
+    if (!/^https?:\/\//i.test(target)) return { ok: false, error: "only http(s) links can be opened" };
+    return linkOpener.openLink(target, {
+      openAither: (u) => (openUrlImpl ? openUrlImpl(u) : { ok: false, error: "no AitherBrowser in this build" }),
+      openSystem: (u) => { void electron().shell.openExternal(u); return { ok: true }; },
+    });
+  }
   if (what === "mute") {
     confirmThenEnd(n, "Okay, it stays on the badge.", "mute");
     return { ok: true };
@@ -5509,6 +5778,7 @@ function overlayWindow(title, { focusable }) {
     webPreferences: {
       preload: path.join(__dirname, "orb-preload.cjs"),
       contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
+      backgroundThrottling: true,
     },
   });
   win.setAlwaysOnTop(true, "screen-saver");
@@ -5986,6 +6256,8 @@ async function collapseToFairy({ fromAvatar = false } = {}) {
 /** The body is up as its own surface: take the whole fairy cluster down, keep the switch. */
 function standDownForAvatar() {
   if (expanded) return { ok: true, already: "expanded" };
+  if (display.mode === "both" || display.mode === "swarm") return { ok: true, visible: orbVisible(), mode: display.mode };
+  if (lastSummonedAt && Date.now() - lastSummonedAt < 5000) return { ok: true, visible: orbVisible(), held: "recent-summon" };
   stoodDownForAvatar = true;
   suppressed = true;
   releaseHover();
@@ -6176,6 +6448,7 @@ async function orbAsk(what, text, slotId) {
   const asked = String(slotId || "") || null;
   const slot = asked || pendingSlot;
   if (asked || pendingSlot) pendingSlot = null;
+  lastAskSpec = { verb: String(what || ""), text: String(text || ""), slotId: slot };
   if (what === "screen") return queueAsk(() => askScreen({ slotId: slot }));
   if (what === "region") return queueAsk(() => askRegion({ slotId: slot }));
   if (what === "text") return queueAsk(() => askText(text, { slotId: slot }));
@@ -6233,6 +6506,7 @@ function handlers() {
         menu: view === "menu" ? menuView() : null,
         tipDwellMs: fairyMenu.TIP_DWELL_MS,
         panelView: view === "bubble" ? currentPanelView() : null,
+        voice: currentVoiceState(),
       };
     }),
     "desk:orb-hit": guard((_sender, inside) => {
@@ -6332,6 +6606,47 @@ function handlers() {
     // The asking card's own pin (card-stay.cjs): stays open, drag to move, docks to
     // the nearest screen corner. Distinct from `desk:orb-pin`, which pins an ANSWER.
     "desk:orb-pin-card": guard((_sender, pinned) => setCardPin(pinned === true)),
+    // Bubble voice controls: push-to-talk / open-mic toggle, read aloud, and auto-speak.
+    "desk:orb-voice-talk": guard(async () => {
+      if (typeof (attentionHooks && attentionHooks.voiceTalk) === "function") {
+        return attentionHooks.voiceTalk();
+      }
+      if (typeof runCommandImpl === "function") {
+        void runCommandImpl("voice.talk");
+        return { ok: true };
+      }
+      return { ok: false, error: "voice is not wired in this build" };
+    }),
+    "desk:orb-voice-speak": guard((_sender, text, agent) => {
+      const body = String(text || (queue.cur && queue.cur.text) || "").trim();
+      if (!body) return { ok: false, error: "nothing to read aloud" };
+      const who = String(agent || "").trim() || (selectedAgent && selectedAgent !== "aither" ? selectedAgent : null);
+      return speakAnswer(body, null, { force: true, agent: who });
+    }),
+    "desk:orb-auto-speak": guard((_sender, on) => setAutoSpeak(on === true)),
+    "desk:orb-retry": guard(async () => {
+      if (!lastAskSpec || !lastAskSpec.verb) return { ok: false, error: "nothing to retry" };
+      const { verb, text, slotId } = lastAskSpec;
+      return orbAsk(verb, text, slotId);
+    }),
+    "desk:orb-clear-line": guard(() => {
+      orbCore.clear(queue);
+      send("orb:line", null);
+      kick();
+      return { ok: true };
+    }),
+    "desk:orb-launcher": guard(() => {
+      if (typeof (attentionHooks && attentionHooks.openLauncher) === "function") {
+        return attentionHooks.openLauncher();
+      }
+      if (typeof runCommandImpl === "function") {
+        void runCommandImpl("search.universal");
+        return { ok: true };
+      }
+      return { ok: false, error: "launcher is not wired" };
+    }),
+    "desk:orb-ring": guard(() => spiritMenu()),
+    "desk:orb-toggle-body": guard(() => (expanded ? collapseToFairy() : expandToAvatar())),
     // Any activity in the open card restarts its opt-in idle timeout (OFF by default).
     "desk:orb-activity": guard(() => {
       touchCard();
@@ -6470,6 +6785,7 @@ function stopOrb() {
   veilWindow = null;
   bubbleWindow = null;
   orbWindow = null;
+  lastOrbPos = null;
   flight = null;
 }
 
@@ -6521,6 +6837,19 @@ function run(verb, { arg = null, slotId = null } = {}) {
     pendingSlot = null;
     showOrb();
     return queueAsk(() => askScreen({ slotId: use }));
+  }
+  if (what === "ask-region") {
+    const use = body || pendingSlot;
+    pendingSlot = null;
+    showOrb();
+    return queueAsk(() => askRegion({ slotId: use }));
+  }
+  if (what === "open") {
+    showOrb();
+    const who = String(arg == null ? "" : arg).trim().toLowerCase();
+    if (who) selectAgent(who === "aither" ? "" : who);
+    openBubble({ focus: true });
+    return { ok: true, ...(who ? { selected: selectedAgent } : {}) };
   }
   if (what === "find") {
     showOrb();
@@ -6576,7 +6905,7 @@ async function askImage(imagePath, prompt, question) {
 
 module.exports = {
   ORB_SIZE, BUBBLE_SIZE, TICK_MS, REGION_WAIT_MS,
-  startOrb, stopOrb, run, hoverGuard: () => hoverGuardImpl, ensureIpc, showOrb, hideOrb, toggleOrb, openBubble, setAttention,
+  startOrb, stopOrb, run, hoverGuard: () => hoverGuardImpl, ensureIpc, showOrb, summonFairies, hideOrb, toggleOrb, openBubble, setAttention,
   // attention: the fairy carries the cards (fairy-attention.cjs)
   NUDGE_SIZE, setAttentionCards, attentionTick, ownsAttention, carriesCards, nudgeAct, endNudge,
   nudgeCard, chatAboutCard, setSounds,
@@ -6603,6 +6932,8 @@ module.exports = {
   desktopRingOn, setDesktopRing, ringAtMode, setRingAt,
   // The asking card (card-stay.cjs, owner 2026-11-22): stay-open rule, pin and dock.
   setCardSettings, setCardPin, dockCard, cardOpen: () => cardOpen,
+  // Voice integration for the Ask bubble.
+  setVoiceState, voiceState: () => currentVoiceState(), setAutoSpeak, deliverVoiceExchange,
   __feedForeground: (fg) => { onForeground(fg); },
   __setFollowChangedAt: (t) => { followChangedAt = Number(t) || 0; },
   __followSeen: () => followSeen,

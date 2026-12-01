@@ -17,6 +17,16 @@ const {
   Tray,
 } = require("electron");
 
+// Never let a stray async pipe error (e.g. EPIPE on a dead PowerShell helper) pop
+// Electron's blocking Win32 dialog.showErrorBox and freeze the main thread until
+// hang-watchdog SIGKILLs the app. Log cleanly instead.
+process.on("uncaughtException", (error) => {
+  console.error("[desk] uncaughtException:", (error && error.stack) || error);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("[desk] unhandledRejection:", (reason && reason.stack) || reason);
+});
+
 // The "Lend memory" engine runs as its own process on Windows (kv-lend-electron.cjs,
 // lendProcessSpawner): that process is this same file, and it must skip ALL of Desk below,
 // the GPU pinning in present-policy.cjs first of all.
@@ -91,6 +101,8 @@ if (!deskPostureState.throttle) {
 // 2026-10-16: `--type=gpu-process --use-gl=disabled`, 158 s of CPU in 4 min). The info only
 // feeds Chromium's own stats; a customer desk does without it, whatever DESK_PRESENT says.
 if (deskPostureState.customer) {
+  app.commandLine.appendSwitch("disable-gpu-process-for-dx12-info-collection");
+} else {
   app.commandLine.appendSwitch("disable-gpu-process-for-dx12-info-collection");
 }
 
@@ -1091,6 +1103,34 @@ function scheduleHyprlandWindowConfiguration({
   hyprlandConfigurationTimer.unref?.();
 }
 
+/** Ensure a floating avatar window is actually visible on a real monitor at full opacity
+ *  (never stranded off-screen, 0x0, or opacity=0 after a drag/grow/dock race). */
+function ensureAvatarOnScreen(win) {
+  if (!win || win.isDestroyed()) return;
+  try { win.setOpacity(1); } catch { /* older electron */ }
+  if (avatarDock && avatarDock.isDocked()) {
+    avatarDock.sync();
+    return;
+  }
+  try {
+    const b = win.getBounds();
+    const minVisible = 80;
+    const displays = screen.getAllDisplays();
+    const onAny = displays.some((d) => {
+      const w = d.workArea;
+      const ox = Math.min(b.x + b.width, w.x + w.width) - Math.max(b.x, w.x);
+      const oy = Math.min(b.y + b.height, w.y + w.height) - Math.max(b.y, w.y);
+      return ox >= minVisible && oy >= minVisible;
+    });
+    if (!onAny || b.width < 200 || b.height < 260) {
+      const saved = loadSavedSize();
+      win.setMinimumSize(320, 480);
+      win.setSize(Math.max(320, saved.width), Math.max(480, saved.height), false);
+      positionWindow(win);
+    }
+  } catch { /* screen unavailable in tests */ }
+}
+
 function showOverlay({ focus = false } = {}) {
   const window = createWindow();
   // Fairy mode (owner 2026-11-06: "awdesk keeps spawning these avatars when I am
@@ -1107,6 +1147,7 @@ function showOverlay({ focus = false } = {}) {
   if (!focus && avatarHiddenByOwner()) return;
   if (focus) setAvatarHiddenByOwner(false);
   if (window.isMinimized()) window.restore();
+  ensureAvatarOnScreen(window);
   if (focus) {
     if (!window.isVisible()) window.show();
     window.focus();
@@ -1139,6 +1180,7 @@ function showOverlay({ focus = false } = {}) {
 function showBodyDirect() {
   const win = createWindow();
   if (win.isMinimized()) win.restore();
+  ensureAvatarOnScreen(win);
   if (!win.isVisible()) win.showInactive();
   scheduleHyprlandWindowConfiguration();
 }
@@ -1363,33 +1405,49 @@ function createWindow() {
   ipcMain.removeAllListeners("desk:context-menu");
   ipcMain.on("desk:context-menu", () => createDeckWindow());
 
-  // Measured: middle-mouse-drag window move (preload.cjs sends these). Tracks
-  // the mouse's screen position at drag start against the window's own
-  // position at drag start, then repositions by the same delta on every
-  // move — works from anywhere on the avatar, doesn't touch left/right
-  // click at all so OrbitControls and the context menu stay untouched.
+  // Measured: middle-mouse-drag moves the window, Shift+middle-drag resizes it
+  // (preload.cjs sends these). Both start and move sample Electron's own DIP
+  // cursor (`screen.getCursorScreenPoint()`) and apply full `setBounds(next, false)`
+  // from the frozen start bounds rather than calling `setPosition()` — on
+  // Windows fractional DPI (150%/160% on a 4K panel), `setPosition()` grows a
+  // frameless resizable BrowserWindow on every mousemove, blowing the avatar up.
   let dragOrigin = null;
   ipcMain.removeAllListeners("desk:drag-start");
   ipcMain.removeAllListeners("desk:drag-move");
   ipcMain.removeAllListeners("desk:drag-end");
-  ipcMain.on("desk:drag-start", (event, { x, y }) => {
+  ipcMain.on("desk:drag-start", (event, payload) => {
     // The window that SENT the drag — the preload runs in the avatar,
     // deck AND chat windows, and moving the avatar from the chat window
     // was the measured "you can't even move it" bug (2026-08-25).
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win) return;
-    const [winX, winY] = win.getPosition();
-    dragOrigin = { mouseX: x, mouseY: y, winX, winY, win };
+    if (!win || win.isDestroyed()) return;
+    if (win === avatarWindow && avatarDock && avatarDock.isDocked()) return;
+    const bounds = win.getBounds();
+    const cursor = screen.getCursorScreenPoint();
+    const mode = payload && payload.mode === "resize" ? "resize" : "move";
+    dragOrigin = { cursor, bounds, mode, win, lastBounds: bounds };
   });
-  ipcMain.on("desk:drag-move", (_event, { x, y }) => {
+  ipcMain.on("desk:drag-move", () => {
     if (!dragOrigin || dragOrigin.win.isDestroyed()) return;
-    dragOrigin.win.setPosition(
-      Math.round(dragOrigin.winX + (x - dragOrigin.mouseX)),
-      Math.round(dragOrigin.winY + (y - dragOrigin.mouseY)),
-      false,
-    );
+    const { applyWindowDrag } = require("./window-size.cjs");
+    const cursor = screen.getCursorScreenPoint();
+    const areas = dragOrigin.mode === "resize"
+      ? [screen.getDisplayMatching(dragOrigin.bounds).workArea]
+      : screen.getAllDisplays().map((d) => d.workArea);
+    const next = applyWindowDrag(dragOrigin, cursor, areas);
+    dragOrigin.lastBounds = next;
+    dragOrigin.win.setBounds(next, false);
   });
   ipcMain.on("desk:drag-end", () => {
+    if (
+      dragOrigin &&
+      dragOrigin.mode === "resize" &&
+      dragOrigin.win === avatarWindow &&
+      !dragOrigin.win.isDestroyed() &&
+      dragOrigin.lastBounds
+    ) {
+      saveSize(dragOrigin.lastBounds.width, dragOrigin.lastBounds.height);
+    }
     dragOrigin = null;
   });
 
@@ -3870,6 +3928,19 @@ function talkMode() {
  */
 let openMicOn = false;
 
+function syncOrbVoiceState() {
+  try {
+    orbWindow.setVoiceState({
+      listening: listenState === "listening",
+      transcribing: listenState === "transcribing",
+      openMic: openMicOn,
+      micMuted: micMuted(),
+      voiceMuted: voiceAllMuted(),
+      talkMode: talkMode(),
+    });
+  } catch { /* orb not ready yet */ }
+}
+
 function setOpenMic(on, { announce = false } = {}) {
   const next = Boolean(on);
   const changed = next !== openMicOn;
@@ -3879,6 +3950,7 @@ function setOpenMic(on, { announce = false } = {}) {
   if (changed && announce) {
     void speakAloud(next ? "Open mic is on. Just talk." : "Open mic is off.", undefined, undefined, "slot0", "service:awdesk-voice");
   }
+  syncOrbVoiceState();
   refreshTrayMenu();
 }
 
@@ -3909,18 +3981,34 @@ function pcAudioAudible(now = Date.now()) {
 }
 function startPcAudioWatch() {
   if (pcAudioWatch || process.platform !== "win32") return;
-  // The speaker peak is one line on the warm PowerShell helper (~ms once it is
-  // up). 1 s is fine: `pcAudioAudible` holds the last loud sample for 900 ms.
+  // Only poll the Windows audio peak while the mic is actually active (open-mic,
+  // listening, or voice card ask), serialize requests, and back off on helper failure
+  // so a wedged PowerShell helper never respawns in a 1 s loop.
+  let inflight = false;
+  let failStreak = 0;
+  let retryAfter = 0;
   pcAudioWatch = setInterval(() => {
+    const now = Date.now();
+    if (inflight || now < retryAfter) return;
+    if (!openMicOn && listenState === "idle" && !voiceAsk.waiting) return;
+    inflight = true;
     void require("./system-audio.cjs").getPeak("render")
       .then((result) => {
         if (result && result.ok) {
+          failStreak = 0;
           pcAudioPeak = Number(result.peak) || 0;
           pcAudioPeakAt = Date.now();
+        } else {
+          failStreak += 1;
+          if (failStreak >= 2) retryAfter = Date.now() + 60_000;
         }
       })
-      .catch(() => { /* the probe is advisory; a dead helper must not break voice */ });
-  }, 1000);
+      .catch(() => {
+        failStreak += 1;
+        if (failStreak >= 2) retryAfter = Date.now() + 60_000;
+      })
+      .finally(() => { inflight = false; });
+  }, 1500);
   pcAudioWatch.unref?.();
 }
 
@@ -3942,6 +4030,7 @@ async function handleVoiceHeard(text, provenance) {
   });
   const verdict = voiceGate.assessVoice({ text: raw, provenance: kind, wakeWord, pcPlaying: pcAudioAudible() });
   listenState = "idle";
+  syncOrbVoiceState();
   refreshTrayMenu();
   if (!verdict.pass) {
     if (raw.trim()) {
@@ -3975,7 +4064,10 @@ async function handleVoiceHeard(text, provenance) {
   // THAT agent and its answer comes back in its own voice from its own body.
   try {
     const routed = await getSwarmHost().handleVoice(said);
-    if (routed) return { ok: true, text: said, agent: routed.agent, reply: routed.reply };
+    if (routed) {
+      try { orbWindow.deliverVoiceExchange({ q: said, a: routed.reply, agent: routed.agent }); } catch { /* cosmetic */ }
+      return { ok: true, text: said, agent: routed.agent, reply: routed.reply };
+    }
   } catch (error) {
     debugLog("swarm voice route failed", error?.message || error);
   }
@@ -3987,7 +4079,10 @@ async function handleVoiceHeard(text, provenance) {
       ? await browserWindow.voiceAsk(said)
       : await commandAction(said, { source: "voice" });
     const spoken = String((result && (result.reply || (result.result && result.result.reply) || result.text || result.summary)) || "").trim();
-    if (spoken) void speakAloud(spoken.slice(0, 800), undefined, undefined, "slot0", "service:awdesk-voice-answer");
+    if (spoken) {
+      void speakAloud(spoken.slice(0, 800), undefined, undefined, "slot0", "service:awdesk-voice-answer");
+      try { orbWindow.deliverVoiceExchange({ q: said, a: spoken }); } catch { /* cosmetic */ }
+    }
     return { ok: true, text: said, result };
   } catch (error) {
     return { ok: false, text: said, error: String((error && error.message) || error) };
@@ -4038,6 +4133,7 @@ function toggleListening() {
   // the hotkey records until the owner goes quiet (oneShot) instead. A second
   // press still stops it at once.
   sendToAvatar("listen", { listening: want, oneShot: want && mode === "hold" });
+  syncOrbVoiceState();
   refreshTrayMenu();
 }
 
@@ -4120,6 +4216,7 @@ function toggleMicMute() {
     write((draft) => { draft.input = { ...(draft.input || {}), micMuted: next }; });
     void speakAloud(next ? "Muted." : "Unmuted.", undefined, undefined, "slot0", "service:awdesk-voice");
     applyTalkMode();
+    syncOrbVoiceState();
     refreshTrayMenu();
   } catch (error) {
     debugLog("toggleMicMute failed", error && error.message);
@@ -4159,6 +4256,7 @@ function agentVoiceMuted(agent) {
 function toggleAllVoices() {
   try {
     setAllVoicesMuted(!voiceAllMuted());
+    syncOrbVoiceState();
   } catch (error) {
     debugLog("toggleAllVoices failed", error && error.message);
   }
@@ -5195,11 +5293,25 @@ async function sandboxDetonateCommand() {
   await runSandboxDetonate(picked.filePaths[0]);
 }
 
+let trayRefreshTimer = null;
+function scheduleTrayRefresh() {
+  if (!tray || trayRefreshTimer) return;
+  trayRefreshTimer = setTimeout(() => {
+    trayRefreshTimer = null;
+    refreshTrayMenu();
+  }, 250);
+  if (trayRefreshTimer.unref) trayRefreshTimer.unref();
+}
+
 function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
+  // Hot-path: Alt+Space fires at OS key-repeat rate (~30 Hz while held). Never
+  // rebuild the Win32 tray menu or run sync gate/file reads on every repeat.
+  if (id === "search.universal" && surface === "shortcut") {
+    return void launcher.press();
+  }
   // A command can flip a fact a label reads (overlay open, ghost mode, mic on).
-  // Re-render AFTER it ran rather than let the tray show the state from before
-  // the click; setImmediate fires once this synchronous switch has returned.
-  if (tray) setImmediate(() => refreshTrayMenu());
+  // Coalesce tray rebuilds so rapid clicks/hotkeys never saturate the main thread.
+  if (tray) scheduleTrayRefresh();
   // POST /commands/run is another PROGRAM running the registry (awsh /desk, an agent):
   // a command that would put the overlay on screen is a REQUEST there, so Do not
   // disturb refuses it. Every other surface is the user's own click or key.
@@ -5266,21 +5378,56 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     case "display.mode.cycle": return void applyDisplayMode(displayMode.cycle(displaySettingsNow().mode));
     case "avatar.dock": {
       // Docking opens the browser it docks into; floating leaves the browser alone.
-      // Either way the body ends up on screen, so the fairy stands down: docking is
-      // WHERE the body lives, not a second companion (owner's one-surface rule).
+      // Either way this is an explicit owner ask to SEE the avatar: clear any sticky
+      // hide and step out of fairy-only mode so "Dock the avatar here" actually shows
+      // the full body instead of silently docking a hidden window.
+      const ensureCompanionUp = () => {
+        setAvatarHiddenByOwner(false);
+        const curMode = displaySettingsNow().mode;
+        if (curMode === "fairy") {
+          try {
+            fs.mkdirSync(path.dirname(COMPANION_FILE), { recursive: true });
+            fs.writeFileSync(COMPANION_FILE, JSON.stringify({ ...readCompanionFile(), companion: "avatar", avatarHidden: false }));
+          } catch { /* holds for this run */ }
+          saveDisplaySettings({ ...displaySettingsNow(), mode: "avatar" });
+          try { orbWindow.setDisplayModeState(displaySettingsNow()); } catch { /* not started */ }
+        }
+      };
       const finishDockMove = () => {
         const dmode = displaySettingsNow().mode;
-        if (dmode === "both" || dmode === "swarm") return;
+        if (avatarWindow && !avatarWindow.isDestroyed()) {
+          ensureAvatarOnScreen(avatarWindow);
+          if (!avatarWindow.isVisible()) avatarWindow.showInactive();
+        }
+        if (dmode === "both" || dmode === "swarm") {
+          if (tray) refreshTrayMenu();
+          pushDeskState();
+          return;
+        }
         // Only when the body really is on screen: docking into a browser whose rail
         // slot is not ready yet must not stand the fairy down with nothing to show.
         if (!avatarWindow || avatarWindow.isDestroyed() || !avatarWindow.isVisible()) return;
         try { if (!orbWindow.expanded()) orbWindow.standDownForAvatar(); } catch { /* not up */ }
         if (tray) refreshTrayMenu();
+        pushDeskState();
       };
+      ensureCompanionUp();
       if (avatarDock.isDocked()) { void avatarDock.undock(); finishDockMove(); return; }
       createWindow();
       browserWindow.createBrowserWindow({ askAgent: browserAskAgent });
       void avatarDock.dock();
+      // If the browser window was just created (show:false until ready-to-show), its
+      // avatarSlotRect() is null on the synchronous call above; complete the dock as
+      // soon as the browser window becomes visible.
+      const bwin = browserWindow.getWindow();
+      if (!avatarDock.isDocked() && bwin && !bwin.isDestroyed()) {
+        bwin.once("show", () => {
+          setImmediate(() => {
+            void avatarDock.dock();
+            finishDockMove();
+          });
+        });
+      }
       finishDockMove();
       return;
     }
@@ -5675,14 +5822,21 @@ function liveSessionMap(opts) {
  * card nobody can answer for is never counted. Unknown sessions (WSL, containers) and
  * key requests are never in it.
  */
+let endedIdCache = { at: 0, key: "", set: new Set() };
 function endedIdSet(cards = openDecisions) {
   try {
     const { map, judged } = liveSessionRead();
-    return endedCards.endedIds(cards, map, {
+    const list = Array.isArray(cards) ? cards : [];
+    const now = Date.now();
+    const key = `${list.length}|${list[0]?.id || ""}|${list[list.length - 1]?.id || ""}|${map.size}|${judged ? 1 : 0}`;
+    if (key === endedIdCache.key && now - endedIdCache.at < 10_000) return endedIdCache.set;
+    const set = endedCards.endedIds(list, map, {
       host: require("node:os").hostname(),
       known: (sessionId) => sessionContext.sessionKnownHere(sessionId),
       judged,
     });
+    endedIdCache = { at: now, key, set };
+    return set;
   } catch {
     return new Set(); // cannot tell: count everything
   }
@@ -5724,25 +5878,29 @@ function sweepEndedSessionCards(cards = openDecisions) {
 // -- a card for a Claude Code question closes once it was answered (ask-answered.cjs) --
 // 2026-11-17 (d-yjmc): answered in the terminal at 12:39:17, still up 26 s later.
 const askAnswered = require("./ask-answered.cjs");
-const ASK_SWEEP_MIN_MS = 8_000;
+const ASK_SWEEP_MIN_MS = 25_000;
 let askSweepAt = 0;
+let askSweepBusy = false;
 function sweepAnsweredAsks(cards = openDecisions) {
   const now = Date.now();
-  if (now - askSweepAt < ASK_SWEEP_MIN_MS) return null;
+  if (askSweepBusy || now - askSweepAt < ASK_SWEEP_MIN_MS) return null;
   askSweepAt = now;
-  try {
-    const result = askAnswered.sweep(cards, {
-      transcript: (card) => sessionContext.transcriptPath(card.sessionId, card.cwd),
-      cancel: (id, note) => decisionCards.cancelCard(id, note),
-    });
+  askSweepBusy = true;
+  const snapshot = Array.isArray(cards) ? cards.slice() : [];
+  return askAnswered.sweepAsync(snapshot, {
+    transcript: (card) => sessionContext.transcriptPath(card.sessionId, card.cwd),
+    cancel: (id, note) => decisionCards.cancelCard(id, note),
+  }).then((result) => {
     if (result.closed.length || result.failed.length) {
       debugLog(`answered-asks sweep: closed ${result.closed.join(",") || "none"}, failed ${result.failed.join(",") || "none"}`);
     }
     return result;
-  } catch (error) {
+  }).catch((error) => {
     debugLog(`answered-asks sweep failed: ${String((error && error.message) || error)}`);
     return null;
-  }
+  }).finally(() => {
+    askSweepBusy = false;
+  });
 }
 
 function decisionsWithSessions(cards = openDecisions) {
@@ -5963,6 +6121,11 @@ function answerDeckCard(id, choice, parent, note = "") {
   }
   const ok = note ? decisionCards.answerCard(id, choice, note) : decisionCards.answerCard(id, choice);
   if (ok) {
+    // Phone notifications -> Fairies -> Decisions (2026-11-27): forward reply/action/dismiss
+    // back to the phone or open the app inside awdesk's Virtual Phone.
+    if (phoneNotifications) {
+      try { phoneNotifications.onCardAnswered(id, choice, note); } catch { /* best-effort */ }
+    }
     // The loop closes only if the SESSIONS see the answer: post it to the
     // coordination channel the fleet already reads. Best-effort — a quiet
     // relay must never make the answer look undone.
@@ -6195,7 +6358,7 @@ async function applyDisplayMode(mode) {
   const bodyVisible = () => Boolean(avatarWindow && !avatarWindow.isDestroyed() && avatarWindow.isVisible());
   if (next.mode === "fairy") {
     if (companionMode() !== "fairy") await setCompanionMode("fairy");
-    else if (!bodyVisible()) { try { orbWindow.returnFromAvatar(); } catch { /* not started */ } }
+    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), swarm: true }); } catch { /* not started */ }
   } else if (next.mode === "avatar") {
     // An explicit `avatar` mode outranks the legacy sticky hide: `avatarHidden` was
     // set by an older "Hide avatar" click, and leaving it in force is what made the
@@ -6203,6 +6366,7 @@ async function applyDisplayMode(mode) {
     setAvatarHiddenByOwner(false);
     if (companionMode() !== "avatar") await setCompanionMode("avatar");
     else if (!bodyVisible()) await showOverlay({ focus: false });
+    else ensureAvatarOnScreen(avatarWindow);
   } else {
     // both/swarm: the body is its own surface and the ONE cluster stays. Do NOT go
     // through showOverlay/setCompanionMode -- both run the one-surface stand-down,
@@ -6216,6 +6380,8 @@ async function applyDisplayMode(mode) {
     try { if (orbWindow.expanded()) await orbWindow.collapseToFairy(); } catch { /* cosmetic */ }
     setAvatarHiddenByOwner(false);
     showBodyDirect();
+    try { getSwarmHost().showSwarm(true); } catch { /* swarm optional */ }
+    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), swarm: true }); } catch { /* not started */ }
   }
   // The tick is ALWAYS the mode in force (owner 2026-11-20). A body that could not
   // be raised is not "avatar" -- the screen shows the fairy, so the applied state says
@@ -6224,6 +6390,9 @@ async function applyDisplayMode(mode) {
   const applied = next.mode !== "fairy" && !bodyVisible() ? { ...next, mode: "fairy" } : next;
   saveDisplaySettings(next);
   try { orbWindow.setDisplayModeState(applied); } catch { /* orb not started yet (boot path) */ }
+  if (next.mode === "fairy" || next.mode === "both" || next.mode === "swarm") {
+    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), swarm: true }); } catch { /* not started */ }
+  }
   if (tray) refreshTrayMenu();
   pushDeskState();
   return { ok: true, ...applied };
@@ -7166,14 +7335,27 @@ function startKidDesk() {
 // surface the desk already has; the allowlist is phone-link.cjs ACTIONS.
 let phoneUsb = null;
 let phoneLink = null;
+let phoneMirror = null;
+let phoneStream = null;
+let phoneNotifications = null;
+let phoneQr = null;
+let phonePairQr = null;
+let syncPhoneMeshRef = null;
 
 function phoneTrayRows() {
   if (!phoneUsb || !phoneLink) return [];
-  return require("./phone-link.cjs").trayItems(phoneUsb.phones(), phoneLink.links(), {
+  const rows = require("./phone-link.cjs").trayItems(phoneUsb.phones(), phoneLink.links(), {
     use: (serial) => void openThisPhone(serial),
     unlink: (serial) => void unlinkPhone(serial),
     forget: (deviceId, serial) => { phoneLink.forget(deviceId); void unlinkPhone(serial); },
   });
+  const firstSerial = (phoneUsb.phones()[0] && phoneUsb.phones()[0].serial) || "";
+  const activeNotifs = phoneNotifications ? phoneNotifications.listActive().length : 0;
+  const virtualRow = {
+    label: activeNotifs > 0 ? `Virtual Phone (${activeNotifs} alert${activeNotifs === 1 ? "" : "s"})…` : "Virtual Phone…",
+    click: () => void openThisPhone(firstSerial),
+  };
+  return [virtualRow, ...rows];
 }
 
 /** Link one cable: serve it, reverse the phone's port onto it, open Aither there. {ok, error?} */
@@ -7204,39 +7386,190 @@ async function unlinkPhone(serial) {
   if (tray) refreshTrayMenu();
 }
 
+function buildAitherPhoneQr({ refresh = false } = {}) {
+  if (!phoneLink) return null;
+  const { lanAddressesOf, meshAddressOf, MESH_PORT } = require("./phone-link.cjs");
+  const { makeAitherPairQr } = require("./phone-qr.cjs");
+  const { defaultDeviceId } = require("./device-identity.cjs");
+  const ifaces = require("node:os").networkInterfaces();
+  const lanAddrs = lanAddressesOf(ifaces);
+  const meshAddr = meshAddressOf(ifaces) || "";
+  const active = !refresh && phoneLink.pairCodeStatus();
+  const issued = active || phoneLink.issuePairCode({ ttlMs: 5 * 60_000 });
+  if (typeof syncPhoneMeshRef === "function") syncPhoneMeshRef();
+  const deskId = kvLendRuntime?.identity?.enrolled()?.deviceId || defaultDeviceId();
+  const port = (phoneLink.meshAddress() && phoneLink.meshAddress().port) || MESH_PORT;
+  const qr = makeAitherPairQr({
+    deskId,
+    deskName: require("node:os").hostname(),
+    addrs: lanAddrs,
+    meshAddr,
+    port,
+    code: issued.code,
+  });
+  phonePairQr = {
+    ...qr,
+    expiresAt: issued.expiresAt,
+    message: "Open Aither on your phone → Scan QR. Works over Wi-Fi, Mesh, or Tunnel — no USB, no Developer Options.",
+  };
+  return phonePairQr;
+}
+
 /** The "Phone connected" toast, the tray row and the app all land here: ALWAYS a visible outcome. */
 async function openThisPhone(serial) {
   const panel = require("./phone-panel.cjs");
   panel.openPhonePanel(serial);
-  const phone = phoneUsb && phoneUsb.phones().find((p) => p.serial === serial);
-  const linked = phoneLink && phoneLink.links().some((l) => l.serial === serial);
-  if (phone && phone.state === "device" && !linked) await phoneAct(serial, "link");
+  const phones = phoneUsb ? phoneUsb.phones() : [];
+  const phone = (serial && phones.find((p) => p.serial === serial)) || phones[0] || null;
+  const linked = phone && phoneLink && phoneLink.links().some((l) => l.serial === phone.serial);
+  const wirelessConnected = Boolean(phoneStream && phoneStream.status().connected);
+  if (!phone && !wirelessConnected) {
+    buildAitherPhoneQr({ refresh: !phonePairQr });
+  } else if (phone && phone.state === "device" && !linked) {
+    await phoneAct(phone.serial, "link");
+  }
   void panel.refreshPhonePanel();
 }
 
 function phoneSnapshot(serial, ctx = {}) {
+  const { lanAddressesOf, meshAddressOf, MESH_PORT } = require("./phone-link.cjs");
+  const allPhones = phoneUsb ? phoneUsb.phones() : [];
+  const picked = (serial && allPhones.find((p) => p.serial === serial)) || allPhones[0] || null;
+  const activeSerial = (picked && picked.serial) || serial || "";
+  const wireless = phoneStream ? phoneStream.status() : null;
+  const pinnedMap = phoneLink ? phoneLink.pinned() : {};
+  const pinnedPhones = Object.entries(pinnedMap).map(([deviceId, row]) => ({
+    deviceId,
+    model: (row && row.model) || "Phone",
+    approvedAt: (row && row.approvedAt) || "",
+  }));
+  const ifaces = require("node:os").networkInterfaces();
+  const meshInfo = phoneLink ? phoneLink.meshAddress() : null;
+  const network = {
+    listening: Boolean(meshInfo),
+    port: (meshInfo && meshInfo.port) || MESH_PORT,
+    lanAddrs: lanAddressesOf(ifaces),
+    meshAddr: meshAddressOf(ifaces) || "",
+  };
+  if (!picked && !(wireless && wireless.connected) && phoneLink && (!phonePairQr || !phoneLink.pairCodeStatus())) {
+    buildAitherPhoneQr({ refresh: true });
+  }
   return require("./phone-panel.cjs").describePhone({
-    phone: phoneUsb ? phoneUsb.phones().find((p) => p.serial === serial) || null : null,
-    link: phoneLink ? phoneLink.links().find((l) => l.serial === serial) : undefined,
+    phone: picked,
+    phones: allPhones,
+    wireless,
+    pinnedPhones,
+    network,
+    link: phoneLink ? phoneLink.links().find((l) => l.serial === activeSerial) : undefined,
+    mirror: phoneMirror ? phoneMirror.status() : null,
+    notifications: phoneNotifications ? phoneNotifications.listActive() : [],
+    qr: !picked && !(wireless && wireless.connected) ? phonePairQr : null,
+    adbQr: phoneQr ? phoneQr.snapshot() : null,
     busy: ctx.busy, error: ctx.error, lastCapture: ctx.lastCapture,
   });
 }
 
-async function phoneAct(serial, verb) {
-  const link = phoneLink.links().find((l) => l.serial === serial);
+async function openVirtualPhoneApp({ serial = "", pkg = "" } = {}) {
+  const panel = require("./phone-panel.cjs");
+  if (phoneStream && phoneStream.status().connected) {
+    panel.openPhonePanel("");
+    if (pkg) phoneStream.sendInput({ kind: "open-app", pkg });
+    if (phoneStream.status().state !== "live") phoneStream.startScreen();
+    return { ok: true, wireless: true };
+  }
+  const phones = phoneUsb ? phoneUsb.phones().filter((p) => p.state === "device") : [];
+  const target = (serial && phones.find((p) => p.serial === serial)) || phones[0] || null;
+  panel.openPhonePanel(target ? target.serial : serial);
+  if (!target || !phoneMirror) return { ok: false, error: "Open Aither on your phone (or scan the QR) to connect Virtual Phone." };
+  const st = phoneMirror.status();
+  if (st.state === "live" && st.serial === target.serial) {
+    if (pkg) phoneMirror.input({ kind: "start-app", pkg });
+    return { ok: true, serial: target.serial };
+  }
+  const r = await phoneMirror.start(target.serial, { mode: "virtual", startApp: pkg });
+  if (!r.ok && pkg) await phoneUsb.openPackage(target.serial, pkg).catch(() => {});
+  return r;
+}
+
+async function phoneAct(serial, verb, arg = {}) {
+  const allPhones = phoneUsb ? phoneUsb.phones() : [];
+  const picked = (serial && allPhones.find((p) => p.serial === serial)) || allPhones[0] || null;
+  const activeSerial = (picked && picked.serial) || serial || "";
+  const link = phoneLink ? phoneLink.links().find((l) => l.serial === activeSerial) : null;
+  const wireless = phoneStream ? phoneStream.status() : null;
   switch (verb) {
-    case "link": return usePhone(serial);
-    case "unlink": await unlinkPhone(serial); return { ok: true };
+    case "link": return usePhone(activeSerial);
+    case "unlink": await unlinkPhone(activeSerial); return { ok: true };
     case "forget":
+      if (wireless && wireless.connected && wireless.deviceId) {
+        phoneLink.forget(wireless.deviceId);
+        phoneStream.closeAll();
+      }
       if (link && link.deviceId) phoneLink.forget(link.deviceId);
-      await unlinkPhone(serial);
+      if (activeSerial) await unlinkPhone(activeSerial);
       return { ok: true };
     case "open-app": {
-      const r = await phoneUsb.launch(serial);
+      const r = await phoneUsb.launch(activeSerial);
       return r.ok ? { ok: true } : { ok: false, error: "Aither would not open on the phone. Is the app installed?" };
     }
+    case "mirror-start":
+      if (wireless && wireless.connected) {
+        return phoneStream.startScreen() ? { ok: true } : { ok: false, error: "Could not start Virtual Phone stream" };
+      }
+      if (!activeSerial) return { ok: false, error: "Open Aither on your phone (or scan the QR) first." };
+      return phoneMirror ? phoneMirror.start(activeSerial, { mode: "mirror" }) : { ok: false, error: "mirror unavailable" };
+    case "virtual-start":
+      if (!activeSerial) return { ok: false, error: "Virtual Display requires a USB or Wireless ADB connection." };
+      return phoneMirror ? phoneMirror.start(activeSerial, { mode: "virtual" }) : { ok: false, error: "mirror unavailable" };
+    case "mirror-stop":
+      if (wireless && wireless.connected) phoneStream.stopScreen();
+      return phoneMirror ? phoneMirror.stop() : { ok: true };
+    case "wifi-connect": {
+      const hostPort = String((arg && arg.hostPort) || "").trim();
+      const r = await phoneUsb.connect(hostPort);
+      await phoneUsb.pollOnce();
+      if (!r.ok || /failed|cannot|unable|refused/i.test(`${r.stdout} ${r.stderr}`)) {
+        return { ok: false, error: (`${r.stdout} ${r.stderr}`).trim().slice(0, 200) || "adb connect failed" };
+      }
+      return { ok: true, serial: hostPort };
+    }
+    case "wifi-pair": {
+      const hostPort = String((arg && arg.hostPort) || "").trim();
+      const code = String((arg && arg.code) || "").trim();
+      const r = await phoneUsb.pair(hostPort, code);
+      if (!r.ok || /failed/i.test(`${r.stdout} ${r.stderr}`)) {
+        return { ok: false, error: (`${r.stdout} ${r.stderr}`).trim().slice(0, 200) || "adb pair failed" };
+      }
+      return { ok: true };
+    }
+    case "qr-refresh":
+      buildAitherPhoneQr({ refresh: true });
+      return { ok: true };
+    case "adb-qr-start":
+      if (phoneQr) phoneQr.start();
+      return { ok: true };
+    case "notif-dismiss": {
+      if (phoneNotifications && arg && arg.cardId) {
+        await answerDeckCard(String(arg.cardId), "dismiss", null, "");
+      } else if (phoneNotifications && arg && arg.key) {
+        await phoneNotifications.removed(String(arg.key));
+      }
+      return { ok: true };
+    }
+    case "notif-reply": {
+      const text = String((arg && arg.text) || "").trim();
+      if (!text) return { ok: false, error: "empty reply" };
+      if (phoneNotifications && arg && arg.cardId) {
+        await answerDeckCard(String(arg.cardId), "reply", null, text);
+      }
+      return { ok: true };
+    }
+    case "notif-open": {
+      const pkg = String((arg && arg.pkg) || "").trim();
+      return openVirtualPhoneApp({ serial: activeSerial, pkg });
+    }
     case "capture": {
-      const r = await phoneUsb.screencap(serial);
+      const r = await phoneUsb.screencap(activeSerial);
       if (!r.ok) return { ok: false, error: `Could not capture the screen: ${r.error}` };
       const dir = path.join(app.getPath("downloads"), "From phone");
       fs.mkdirSync(dir, { recursive: true });
@@ -7335,15 +7668,61 @@ function phoneLinkActions() {
     },
     "file.list": async () => shelf.list(),
     "file.get": async (a) => shelf.get(a),
+    // Phone notifications -> Fairies -> Decision Cards (2026-11-27)
+    "phone.notify.push": async (a, meta) => (phoneNotifications ? phoneNotifications.push(a, meta) : { ok: false, error: "notifications unavailable" }),
+    "phone.notify.removed": async (a) => (phoneNotifications ? phoneNotifications.removed(a && a.key) : { ok: true }),
+    "phone.notify.sync": async (a, meta) => (phoneNotifications ? phoneNotifications.syncSnapshot(a && a.notifications, meta) : { ok: true }),
+    "phone.commands.poll": async (_a, meta) => (phoneNotifications ? phoneNotifications.pollCommands(meta && meta.deviceId) : { ok: true, commands: [] }),
   };
 }
 
 function startPhoneLink() {
   if (process.env.AWDESK_NO_PHONE_LINK === "1" || kidDeskMode().enabled) return;
   const { createPhoneUsb } = require("./phone-usb.cjs");
-  const { createPhoneLink, adkEnrollment } = require("./phone-link.cjs");
+  const { createPhoneLink, adkEnrollment, MESH_PORT } = require("./phone-link.cjs");
+  const { createPhoneMirror } = require("./phone-mirror.cjs");
+  const { createPhoneStreamHub } = require("./phone-stream.cjs");
+  const { createPhoneNotifications } = require("./phone-notifications.cjs");
+  const { createQrPairManager } = require("./phone-qr.cjs");
   const { runAdk } = require("./link-client.cjs");
   const { defaultDeviceId } = require("./device-identity.cjs");
+  const panel = require("./phone-panel.cjs");
+
+  const readHarnessToken = () => {
+    try {
+      return fs.readFileSync(path.join(require("node:os").homedir(), ".aither", "harness_token"), "utf8").trim();
+    } catch { return ""; }
+  };
+
+  phoneNotifications = createPhoneNotifications({
+    daemonBase: () => decisionCards.daemonBase(),
+    tokenProvider: readHarnessToken,
+    onOpenPhone: (info) => void openVirtualPhoneApp(info),
+    pushCommand: (deviceId, cmd) => (phoneStream ? phoneStream.pushNotifyCommand(deviceId, cmd) : false),
+    onChanged: () => {
+      if (tray) refreshTrayMenu();
+      void panel.refreshPhonePanel();
+    },
+  });
+
+  phoneStream = createPhoneStreamHub({
+    onEvent: (ev) => {
+      if (ev.type === "clipboard" && ev.text) {
+        try { require("electron").clipboard.writeText(String(ev.text).slice(0, 64 * 1024)); } catch { /* ignore */ }
+        return;
+      }
+      panel.sendPhoneVideo(ev);
+      if (ev.type === "status") void panel.refreshPhonePanel();
+    },
+    onNotifyPush: (notif, meta) => (phoneNotifications ? phoneNotifications.push(notif, meta) : null),
+    onNotifyRemoved: (key) => (phoneNotifications ? phoneNotifications.removed(key) : null),
+    onNotifySync: (list, meta) => (phoneNotifications ? phoneNotifications.syncSnapshot(list, meta) : null),
+    onChange: () => {
+      if (tray) refreshTrayMenu();
+      void panel.refreshPhonePanel();
+    },
+  });
+
   phoneLink = createPhoneLink({
     dataDir: app.getPath("userData"),
     deskId: () => kvLendRuntime?.identity?.enrolled()?.deviceId || defaultDeviceId(),
@@ -7357,53 +7736,113 @@ function startPhoneLink() {
         cancelId: 1,
         title: "Use this phone with Aither?",
         message: `Let ${model} control this PC over the USB cable?`,
-        detail: `Device ${deviceId} is enrolled in your workspace. It can show and hide the desktop, open your tabs and terminal sessions, start agent tasks, and swap files and the clipboard: over the cable, and later over your mesh or the Aither tunnel (signed in as you). Forget it from the tray or the phone at any time.`,
+        detail: `Device ${deviceId} is enrolled in your workspace. It can mirror phone notifications to your fairies, share the Virtual Phone display, swap files and clipboard, and drive your desk over USB or your mesh. Forget it from the tray or the phone at any time.`,
       });
       return response === 0;
     },
     actions: phoneLinkActions(),
-    onChange: () => { syncPhoneMesh(); if (tray) refreshTrayMenu(); void require("./phone-panel.cjs").refreshPhonePanel(); },
+    onUpgrade: (req, socket, head, ctx) => phoneStream.handleUpgrade(req, socket, head, ctx),
+    onChange: () => { syncPhoneMesh(); if (tray) refreshTrayMenu(); void panel.refreshPhonePanel(); },
   });
-  require("./phone-panel.cjs").configurePhonePanel({ snapshot: phoneSnapshot, act: phoneAct });
-  // The mesh/remote listener: only while a phone is approved and this PC has a tailnet
-  // address (the Aither tunnel reaches it there). AWDESK_PHONE_MESH=0 keeps it cable-only.
-  const { meshAddressOf } = require("./phone-link.cjs");
+  // Direct LAN + Tailscale + Tunnel listener on 0.0.0.0:47938 whenever any phone is paired OR
+  // a QR pairing code is active. Strictly authenticated by Ed25519 X-Aither-Device-Hello (or
+  // one-time QR pair code + Ed25519). Zero mDNS, works across firewalls and routers.
+  const { meshAddressOf, lanAddressesOf } = require("./phone-link.cjs");
   let meshBusy = false;
   function syncPhoneMesh() {
     if (meshBusy) return;
-    const addr = process.env.AWDESK_PHONE_MESH === "0" ? null : meshAddressOf(require("node:os").networkInterfaces());
-    const want = Boolean(addr && Object.keys(phoneLink.pinned()).length);
+    const disabled = process.env.AWDESK_PHONE_MESH === "0";
+    const ifaces = require("node:os").networkInterfaces();
+    const tailscaleAddr = disabled ? null : meshAddressOf(ifaces);
+    const lanAddrs = disabled ? [] : lanAddressesOf(ifaces);
+    const hasNet = Boolean(tailscaleAddr || lanAddrs.length);
+    const want = hasNet && Boolean(Object.keys(phoneLink.pinned()).length || phoneLink.pairCodeStatus());
     const have = phoneLink.meshAddress();
-    if (have && (!want || have.addr !== addr)) phoneLink.closeMesh();
+    if (have && !want) phoneLink.closeMesh();
     else if (want && !have) {
       meshBusy = true;
-      phoneLink.openMesh(addr)
-        .catch((e) => console.warn(`[desk] phone link: no mesh listener on ${addr}: ${e?.message || e}`))
-        .finally(() => { meshBusy = false; });
+      const listenHost = "0.0.0.0";
+      phoneLink.openMesh(listenHost, MESH_PORT, { advertiseHost: tailscaleAddr || lanAddrs[0] || "127.0.0.1" })
+        .catch((e) => console.warn(`[desk] phone link: no LAN/mesh listener on ${listenHost}:${MESH_PORT}: ${e?.message || e}`))
+        .finally(() => { meshBusy = false; void panel.refreshPhonePanel(); });
     }
   }
+  syncPhoneMeshRef = syncPhoneMesh;
   syncPhoneMesh();
   setInterval(syncPhoneMesh, 60_000).unref?.();
   phoneUsb = createPhoneUsb({
+    allowWireless: true,
     onChange: ({ added, removed }) => {
-      // the cable is out: that phone's server goes with it
-      for (const p of removed) phoneLink.closeFor(p.serial);
+      // the cable/wireless transport dropped: close that phone's server & mirror
+      for (const p of removed) {
+        phoneLink.closeFor(p.serial);
+        if (phoneMirror && phoneMirror.status().serial === p.serial) void phoneMirror.stop();
+      }
       for (const p of added) {
         if (p.state === "device") {
-          // The click links the cable AND opens the This phone panel, so it always shows something.
+          // The click links the cable AND opens the Virtual Phone panel, so it always shows something.
           toaster.show({
-            title: `Phone connected: ${p.model}`, body: "Click to use this phone with Aither",
+            title: `Phone connected: ${p.model}`, body: "Click to open Virtual Phone & sync notifications",
             onClick: () => openThisPhone(p.serial),
           });
         }
       }
       if (tray) refreshTrayMenu();
-      void require("./phone-panel.cjs").refreshPhonePanel();
+      void panel.refreshPhonePanel();
+    },
+  });
+  phoneMirror = createPhoneMirror({
+    dataDir: app.getPath("userData"),
+    adbBin: phoneUsb.adbBin(),
+    onEvent: (ev) => {
+      if (ev.type === "clipboard" && ev.text) {
+        try { require("electron").clipboard.writeText(String(ev.text).slice(0, 64 * 1024)); } catch { /* ignore */ }
+        return;
+      }
+      panel.sendPhoneVideo(ev);
+      if (ev.type === "status") void panel.refreshPhonePanel();
+    },
+  });
+  phoneQr = createQrPairManager({
+    adbBin: phoneUsb.adbBin(),
+    onChange: () => void panel.refreshPhonePanel(),
+    onConnected: async ({ serial }) => {
+      await phoneUsb.pollOnce();
+      void panel.refreshPhonePanel();
+      if (phoneMirror && phoneMirror.status().state === "stopped") {
+        void phoneMirror.start(serial, { mode: "mirror" });
+      }
+    },
+  });
+  panel.configurePhonePanel({
+    snapshot: phoneSnapshot,
+    act: phoneAct,
+    input: (ev) => {
+      if (phoneStream && phoneStream.status().connected && phoneStream.status().state === "live") {
+        return phoneStream.sendInput(ev);
+      }
+      if (phoneMirror && phoneMirror.status().state === "live") {
+        return phoneMirror.input(ev);
+      }
+      if (phoneStream && phoneStream.status().connected) {
+        return phoneStream.sendInput(ev);
+      }
+      return false;
+    },
+    onClosed: () => {
+      if (phoneMirror) void phoneMirror.stop();
+      if (phoneStream && phoneStream.status().state === "live") phoneStream.stopScreen();
+      if (phoneQr) phoneQr.stop();
+      if (phoneLink) phoneLink.clearPairCode();
+      phonePairQr = null;
     },
   });
   phoneUsb.start();
   app.on("before-quit", () => {
     phoneUsb.stop();
+    if (phoneMirror) void phoneMirror.stop();
+    if (phoneStream) phoneStream.closeAll();
+    if (phoneQr) phoneQr.stop();
     for (const l of phoneLink.links()) void phoneUsb.unreverse(l.serial).catch(() => {});
     phoneLink.closeAll();
   });
@@ -7674,14 +8113,14 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // any browser window exists, so a DRM page finds it. Not awaited: it settles in about
     // a second, never rejects, and on stock Electron (no `components`) it does nothing.
     try { void require("./browser-widevine.cjs").getWidevine().ensure(); } catch { /* the browser falls back to Edge */ }
-    // Build the ONE Alt+Space launcher's window (and its IPC) now: a global shortcut
-    // reports only key-down, so the box must already be loaded when the key lands.
-    launcher.warm();
-    // The radial window too: a global hotkey must never pay a page load on the press.
-    quickMenu.warm();
+    // Lazy-create launcher & quickMenu on first hotkey/right-click instead of burning
+    // 2 extra Electron renderer processes from boot.
     // And the resident window probe the hold/tap check reads: warm it in the
     // background so the first Alt+Space does not pay PowerShell's Add-Type.
     try { orbWindow.warmProbe(); } catch { /* the fairy is not up yet: it warms later */ }
+    // Pre-warm the lightweight radial tool wheel shortly after boot so the VERY FIRST
+    // Alt+Space hold opens in <1 frame instead of paying BrowserWindow + HTML cold start.
+    if (!smokeIsRequested) setTimeout(() => { try { quickMenu.warm(); } catch { /* lazy fallback */ } }, 2500).unref?.();
     // The empty-desktop right-click (owner 2026-11-23): the NATIVE hook. It only
     // reports a plain right-press on the desktop background with no icon under the
     // cursor; apps/files/icons and Shift+right-click pass straight through.
@@ -8584,8 +9023,8 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     orbWindow.onCompanionsChange(() => { if (tray) refreshTrayMenu(); });
     orbWindow.startOrb({
       hideByDefault: app.isPackaged,
-      speak: (text, { slotId = null, origin = "desk:spirit" } = {}) =>
-        speakAloud(text, undefined, undefined, slotId || "slot0", origin),
+      speak: (text, { slotId = null, origin = "desk:spirit", agent = null } = {}) =>
+        speakAloud(text, undefined, undefined, slotId || "slot0", origin, agent ? { agent } : null),
       // The cards live in the fairy (owner 2026-11-08, fairy-attention.cjs): it answers
       // through the ONE desk answer path (signed approvals still go to their window),
       // opens the Inbox on the card, and holds while quiet. A repeat is spoken unless
@@ -8598,6 +9037,10 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         // opens that card on `open` above.
         openList: () => {
           fairyQueueWindow.openQueue();
+          return true;
+        },
+        openTerminal: () => {
+          browserWindow.openInternal("terminal", null, { askAgent: browserAskAgent });
           return true;
         },
         quiet: () => fairyQuietReason(),
@@ -8637,6 +9080,19 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         // Fine control over the fairies (fairy-control.cjs): a click selects one (push-to-talk
         // goes to it), the menu grows it into its avatar or brings its terminal to the front.
         select: (agent) => { try { getSwarmHost().talkTo(agent); } catch { /* the swarm is cosmetic */ } },
+        askAgent: (agent, text) => askAgentOverRelay(agent, text),
+        voiceTalk: () => {
+          if (micMuted()) {
+            hintMicMuted();
+            syncOrbVoiceState();
+            return { ok: false, muted: true, error: "Microphone is muted" };
+          }
+          toggleListening();
+          return { ok: true, listening: listeningNow(), openMic: openMicOn };
+        },
+        openLauncher: () => {
+          try { launcher.press(); return { ok: true }; } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+        },
         growAgent: (agent) => getSwarmHost().setAgentForm(agent, "avatar"),
         focusAgentSession: async (agent, card) => {
           if (card && card.sessionId) {
@@ -8717,6 +9173,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       },
       display: displaySettingsNow(),
     });
+    syncOrbVoiceState();
     // Display mode restored from the TWO stores through ONE resolver (owner 2026-11-20):
     // the renderer and the menu read the same value, so the tick cannot disagree with
     // the screen. The renderer is told the resolved mode at once; a body mode then
@@ -9315,6 +9772,8 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         present: { mode: presentState.present, gpu: presentState.gpu },
         // The RENDERER's frame rate (S1): what the stage actually drew, not what main saw.
         render: { fps: renderStats.fps, p95GapMs: renderStats.p95GapMs, at: renderStats.at || null },
+        // Global shortcut health: loud visibility if Windows/another app refused any core hotkey.
+        shortcuts: { refused: [...deadAccels], fallbacks: { ...liveAccels } },
       }),
       // The resource watchdog's own numbers, for soak/perf scripts (`npm run soak:memory`).
       memoryProvider: () => {
@@ -9702,7 +10161,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     endedSweepTimer.unref?.();
     // A question answered in the terminal changes no card file, so no change event
     // comes: look at the open question cards' journals on a short clock.
-    const askSweepTimer = setInterval(() => sweepAnsweredAsks(openDecisions), 10_000);
+    const askSweepTimer = setInterval(() => sweepAnsweredAsks(openDecisions), 30_000);
     askSweepTimer.unref?.();
 
     // 🚩 register() RETURNS whether it got the accelerator, and the answer was

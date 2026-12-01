@@ -20,6 +20,7 @@ const { spawn } = require("node:child_process");
 const decisionCards = require("../decision-cards.cjs");
 const { storeCredential } = require("../card-credential.cjs");
 const { resolveSecretPromptScript } = require("../secret-prompt-path.cjs");
+const fairyCluster = require("../fairy-cluster.cjs");
 
 const CONVERSATIONS_FILE = "unified-conversations.json";
 const DEFAULT_LLM_BASE = process.env.AITHER_LLM_URL || "http://127.0.0.1:8150";
@@ -358,6 +359,99 @@ function createAgentBridge({ userDataDir = "", fetchImpl = globalThis.fetch } = 
     return Array.from(seen.values()).sort((a, b) => a.label.localeCompare(b.label));
   }
 
+  function vrmAnimationSearchDirs(appRootDir) {
+    const dirs = [];
+    if (process.env.AITHER_VRM_DIR) dirs.push(path.join(process.env.AITHER_VRM_DIR, "animations"));
+    if (appRootDir) {
+      dirs.push(path.join(appRootDir, "public", "assets", "animations"));
+      dirs.push(path.join(appRootDir, "dist", "assets", "animations"));
+    }
+    dirs.push(path.join(os.homedir(), ".aither", "avatars", "animations"));
+    dirs.push("D:\\desk\\public\\assets\\animations");
+    dirs.push("/mnt/d/desk/public/assets/animations");
+    return dirs;
+  }
+
+  function listVrmAnimations(appRootDir = "") {
+    const seen = new Map();
+    for (const dir of vrmAnimationSearchDirs(appRootDir)) {
+      try {
+        if (!fs.existsSync(dir)) continue;
+        for (const name of fs.readdirSync(dir)) {
+          if (!/\.vrma$/i.test(name) || seen.has(name)) continue;
+          const full = path.join(dir, name);
+          const stat = fs.statSync(full);
+          if (!stat.isFile()) continue;
+          const label = name
+            .replace(/\.vrma$/i, "")
+            .replace(/[-_]+/g, " ")
+            .replace(/\b\w/g, (c) => c.toUpperCase());
+          seen.set(name, { id: name, label, filePath: full, sizeBytes: stat.size });
+        }
+      } catch { /* ignore unreadable dir */ }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  function readVrmAnimationBytes(id, appRootDir = "") {
+    const safeId = path.basename(String(id || ""));
+    if (!/\.vrma$/i.test(safeId)) return null;
+    const found = listVrmAnimations(appRootDir).find((m) => m.id === safeId);
+    if (!found) return null;
+    try {
+      const buf = fs.readFileSync(found.filePath);
+      return { id: found.id, label: found.label, bytes: new Uint8Array(buf) };
+    } catch {
+      return null;
+    }
+  }
+
+  function buildFairyCluster({ decisions = [], awshSessions = [], swarms = [], presence = [] } = {}) {
+    const decisionRows = Array.isArray(decisions) ? decisions : [];
+    const sessionList = Array.isArray(awshSessions) ? awshSessions : [];
+    const swarmPresence = (Array.isArray(swarms) ? swarms : []).flatMap((s) =>
+      Array.isArray(s?.members)
+        ? s.members.map((m) => ({
+            agent: String(m?.lead || m?.name || m?.role || "").toLowerCase(),
+            label: m?.lead || m?.name || m?.role || "",
+            state: s?.status === "running" ? "working" : "idle",
+            work: [{ title: s?.title || s?.goal || "Swarm" }],
+          }))
+        : [],
+    );
+    const live = fairyCluster.liveEntries({
+      cards: decisionRows,
+      sessions: [sessionList],
+      presence: [...swarmPresence, ...(Array.isArray(presence) ? presence : [])],
+    });
+    const collapsed = fairyCluster.collapse(live, 8);
+    const label = fairyCluster.countLabel(live);
+    const entries = collapsed.shown.map((e) => ({
+      id: e.key,
+      key: e.key,
+      kind: e.kind,
+      agent: e.agent,
+      label: e.label,
+      color: e.color,
+      core: e.core,
+      glow: e.glow,
+      wings: e.wings,
+      state: e.state,
+      cardId: e.cardId || "",
+      sessionId: e.sessionId || "",
+      title: e.title || e.label,
+      count: e.count || 0,
+      role: e.kind === "decision" ? "Decision" : e.kind === "session" ? "Session" : e.kind === "more" ? "Queue" : "Agent",
+      active: e.state === "waiting" || e.state === "working",
+    }));
+    return {
+      total: collapsed.total,
+      hidden: collapsed.hidden,
+      label,
+      entries,
+    };
+  }
+
   function readVrmBytes(id, appRootDir = "") {
     const safeId = path.basename(String(id || ""));
     if (!/\.vrm$/i.test(safeId)) return null;
@@ -446,6 +540,9 @@ function createAgentBridge({ userDataDir = "", fetchImpl = globalThis.fetch } = 
     listAwshSessions,
     listVrmModels,
     readVrmBytes,
+    listVrmAnimations,
+    readVrmAnimationBytes,
+    buildFairyCluster,
     listSwarms,
     listModels,
     sendChatMessage,

@@ -23,34 +23,34 @@ test("every state names the next step in words, and offers the right verbs", () 
 
   const fresh = describePhone({ phone: PHONE });
   assert.equal(fresh.status, "not-linked");
-  assert.deepEqual(fresh.verbs.map((v) => v.verb), ["link"]);
-  assert.equal(fresh.verbs[0].primary, true);
+  assert.deepEqual(fresh.verbs.map((v) => v.verb), ["mirror-start", "virtual-start", "link"]);
+  assert.equal(fresh.verbs.find((v) => v.verb === "link").primary, true);
   assert.equal(fresh.model, "Pixel 10 Pro Fold");
 
   const waiting = describePhone({ phone: PHONE, link: { serial: PHONE.serial, deviceId: "" } });
   assert.equal(waiting.status, "waiting-app");
   assert.match(waiting.next, /Open Aither on the phone/);
-  assert.deepEqual(waiting.verbs.map((v) => v.verb), ["open-app", "unlink"]);
+  assert.deepEqual(waiting.verbs.map((v) => v.verb), ["mirror-start", "virtual-start", "open-app", "unlink"]);
 
   const linked = describePhone({ phone: PHONE, link: { serial: PHONE.serial, deviceId: "fdev_x" } });
   assert.equal(linked.status, "linked");
-  assert.deepEqual(linked.verbs.map((v) => v.verb), ["open-app", "unlink", "forget"]);
+  assert.deepEqual(linked.verbs.map((v) => v.verb), ["mirror-start", "virtual-start", "open-app", "unlink", "forget"]);
   for (const s of [fresh, waiting, linked]) for (const v of s.verbs) assert.ok(VERBS.includes(v.verb), v.verb);
 });
 
-test("the panel lists notifications, voice, camera and screen, honest about each one", () => {
-  const linked = capabilitiesFor("linked");
-  assert.deepEqual(linked.map((c) => c.id), ["control", "notifications", "voice", "camera", "screen"]);
+test("the panel lists virtual screen, notifications->fairies, control, voice and camera, honest about each one", () => {
+  const linked = capabilitiesFor("linked", { mirrorState: "live", notificationsCount: 2 });
+  assert.deepEqual(linked.map((c) => c.id), ["screen", "notifications", "control", "voice", "camera"]);
   const by = Object.fromEntries(linked.map((c) => [c.id, c]));
-  assert.equal(by.control.state, "ready");
-  assert.equal(by.notifications.state, "in-app");
-  assert.equal(by.voice.state, "in-app");
-  assert.equal(by.camera.state, "in-app");
   assert.equal(by.screen.state, "ready");
   assert.equal(by.screen.action, "capture");
-  assert.match(by.screen.detail, /Live screen sharing is not built yet/);
-  assert.match(by.notifications.detail, /Reading the phone's own notifications is not built/);
-  // before linking, driving the PC is not offered as working; with no cable, no capture
+  assert.match(by.screen.detail, /Live 60fps interactive phone display/);
+  assert.equal(by.notifications.state, "ready");
+  assert.match(by.notifications.detail, /2 active phone notifications/);
+  assert.equal(by.control.state, "ready");
+  assert.equal(by.voice.state, "in-app");
+  assert.equal(by.camera.state, "in-app");
+  // before linking, driving the PC is not offered as working; with no phone, no screen
   assert.equal(capabilitiesFor("not-linked").find((c) => c.id === "control").state, "after-link");
   assert.equal(capabilitiesFor("unplugged").find((c) => c.id === "screen").state, "needs-cable");
 });

@@ -47,4 +47,54 @@ function effectiveSize(saved, area) {
   return { width: Math.max(MIN_W, Math.round(saved.width * scale)), height: maxH };
 }
 
-module.exports = { defaultSize, effectiveSize, MIN_W, MIN_H, DEFAULT_W, DEFAULT_H };
+/**
+ * Compute the next window bounds for a middle-mouse drag (`move`) or
+ * `Shift + middle-mouse` drag (`resize`) from the frozen drag start snapshot.
+ *
+ * Always returns full `{ x, y, width, height }` integers so the caller can pass
+ * them to `win.setBounds(next, false)` instead of `win.setPosition()` (which on
+ * Windows fractional DPI grows a frameless resizable BrowserWindow on every
+ * move event). Computing from `origin.bounds` + total cursor delta prevents any
+ * per-frame DPI rounding drift from compounding.
+ */
+function applyWindowDrag(origin, cursor, areas, { minW = MIN_W, minH = MIN_H, keep = 48 } = {}) {
+  const b = origin && origin.bounds ? origin.bounds : { x: 0, y: 0, width: DEFAULT_W, height: DEFAULT_H };
+  const start = origin && origin.cursor ? origin.cursor : { x: 0, y: 0 };
+  const cur = cursor || start;
+  const dx = Math.round((Number(cur.x) || 0) - (Number(start.x) || 0));
+  const dy = Math.round((Number(cur.y) || 0) - (Number(start.y) || 0));
+  const width = Math.max(1, Math.round(Number(b.width) || DEFAULT_W));
+  const height = Math.max(1, Math.round(Number(b.height) || DEFAULT_H));
+  const list = Array.isArray(areas) ? areas.filter(Boolean) : areas ? [areas] : [];
+
+  if (origin && origin.mode === "resize") {
+    const area = list[0] || null;
+    const maxW = area && Number.isFinite(area.width) && area.width > 0 ? Math.max(minW, Math.round(area.width)) : Infinity;
+    const maxH = area && Number.isFinite(area.height) && area.height > 0 ? Math.max(minH, Math.round(area.height)) : Infinity;
+    return {
+      x: Math.round(Number(b.x) || 0),
+      y: Math.round(Number(b.y) || 0),
+      width: clamp(width + dx, minW, maxW),
+      height: clamp(height + dy, minH, maxH),
+    };
+  }
+
+  let x = Math.round((Number(b.x) || 0) + dx);
+  let y = Math.round((Number(b.y) || 0) + dy);
+  if (list.length) {
+    const cx = x + width / 2;
+    const cy = y + height / 2;
+    const dist = (a) => {
+      const ox = Math.max(a.x - cx, 0, cx - (a.x + a.width));
+      const oy = Math.max(a.y - cy, 0, cy - (a.y + a.height));
+      return ox * ox + oy * oy;
+    };
+    const area = [...list].sort((a, bArea) => dist(a) - dist(bArea))[0];
+    const k = Math.min(keep, width, height);
+    x = clamp(x, area.x - width + k, area.x + area.width - k);
+    y = clamp(y, area.y, area.y + area.height - k);
+  }
+  return { x: Math.round(x), y: Math.round(y), width, height };
+}
+
+module.exports = { defaultSize, effectiveSize, applyWindowDrag, MIN_W, MIN_H, DEFAULT_W, DEFAULT_H };

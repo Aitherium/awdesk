@@ -12,6 +12,7 @@ import type {
   Conversation,
   DecisionsSnapshot,
   DownloadRow,
+  FairyClusterSnapshot,
   LibrarySnapshot,
   MorphMode,
   ShellState,
@@ -84,6 +85,7 @@ export const UnifiedApp: React.FC = () => {
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [automations, setAutomations] = useState<AutomationItem[]>([]);
   const [swarms, setSwarms] = useState<SwarmsSnapshot>({ ok: false, offline: true, swarms: [], fairies: [] });
+  const [fairyCluster, setFairyCluster] = useState<FairyClusterSnapshot>({ total: 0, hidden: 0, label: '', entries: [], desktopVisible: false });
   const [awshSessions, setAwshSessions] = useState<AwshSessionRow[]>([]);
   const [awshOffline, setAwshOffline] = useState(true);
   const [models, setModels] = useState<string[]>(['aither-orchestrator', 'deepseek-v4-flash-pool', 'bonsai-27b-local']);
@@ -122,6 +124,7 @@ export const UnifiedApp: React.FC = () => {
     });
     api.listVrmModels?.().then((m) => Array.isArray(m) && setVrmModels(m)).catch(() => {});
     api.listSwarms?.().then((s) => s && setSwarms(s)).catch(() => {});
+    api.getFairyCluster?.().then((c) => c && setFairyCluster(c)).catch(() => {});
     api.listModels?.().then((res) => res?.models?.length && setModels(res.models)).catch(() => {});
     api.listAwshSessions?.().then((res) => {
       if (res) {
@@ -132,6 +135,7 @@ export const UnifiedApp: React.FC = () => {
 
     const swarmPoll = setInterval(() => {
       api.listSwarms?.().then((s) => s && setSwarms(s)).catch(() => {});
+      api.getFairyCluster?.().then((c) => c && setFairyCluster(c)).catch(() => {});
       api.listAwshSessions?.().then((res) => {
         if (res) {
           setAwshSessions(Array.isArray(res.sessions) ? res.sessions : []);
@@ -141,6 +145,9 @@ export const UnifiedApp: React.FC = () => {
     }, 10000);
 
     const offState = api.onState((s) => setShell(s));
+    const offFairies = api.onFairies?.((f) => {
+      if (f?.cluster) setFairyCluster(f.cluster);
+    }) || (() => {});
     const offTabs = api.onTabs((t) => {
       setTabs(t);
       const active = t.tabs.find((x) => x.id === t.activeTabId);
@@ -176,6 +183,7 @@ export const UnifiedApp: React.FC = () => {
     return () => {
       clearInterval(swarmPoll);
       offState();
+      offFairies();
       offTabs();
       offDec();
       offDl();
@@ -232,11 +240,19 @@ export const UnifiedApp: React.FC = () => {
     };
   }, [api, shell.mode, shell.computed.rail?.width, shell.computed.shell.width]);
 
+  const startWindowDragAt = useCallback(
+    (screenX: number, screenY: number) => {
+      if (shell.mode === 'desktop') return;
+      draggingRef.current = true;
+      api?.dragStart(screenX, screenY);
+    },
+    [api, shell.mode],
+  );
+
   const startHeaderDrag = (e: React.MouseEvent) => {
     if (e.button !== 0 || shell.mode === 'desktop') return;
     if ((e.target as HTMLElement).closest('button, input, select, textarea')) return;
-    draggingRef.current = true;
-    api?.dragStart(e.screenX, e.screenY);
+    startWindowDragAt(e.screenX, e.screenY);
   };
 
   const startEdgeResize = (edge: string) => (e: React.MouseEvent) => {
@@ -324,6 +340,9 @@ export const UnifiedApp: React.FC = () => {
   const brand = shell.brandName || 'AitherBrowser';
   const rootStyle = shell.accent ? ({ '--ab-accent': shell.accent } as React.CSSProperties) : undefined;
 
+  const liveFairies = fairyCluster.entries.length > 0 ? fairyCluster.entries : swarms.fairies;
+  const fairiesVisible = Boolean(shell.fairiesVisible ?? fairyCluster.desktopVisible);
+
   // --- MODE 1: SHRUNK AVATAR + CIRCULAR ACTION RAIL + WHISPER CARD (ONE UNIFIED WINDOW!) ---
   if (shell.mode === 'avatar') {
     return (
@@ -332,8 +351,18 @@ export const UnifiedApp: React.FC = () => {
           <div key={edge} className={`ab-resize ab-resize--${edge}`} onMouseDown={startEdgeResize(edge)} />
         ))}
         <header className="ab-avatar-bar" onMouseDown={startHeaderDrag}>
-          <span className="ab-avatar-bar__title">{brand} · Middle-drag to move · Drag edge to resize</span>
+          <span className="ab-avatar-bar__title">{brand} · Drag avatar to move · Right-drag VRM to orbit</span>
           <div className="ab-avatar-bar__btns">
+            {!shell.customer && (
+              <button
+                type="button"
+                className={`ab-chip ${fairiesVisible ? 'is-active' : ''}`}
+                onClick={() => api?.toggleFairies?.()}
+                title="Show / hide floating desktop fairies"
+              >
+                ✦ Fairies
+              </button>
+            )}
             <button type="button" className="ab-chip" onClick={() => setMode('workbench')} title="Expand to AitherBrowser (Alt+2)">
               Browser
             </button>
@@ -350,23 +379,32 @@ export const UnifiedApp: React.FC = () => {
                 <LazyVrmStage
                   selectedVrm={shell.selectedVrm}
                   models={vrmModels}
+                  speaking={sending}
                   onSelectVrm={selectVrm}
                   onFallbackOrb={toggleAvatarRenderer}
+                  onWindowDragStart={startWindowDragAt}
                 />
               </Suspense>
             ) : (
-              <div className="ab-avatar-stage">
+              <div className="ab-avatar-stage" onMouseDown={startHeaderDrag}>
                 <FairyOrbCluster
-                  fairies={swarms.fairies}
+                  fairies={liveFairies}
                   waitingCount={decisions.count}
+                  clusterLabel={fairyCluster.label}
                   thinking={sending}
                   onCoreClick={() => setMode('workbench')}
                   onWaitingClick={() => setWhisperOpen((v) => !v)}
+                  onFairyClick={(f) => {
+                    if (f.kind === 'decision') setWhisperOpen(true);
+                    else setMode('workbench');
+                  }}
                 />
                 <div className="ab-avatar-status">
-                  {decisions.count > 0
-                    ? `${decisions.count} waiting · Click pill or 🔔`
-                    : '0% idle GPU · Click 3D on rail for VRM avatar'}
+                  {fairyCluster.label
+                    ? fairyCluster.label
+                    : decisions.count > 0
+                      ? `${decisions.count} waiting · Click pill or 🔔`
+                      : 'Drag to move · Click 3D on rail for animated VRM avatar'}
                 </div>
               </div>
             )}
@@ -429,7 +467,14 @@ export const UnifiedApp: React.FC = () => {
   if (shell.mode === 'desktop') {
     const desktopTitle = shell.customer
       ? `${brand} · ${shell.homeUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '')}`
-      : 'AitherOS Living Desktop · aithr.net';
+      : 'AitherOS Living Desktop · aitherium.com';
+    const desktopShells = shell.livingDesktopShells || [
+      { id: 'default', label: 'AitherOS Online', url: 'https://aitherium.com/' },
+      { id: 'aither-desktop', label: 'Desktop Anywhere', url: 'https://aitherium.com/?shell=aither-desktop' },
+      { id: 'aither-shell', label: 'AitherShell Cockpit', url: 'https://aitherium.com/?shell=aither-shell' },
+      { id: 'gobbonet', label: 'GobboNet', url: 'https://aitherium.com/?shell=gobbonet' },
+      { id: 'aithernet', label: 'AitherNet (aithr.net)', url: 'https://aithr.net' },
+    ];
     return (
       <div className="ab-root ab-root--desktop" data-mode="desktop" style={rootStyle}>
         <header className="ab-desktop-bar">
@@ -443,12 +488,58 @@ export const UnifiedApp: React.FC = () => {
               title="Shrink to Companion (Alt+1)"
             />
             <span className="ab-desktop-bar__title">{desktopTitle}</span>
+            {!shell.customer && (
+              <>
+                <select
+                  className="ab-stage-select"
+                  value={shell.livingDesktopShell || 'default'}
+                  onChange={(e) => api?.setLivingDesktopShell?.(e.target.value)}
+                  aria-label="Living Desktop Shell"
+                  title="Switch AitherOS Living Desktop shell"
+                >
+                  {desktopShells.map((sh) => (
+                    <option key={sh.id} value={sh.id}>
+                      {sh.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="ab-icon-btn"
+                  onClick={() => api?.reloadLivingDesktop?.()}
+                  title="Reload Living Desktop"
+                  aria-label="Reload Living Desktop"
+                >
+                  ↻
+                </button>
+              </>
+            )}
           </div>
           <div className="ab-desktop-bar__right">
             {decisions.count > 0 && (
               <button type="button" className="ab-chip is-alert" onClick={() => setMode('workbench')}>
                 {decisions.count} Waiting
               </button>
+            )}
+            {!shell.customer && (
+              <>
+                <button
+                  type="button"
+                  className={`ab-chip ${shell.livingDesktopOverlayOpen ? 'is-active' : ''}`}
+                  onClick={() => api?.toggleLivingDesktopOverlay?.()}
+                  title="Toggle Transparent Click-Through Desktop Overlay (Ctrl+Shift+D)"
+                >
+                  Overlay (Ctrl+Shift+D)
+                </button>
+                <button
+                  type="button"
+                  className={`ab-chip ${fairiesVisible ? 'is-active' : ''}`}
+                  onClick={() => api?.toggleFairies?.()}
+                  title="Show / hide floating desktop fairies"
+                >
+                  ✦ Fairies
+                </button>
+              </>
             )}
             <button type="button" className="ab-chip" onClick={() => setMode('workbench')} title="Workbench (Alt+2)">
               Workbench (Alt+2)
@@ -500,9 +591,19 @@ export const UnifiedApp: React.FC = () => {
           <button type="button" className="ab-mode-btn is-active" onClick={() => setMode('workbench')} title="Workbench (Alt+2)">
             Workbench
           </button>
-          <button type="button" className="ab-mode-btn" onClick={() => setMode('desktop')} title="Blow up to Living Desktop (Alt+3)">
+          <button type="button" className="ab-mode-btn" onClick={() => setMode('desktop')} title="Blow up to AitherOS Living Desktop (Alt+3)">
             Living Desktop ⤢
           </button>
+          {!shell.customer && (
+            <button
+              type="button"
+              className={`ab-mode-btn ${fairiesVisible ? 'is-active' : ''}`}
+              onClick={() => api?.toggleFairies?.()}
+              title="Toggle floating desktop fairies"
+            >
+              ✦ Fairies
+            </button>
+          )}
         </div>
         <div className="ab-titlebar__win">
           <button type="button" className="ab-win-btn" onClick={() => api?.windowAction('minimize')} aria-label="Minimize">
@@ -572,6 +673,11 @@ export const UnifiedApp: React.FC = () => {
                 }}
                 onToggleAvatarRenderer={toggleAvatarRenderer}
                 onSelectVrm={selectVrm}
+                fairiesVisible={fairiesVisible}
+                livingDesktopOverlayOpen={Boolean(shell.livingDesktopOverlayOpen)}
+                onToggleFairies={() => api?.toggleFairies?.()}
+                onOpenFairyRing={() => api?.openFairyRing?.()}
+                onToggleLivingDesktopOverlay={() => api?.toggleLivingDesktopOverlay?.()}
               />
             </div>
             {!shell.layout.railCollapsed && (

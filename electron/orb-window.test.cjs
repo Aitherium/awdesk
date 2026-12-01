@@ -2640,6 +2640,73 @@ test("the card's 'Open in AitherBrowser' opens its aitherium.com page through th
   assert.match(html, /button\("Open in AitherBrowser", "link", \(\) => api\.nudgeAct\("browser"\)/);
 });
 
+test("whisper surfaces direct clickable issue/PR links from card facts and opens them via nudgeAct('open-url')", async () => {
+  const fairyAttention = require("./fairy-attention.cjs");
+  const card = blockedCard({
+    id: "d-iss1",
+    facts: [
+      "from: Jaelynn Alsobrooks <lead@example.com>",
+      "issue: https://github.com/Aitherium/AitherOS/issues/19465",
+      "ticket: tkt_2be34153b1f2",
+    ],
+  });
+  const links = fairyAttention.cardLinks(card);
+  assert.deepEqual(links, [{ url: "https://github.com/Aitherium/AitherOS/issues/19465", label: "Issue #19465 ↗" }]);
+  const view = fairyAttention.whisperView({ card, level: 2, more: 0, why: "needs you" }, Date.now());
+  assert.deepEqual(view.links, links);
+
+  const opened = [];
+  fs.rmSync(ATTENTION_FILE, { force: true });
+  orbWindow.startOrb({ capture: captureFake(), openUrl: (u) => { opened.push(u); return { ok: true, url: u }; } });
+  orbWindow.showOrb();
+  orbWindow.__setAttentionHooks({ quiet: () => "", idleMs: () => 0, fullScreen: async () => "" });
+  orbWindow.setAttentionCards([card]);
+  assert.equal(orbWindow.openFairyCard("d-iss1").ok, true);
+  const bad = await orbWindow.nudgeAct("open-url", "javascript:alert(1)");
+  assert.equal(bad.ok, false);
+  const r = await orbWindow.nudgeAct("open-url", "https://github.com/Aitherium/AitherOS/issues/19465");
+  assert.equal(r.ok, true);
+  const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
+  assert.match(html, /api\.nudgeAct\("open-url", l\.url\)/);
+  assert.match(html, /className = "fact-link"/);
+});
+
+test("whisper card supports header/middle drag, selectable text, Copy, Ask agent, and Terminal", async () => {
+  const card = blockedCard({
+    id: "d-drag1",
+    title: "Need OPENAW_PAT",
+    summary: "Save OPENAW_PAT in adk secret",
+    facts: ["Run: adk secret set OPENAW_PAT"],
+  });
+  let terminalOpened = false;
+  fs.rmSync(ATTENTION_FILE, { force: true });
+  orbWindow.startOrb({ capture: captureFake(), openUrl: () => ({ ok: true }) });
+  orbWindow.showOrb();
+  orbWindow.__setAttentionHooks({
+    quiet: () => "",
+    idleMs: () => 0,
+    fullScreen: async () => "",
+    openTerminal: () => { terminalOpened = true; return true; },
+  });
+  orbWindow.setAttentionCards([card]);
+  assert.equal(orbWindow.openFairyCard("d-drag1").ok, true);
+  assert.equal((await orbWindow.nudgeAct("drag-start", "move")).ok, true);
+  assert.equal((await orbWindow.nudgeAct("drag-move")).ok, true);
+  assert.equal((await orbWindow.nudgeAct("drag-end")).ok, true);
+  const copied = await orbWindow.nudgeAct("copy");
+  assert.equal(copied.ok, true);
+  assert.ok(copied.bytes > 20);
+  const term = await orbWindow.nudgeAct("terminal");
+  assert.equal(term.ok, true);
+  assert.equal(terminalOpened, true);
+  const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
+  assert.match(html, /api\.nudgeAct\("drag-start"/);
+  assert.match(html, /#n-title \{[^}]*user-select: text/);
+  assert.match(html, /button\("Copy", "link"/);
+  assert.match(html, /button\("Ask agent", "link"/);
+  assert.match(html, /button\("Terminal", "link"/);
+});
+
 // ── follow the focused window (plan A4) ────────────────────────────────────
 // The rule is asserted pure in follow-focus.test.cjs; here it is that the window layer
 // ACTS on it -- attaches, lets go on toggle-off, and never steals a hand attach.

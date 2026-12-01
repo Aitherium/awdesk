@@ -217,8 +217,9 @@ export function createClickThroughController(deps: ClickThroughDeps) {
   };
 }
 
-/** How often a resting cursor is re-decided (the idle sways a shoulder ~10 px a second). */
-export const RESTING_RECHECK_MS = 120;
+/** How often a resting cursor is re-decided (3 Hz: fast enough for idle sway, ~63% fewer GPU readbacks). */
+export const RESTING_RECHECK_MS = 320;
+const MOVE_EVAL_MIN_MS = 50;
 
 /** Install once per avatar window. Returns the cleanup. */
 export function installClickThrough(): () => void {
@@ -245,16 +246,30 @@ export function installClickThrough(): () => void {
   });
   let pending: { x: number; y: number; buttons: number } | null = null;
   let frame = 0;
-  // One pick per animation frame at most: the id render is cheap but not free.
+  let lastEvalAt = 0;
+  let delayTimer = 0;
+  // Cap hover re-picks to <= 20 Hz so moving the mouse across a 95-144 Hz monitor
+  // never causes back-to-back GPU readback stalls.
   const evaluate = () => {
     frame = 0;
+    delayTimer = 0;
     const m = pending;
+    if (!m) return;
+    const now = performance.now();
+    if (m.buttons === 0 && now - lastEvalAt < MOVE_EVAL_MIN_MS) {
+      delayTimer = window.setTimeout(() => {
+        delayTimer = 0;
+        if (pending && !frame) frame = window.requestAnimationFrame(evaluate);
+      }, Math.max(8, MOVE_EVAL_MIN_MS - (now - lastEvalAt)));
+      return;
+    }
     pending = null;
-    if (m) control.move(m.x, m.y, m.buttons);
+    lastEvalAt = now;
+    control.move(m.x, m.y, m.buttons);
   };
   const onMove = (e: PointerEvent | MouseEvent) => {
     pending = { x: e.clientX, y: e.clientY, buttons: e.buttons };
-    if (!frame) frame = window.requestAnimationFrame(evaluate);
+    if (!frame && !delayTimer) frame = window.requestAnimationFrame(evaluate);
   };
   const onDown = () => control.press(true);
   const onUp = (e: MouseEvent) => { if (e.buttons === 0) control.press(false); };
@@ -268,6 +283,7 @@ export function installClickThrough(): () => void {
   document.documentElement.addEventListener('mouseleave', onLeave);
   return () => {
     window.clearInterval(clock);
+    if (delayTimer) window.clearTimeout(delayTimer);
     if (frame) window.cancelAnimationFrame(frame);
     window.removeEventListener('mousemove', onMove, true);
     window.removeEventListener('mousedown', onDown, true);

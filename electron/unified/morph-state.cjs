@@ -17,7 +17,31 @@ const path = require("node:path");
 
 const MODES = Object.freeze(["avatar", "workbench", "desktop"]);
 const DEFAULT_HOME_URL = "https://aithr.net";
+const DEFAULT_LIVING_DESKTOP_URL = "https://aitherium.com/";
+const LIVING_DESKTOP_SHELLS = Object.freeze([
+  Object.freeze({ id: "default", label: "AitherOS Online", url: "https://aitherium.com/" }),
+  Object.freeze({ id: "aither-desktop", label: "Desktop Anywhere", url: "https://aitherium.com/?shell=aither-desktop" }),
+  Object.freeze({ id: "aither-shell", label: "AitherShell Cockpit", url: "https://aitherium.com/?shell=aither-shell" }),
+  Object.freeze({ id: "gobbonet", label: "GobboNet", url: "https://aitherium.com/?shell=gobbonet" }),
+  Object.freeze({ id: "aithernet", label: "AitherNet (aithr.net)", url: "https://aithr.net" }),
+]);
+const VALID_SHELL_IDS = new Set(LIVING_DESKTOP_SHELLS.map((s) => s.id));
 const STATE_FILE = "unified-shell.json";
+
+function livingDesktopUrlForShell(shellId, baseOverride = "") {
+  const id = VALID_SHELL_IDS.has(shellId) ? shellId : "default";
+  if (id === "aithernet") return DEFAULT_HOME_URL;
+  const base = String(baseOverride || process.env.LIVING_DESKTOP_URL || DEFAULT_LIVING_DESKTOP_URL).trim() || DEFAULT_LIVING_DESKTOP_URL;
+  try {
+    const u = new URL(base);
+    if (id !== "default") u.searchParams.set("shell", id);
+    else u.searchParams.delete("shell");
+    return u.href;
+  } catch {
+    const found = LIVING_DESKTOP_SHELLS.find((s) => s.id === id);
+    return found ? found.url : DEFAULT_LIVING_DESKTOP_URL;
+  }
+}
 
 const MODE_LIMITS = Object.freeze({
   avatar: Object.freeze({
@@ -126,6 +150,8 @@ function createInitialState(display) {
     mode: "workbench",
     previousMode: "workbench",
     homeUrl: DEFAULT_HOME_URL,
+    livingDesktopShell: "default",
+    fairiesEnabled: true,
     avatarRenderer: "orb2d", // "orb2d" (0% idle GPU) | "vrm-ondemand"
     selectedVrm: "model-avreg-aither-v2.vrm",
     boundsByMode: {
@@ -153,6 +179,10 @@ function normalizeState(raw, display) {
     typeof raw.homeUrl === "string" && /^https?:\/\//i.test(raw.homeUrl.trim())
       ? raw.homeUrl.trim()
       : DEFAULT_HOME_URL;
+  const livingDesktopShell = VALID_SHELL_IDS.has(raw.livingDesktopShell)
+    ? raw.livingDesktopShell
+    : base.livingDesktopShell;
+  const fairiesEnabled = raw.fairiesEnabled !== false;
   const avatarRenderer = raw.avatarRenderer === "vrm-ondemand" ? "vrm-ondemand" : "orb2d";
   const selectedVrm =
     typeof raw.selectedVrm === "string" && /^[\w.-]+\.vrm$/i.test(raw.selectedVrm.trim())
@@ -165,6 +195,8 @@ function normalizeState(raw, display) {
     mode,
     previousMode,
     homeUrl,
+    livingDesktopShell,
+    fairiesEnabled,
     avatarRenderer,
     selectedVrm,
     boundsByMode: {
@@ -312,6 +344,9 @@ function saveState(userDataDir, state) {
 module.exports = {
   MODES,
   DEFAULT_HOME_URL,
+  DEFAULT_LIVING_DESKTOP_URL,
+  LIVING_DESKTOP_SHELLS,
+  livingDesktopUrlForShell,
   STATE_FILE,
   MODE_LIMITS,
   normalizeDisplay,

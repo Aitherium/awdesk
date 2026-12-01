@@ -173,9 +173,11 @@ test("tab-manager: isolates workspace cookie partitions and detaches all WebCont
   assert.equal(attached.size, 0);
   assert.equal(mgr.snapshot().attachedViewCount, 0);
 
-  // Desktop mode attaches 1 full-bleed aithr.net view
+  // Desktop mode attaches 1 full-bleed Living Desktop view and supports shell switching
   mgr.syncLayout(layout.computeLayout({ mode: "desktop", width: 1920, height: 1080 }));
   assert.equal(attached.size, 1);
+  assert.equal(mgr.setLivingDesktopUrl("https://aitherium.com/?shell=aither-desktop"), "https://aitherium.com/?shell=aither-desktop");
+  assert.equal(mgr.getLivingDesktopUrl(), "https://aitherium.com/?shell=aither-desktop");
 
   // Cycle tabs & zoom
   assert.equal(mgr.cycleTab(1), true);
@@ -257,6 +259,31 @@ test("agent-bridge: persists conversations, handles offline LLM/swarms honestly,
     assert.ok(okBytes && okBytes.bytes.byteLength > 0);
     assert.equal(bridge.readVrmBytes("../../etc/passwd", tmp), null);
     assert.equal(bridge.readVrmBytes("not-a-vrm.txt", tmp), null);
+
+    // VRMA animation discovery + path-traversal rejection
+    const animDir = path.join(vrmDir, "animations");
+    fs.mkdirSync(animDir, { recursive: true });
+    fs.writeFileSync(path.join(animDir, "idle.vrma"), Buffer.from("glTF-fake-vrma"));
+    const anims = bridge.listVrmAnimations(tmp);
+    assert.ok(anims.some((a) => a.id === "idle.vrma"));
+    const okAnim = bridge.readVrmAnimationBytes("idle.vrma", tmp);
+    assert.ok(okAnim && okAnim.bytes.byteLength > 0);
+    assert.equal(bridge.readVrmAnimationBytes("../../etc/passwd", tmp), null);
+    assert.equal(bridge.readVrmAnimationBytes("idle.txt", tmp), null);
+
+    // Live fairy cluster composition (decisions + sessions + swarms)
+    const cluster = bridge.buildFairyCluster({
+      decisions: [{ id: "d-1", title: "Ship release?", status: "open", agent: "atlas", created_at: Date.now() }],
+      awshSessions: [{ id: "sess-1", title: "Claude Code", status: "running", harness: "claude" }],
+    });
+    assert.equal(cluster.total, 2);
+    assert.ok(cluster.entries.some((e) => e.kind === "decision" && e.cardId === "d-1"));
+    assert.ok(cluster.entries.some((e) => e.kind === "session"));
+
+    // Living Desktop shell URL resolution
+    assert.equal(morph.livingDesktopUrlForShell("default"), "https://aitherium.com/");
+    assert.equal(morph.livingDesktopUrlForShell("aither-desktop"), "https://aitherium.com/?shell=aither-desktop");
+    assert.equal(morph.livingDesktopUrlForShell("aithernet"), "https://aithr.net");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -339,7 +366,8 @@ test("tenant-context: boots GargBot customer installs into garg.aitherium.com fu
 
 test("architectural invariants: unified shell has 1 BaseWindow, 0 BrowserWindows, 0 readPixels, 0 setIgnoreMouseEvents", () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "..", "package.json"), "utf8"));
-  assert.equal(pkg.main, "electron/unified/unified-main.cjs", "package.json main must point to unified-main.cjs");
+  assert.equal(pkg.main, "electron/main.cjs", "package.json main must stay on full awdesk electron/main.cjs");
+  assert.match(String(pkg.scripts?.["start:unified"] || ""), /unified-main\.cjs/, "unified shell stays opt-in via start:unified");
   const unifiedDir = __dirname;
   const files = fs.readdirSync(unifiedDir).filter((f) => f.endsWith(".cjs") && !f.endsWith(".test.cjs"));
   let baseWindowCount = 0;
@@ -361,4 +389,12 @@ test("architectural invariants: unified shell has 1 BaseWindow, 0 BrowserWindows
     const uiSrc = fs.readFileSync(path.join(srcUnifiedDir, file), "utf8");
     assert.equal(/\.readPixels\s*\(/.test(uiSrc), false, `src/unified/${file} must never call gl.readPixels`);
   }
+
+  // Unified owner entrypoint must write .desk-alive with attention="fairy" so
+  // adk.decisions.notify does not fall back to the legacy Tk popup.py window.
+  const mainSrc = fs.readFileSync(path.join(unifiedDir, "unified-main.cjs"), "utf8");
+  assert.ok(mainSrc.includes("decisionCards.startHeartbeat("), "unified-main.cjs must start the .desk-alive heartbeat");
+  assert.ok(mainSrc.includes('attention: "fairy"'), "unified-main.cjs must claim fairy attention while carrying cards");
+  assert.ok(mainSrc.includes("deskHeartbeatStop()"), "unified-main.cjs must stop/remove .desk-alive on exit");
+  assert.ok(mainSrc.includes('argv.includes("--keepalive")'), "unified-main.cjs must ignore --keepalive knocks on second-instance");
 });

@@ -18,7 +18,7 @@ import { authoredFields, freeSpot } from '../hooks/stagePlacement';
 import { anyoneAudible } from '../hooks/voiceLevels';
 import { anyVisemes } from '../hooks/voiceVisemes';
 import { avatarPointerOut, avatarPointerOver } from '../hooks/clickThrough';
-import { forgetSlot, hasPicker, PICK_SLOP_PX, pickNear, registerAvatarGroup, setSelected } from '../hooks/avatarPick';
+import { forgetSlot, getPickState, hasPicker, PICK_SLOP_PX, pickNear, registerAvatarGroup, setSelected } from '../hooks/avatarPick';
 import { createFrameGap } from '../perf/frameGap';
 import { AvatarPicker } from './AvatarPicker';
 import { onDragAbort } from '../hooks/dragSafety';
@@ -27,6 +27,16 @@ import { applySpringScale, applyCustomise, sanitizeSpringTuning, DEFAULT_SPRING_
 import type { SpeechBubble } from '../speech-bubble';
 import { SpeechBubbleView } from './SpeechBubbleView';
 import { sanitizeDeskInjuries, useInjuryOverlay, type DeskInjuries } from '../injuries/useInjuryOverlay';
+
+/** Middle mouse button is owned by Electron's window move / Shift+middle-drag resize
+ *  (preload.cjs + main.cjs). Leaving OrbitControls' default MIDDLE = MOUSE.DOLLY
+ *  caused every middle-drag to zoom the camera straight into the avatar's body
+ *  and lock userCamera=true so FullBodyCamera never re-framed her back. */
+const ORBIT_MOUSE_BUTTONS: Partial<{ LEFT: THREE.MOUSE; MIDDLE: THREE.MOUSE; RIGHT: THREE.MOUSE }> = {
+  LEFT: THREE.MOUSE.ROTATE,
+  MIDDLE: undefined,
+  RIGHT: THREE.MOUSE.PAN,
+};
 
 /** How long an authored placement waits for its slot to go live (see applyPlace).
  *  One render is all it needs; a second is generous and keeps a placement for a
@@ -194,18 +204,23 @@ function FullBodyCamera({
     return () => target.removeEventListener?.('start', mark);
   }, [controlsReady, getThreeState]);
   const lastFitCheck = useRef(0);
+  const fitBoxScratch = useRef(new THREE.Box3());
+  const fitObjBoxScratch = useRef(new THREE.Box3());
+  const fitVecScratch = useRef(new THREE.Vector3());
   useFrame(({ camera, clock }) => {
     if (framed.length === 0 || pointerHeld || userCamera.current) return;
     const t = clock.getElapsedTime();
     if (t - lastFitCheck.current < 0.5) return;
     lastFitCheck.current = t;
-    const box = new THREE.Box3();
-    for (const object of framed) box.union(new THREE.Box3().setFromObject(object));
+    const box = fitBoxScratch.current.makeEmpty();
+    const objBox = fitObjBoxScratch.current;
+    for (const object of framed) box.union(objBox.setFromObject(object));
     if (box.isEmpty()) return;
     const corners: Array<{ x: number; y: number; z: number }> = [];
+    const vec = fitVecScratch.current;
     for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
-      const p = new THREE.Vector3(x, y, z).project(camera);
-      corners.push(framed.length > 1 ? p : { x: p.x, y: 0, z: p.z });
+      const p = vec.set(x, y, z).project(camera);
+      corners.push(framed.length > 1 ? { x: p.x, y: p.y, z: p.z } : { x: p.x, y: 0, z: p.z });
     }
     // A 2% allowance: the frame's own depth padding must not read as a clip and re-frame forever.
     if (outsideView(corners, -0.02)) frame(true);
@@ -254,7 +269,13 @@ function FrameGovernor() {
     let timer: ReturnType<typeof setTimeout> | 0 = 0;
     let raf = 0;
     let lastInput = performance.now();
-    const onInput = () => {
+    const onInput = (e?: Event) => {
+      // Forwarded mouse moves over empty click-through pixels (while working in another app
+      // behind the transparent avatar window) must NOT bump the 3D stage up to 30 fps.
+      if (e && e.type === 'pointermove') {
+        const pe = e as PointerEvent;
+        if (pe.buttons === 0 && !getPickState().hover) return;
+      }
       const quiet = performance.now() - lastInput >= INTERACTION_TAIL_MS;
       lastInput = performance.now();
       // Waking from a slow idle tick: answer the pointer now, not up to 100 ms later.
@@ -1007,7 +1028,7 @@ export function Scene(props: SceneProps) {
         ]}
         intensity={Math.PI}
       />
-      <Environment files={dawnEnvironment} />
+      <Environment files={dawnEnvironment} resolution={64} frames={1} />
       <FrameGovernor />
       <RenderStatsReporter />
       <AvatarPicker />
@@ -1093,6 +1114,7 @@ export function Scene(props: SceneProps) {
         dampingFactor={0.08}
         enablePan={false}
         enableZoom
+        mouseButtons={ORBIT_MOUSE_BUTTONS}
         minDistance={1.4}
         maxDistance={12}
         panSpeed={0.7}

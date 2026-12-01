@@ -198,6 +198,9 @@ function startGrabber() {
     if (grabber === g) grabber = null;
     try { fs.unlinkSync(script); } catch { /* temp */ }
   };
+  for (const stream of [child.stdin, child.stdout]) {
+    if (stream && typeof stream.on === "function") stream.on("error", dead);
+  }
   child.on("error", dead);
   child.on("exit", dead);
   grabber = g;

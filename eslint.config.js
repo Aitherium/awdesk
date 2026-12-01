@@ -26,6 +26,8 @@ export default tseslint.config(
       'node_modules/**',
       'dist.abandoned-src-build/**',
       '.orphaned-session-work-*/**',
+      'fairy-click-swarm/**',
+      'characters/**',
       '__pycache__/**',
       // docs/ is the GitHub Pages site. Its scripts are browser code written
       // by AitherOS/scripts/publish_ecosystem_surfaces.py (the shared,
@@ -37,6 +39,13 @@ export default tseslint.config(
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    languageOptions: {
+      parserOptions: {
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+  },
   {
     files: ['src/**/*.{ts,tsx}'],
     languageOptions: {
@@ -85,7 +94,7 @@ export default tseslint.config(
   {
     // The preload bridges run in the renderer with contextIsolation, so they
     // legitimately reach DOM globals the electron/node scope omits.
-    files: ['electron/preload.cjs', 'electron/living-desktop-preload.cjs', 'electron/browser-taskbar-preload.cjs'],
+    files: ['electron/preload.cjs', 'electron/living-desktop-preload.cjs', 'electron/browser-taskbar-preload.cjs', 'electron/unified/desktop-preload.cjs'],
     languageOptions: {
       globals: {
         ...globals.node,
