@@ -492,7 +492,7 @@ test("resolveSpeech: end to end on the SHIPPED canonical map -- no agent resolve
     assert.equal(gate.voice, record.voice, `${agent} must resolve to its canonical voice`);
     assert.equal(gate.provenance.voiceFrom, `canonical.${agent}.voice`);
     assert.doesNotMatch(gate.voice, /Neural$/i, `${agent} still speaks a stock Edge voice (${gate.voice})`);
-    assert.match(gate.voice, /^(kokoro:|local:piper|custom:)/, `${agent}'s voice is not an id AitherVoice understands: ${gate.voice}`);
+    assert.match(gate.voice, /^(chatterbox:|kokoro:|local:piper|custom:)/, `${agent}'s voice is not an id AitherVoice understands: ${gate.voice}`);
   }
 });
 

@@ -575,7 +575,8 @@ test("buildResolver: an agent with no cast.json record speaks with its CANONICAL
   const deps = baseDeps({ castFile: file, agentRosterFile: rosterFile });
   const resolve = host.buildResolver(deps, () => file, null);
   const atlas = resolve({ author: "atlas", actorId: "a1", actorKind: "agent" });
-  assert.equal(atlas.voice, "kokoro:am_michael", "the canonical map beats the roster mirror's Edge name");
+  const canonicalAtlas = require("./cast-config.cjs").loadAgentVoices().atlas.voice;
+  assert.equal(atlas.voice, canonicalAtlas, "the canonical map beats the roster mirror's Edge name");
   assert.equal(atlas.voiceFrom, "canonical.atlas.voice");
   assert.equal(atlas.character, null, "owner 2026-11-17: a declared body is never worn without the owner");
   const athena = resolve({ author: "athena", actorId: "t1", actorKind: "agent" });
@@ -654,7 +655,7 @@ test("end to end: a stage line reaches TTS with the agent's CANONICAL voice on a
     host.stopRoomStage();
   }
   assert.equal(synthesised.length, 1, "the line must reach synthesis");
-  assert.equal(synthesised[0].voice, "kokoro:am_michael", "the canonical engine voice, not the roster's Edge name or the file-wide Jenny");
+  assert.equal(synthesised[0].voice, cast.loadAgentVoices().atlas.voice, "the canonical engine voice, not the roster's Edge name or the file-wide Jenny");
   assert.equal(synthesised[0].from, "canonical.atlas.voice");
   assert.equal(synthesised[0].origin, "adk_agent:a1", "the gate resolves the row's OWN origin");
 });
