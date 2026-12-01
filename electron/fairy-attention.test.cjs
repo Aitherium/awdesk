@@ -42,7 +42,7 @@ test("blocked and credential cards matter; a stale blocked one stops shouting", 
   assert.equal(fa.importance(card({ kind: "blocked", blocking: true }), NOW), 3);
   // Stopped, but the card suggests the answer that lets it go on: it matters, no more.
   assert.equal(fa.importance(card({ kind: "blocked", blocking: true, defaultKey: "cut" }), NOW), 2);
-  assert.equal(fa.importance(card({ kind: "credential", options: [] }), NOW), 1);
+  assert.equal(fa.importance(card({ kind: "credential", options: [] }), NOW), 2);
   const oldBlocked = card({ kind: "blocked", blocking: true, createdAt: sec(NOW - 30 * 60 * MIN) });
   assert.equal(fa.importance(oldBlocked, NOW), 1);
   const ancient = card({ urgency: "high", createdAt: sec(NOW - 6 * 24 * 60 * MIN) });

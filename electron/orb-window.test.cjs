@@ -2570,10 +2570,13 @@ test("the owner hides the fairy with cards waiting: those cards do not bring it 
   startAttention();
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" })]);
   orbWindow.hideOrb();
+  assert.equal(orbWindow.carriesCards(), false, "owner-hidden fairy yields the attention claim so fallback lanes deliver");
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" })]);
   assert.equal(orbWindow.state().visible, false, "his hide holds for the cards he saw");
+  assert.equal(orbWindow.carriesCards(), false, "still owner-hidden: claim stays off");
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" }), blockedCard({ id: "d-h2" })]);
   assert.equal(orbWindow.state().visible, true, "a new card surfaces it");
+  assert.equal(orbWindow.carriesCards(), true, "once surfaced again, the fairy reclaims attention");
 });
 
 test("the cluster grows with sessions and decisions, shrinks when they end, and reaps an unreadable source after 30 s", () => {
