@@ -288,7 +288,7 @@ function importance(card, nowMs, mem = {}, cfg = DEFAULTS) {
   } else {
     score = { critical: 3, high: 2, normal: 1, low: 0 }[urgency];
     if (score === undefined) score = 1;
-    if (kind === "credential") score = Math.max(score, 1);
+    if (kind === "credential") score = Math.max(score, 2);
     if (blocked) score = Math.max(score, 2);
     // Stopped work whose fallback is to stay stopped: nothing else outranks it.
     if (holdsWork(card)) score = 3;

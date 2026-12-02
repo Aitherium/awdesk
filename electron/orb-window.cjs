@@ -4764,6 +4764,8 @@ function ownsAttention() {
  */
 function carriesCards() {
   if (display.mode === "avatar") return false; // the one cluster is off in avatar mode
+  if (stoodDownForAvatar) return false;
+  if (!state.visible && state.ownerHid) return false;
   return Boolean(attentionTimer && !quitting && alive(orbWindow) && state.cluster !== false);
 }
 
@@ -4802,8 +4804,9 @@ async function attentionTick() {
       attentionAway = false;
       attentionReturnUntil = nowMs + 5 * 60_000; // the next nudge is "while you were away"
     }
+    const bubbleBusy = alive(bubbleWindow) && bubbleWindow.isVisible() && !(state.card && state.card.pin);
     const busy = Boolean(nudging || flight || tripBusy || dragging || inflight || drafting || regionWait
-      || (alive(bubbleWindow) && bubbleWindow.isVisible()));
+      || bubbleBusy);
     const muted = Number(state.muteUntil) > nowMs ? "nudges muted from the fairy's menu" : "";
     // The body carries the cards while it is up (one companion surface).
     const quiet = !state.visible ? "the fairy is hidden" : (stoodDownForAvatar ? "the body is carrying the cards" : muted || String(hookValue("quiet") || ""));
