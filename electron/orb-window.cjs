@@ -4301,6 +4301,7 @@ let attentionVoiceAt = 0;
 let attentionOlderAt = 0;
 let attentionAway = false;
 let attentionReturnUntil = 0;
+let lastQuietBadge = "";
 /** {decision, view, startedAt, until, anchor, whisperAt, hovered, shown, timer, flutter} */
 let nudging = null;
 /** Injected by main: answer(id,key), open(id|null), quiet() -> "", idleMs(), speak(line,{force});
@@ -4356,8 +4357,23 @@ function currentCounts() {
 /** The orb badge: the cards that need the owner. With none, the answers left to read.
  *  `label` is the ONE visible count's name (owner 2026-11-22: "each number must say
  *  what it counts"); every other number is behind the hover/ring, never a raw badge. */
+function currentQuietReason(nowMs = Date.now()) {
+  const muted = Number(state.muteUntil) > nowMs ? "nudges muted from the fairy's menu" : "";
+  return !state.visible
+    ? "the fairy is hidden"
+    : (stoodDownForAvatar ? "the body is carrying the cards" : muted || String(hookValue("quiet") || ""));
+}
+
 function badgeView(counts = currentCounts()) {
-  if (counts.needYou > 0) return { n: counts.badge, label: "waiting", title: fairyCounts.badgeTitle(counts) };
+  if (counts.needYou > 0) {
+    const q = currentQuietReason();
+    const paused = Boolean(q && q !== "the fairy is hidden" && q !== "the body is carrying the cards");
+    return {
+      n: counts.badge,
+      label: paused ? "paused" : "waiting",
+      title: fairyCounts.badgeTitle(counts, paused ? { quiet: q } : {}),
+    };
+  }
   return {
     n: counts.unread,
     label: counts.unread ? "unread" : "",
@@ -4810,6 +4826,10 @@ async function attentionTick() {
     const muted = Number(state.muteUntil) > nowMs ? "nudges muted from the fairy's menu" : "";
     // The body carries the cards while it is up (one companion surface).
     const quiet = !state.visible ? "the fairy is hidden" : (stoodDownForAvatar ? "the body is carrying the cards" : muted || String(hookValue("quiet") || ""));
+    if (quiet !== lastQuietBadge) {
+      lastQuietBadge = quiet;
+      sendBadge();
+    }
     const ctx = {
       nowMs,
       lastNudgeAt: attentionLastAt,

@@ -715,3 +715,34 @@ test("one kind waiting alone takes every slot", () => {
   assert.equal(p.act, "nudge");
   assert.equal(p.card.id, "d-f3", "the fourth never-asked card is asked, not held for a repeat that is not due");
 });
+
+test("fresh active-session decisions beat day-old orphan credentials of equal level", () => {
+  const dayOldCred = card({
+    id: "d-oldc",
+    kind: "credential",
+    urgency: "normal",
+    options: [],
+    createdAt: sec(NOW - 26 * 60 * MIN),
+  });
+  const liveAsk = card({
+    id: "d-live",
+    kind: "decision",
+    urgency: "high",
+    sessionId: "sess-active-1",
+    createdAt: sec(NOW - 20 * MIN),
+  });
+  const p = fa.plan([dayOldCred, liveAsk], {}, { nowMs: NOW });
+  assert.equal(p.act, "nudge");
+  assert.equal(p.card.id, "d-live", "a fresh live-session decision outranks a day-old credential");
+
+  const blockingWithRec = card({
+    id: "d-blk1",
+    kind: "blocked",
+    blocking: true,
+    defaultKey: "cut",
+    createdAt: sec(NOW - 15 * MIN),
+  });
+  const p2 = fa.plan([dayOldCred, liveAsk, blockingWithRec], {}, { nowMs: NOW });
+  assert.equal(p2.act, "nudge");
+  assert.equal(p2.card.id, "d-blk1", "a fresh blocking session card always jumps straight to #1");
+});

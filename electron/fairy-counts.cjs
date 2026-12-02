@@ -78,12 +78,14 @@ function moreAfter(decisions, shownId = "") {
 }
 
 /** What the orb badge says on hover: the number, what it is, and its scope. */
-function badgeTitle(counts) {
+function badgeTitle(counts, { quiet = "" } = {}) {
   const c = counts || {};
   const n = Number(c.needYou) || 0;
   const parts = [`${n} need${n === 1 ? "s" : ""} you`];
   if (c.reports) parts.push(`${c.reports} report${c.reports === 1 ? "" : "s"}`);
   if (c.unread) parts.push(`${c.unread} answer${c.unread === 1 ? "" : "s"} to read`);
+  const q = String(quiet || "").trim();
+  if (q) parts.push(`paused (${q})`);
   return `${parts.join(" · ")} · ${c.scope || SCOPE}`;
 }
 

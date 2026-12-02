@@ -514,8 +514,13 @@ function plan(cards, mems, ctx = {}, cfg = DEFAULTS) {
     // its glow, but takes its turn like any first ask (below).
     const firstAsk = !arrived && !(Number(mem.lastNudgeAt) > 0);
     const base = levelFor(imp, mem, cfg, { climbs: louder });
-    live.push({ card, mem, imp, louder, arrived, firstAsk, hold: holdsWork(card) && louder,
-      level: firstAsk && louder ? Math.max(base, LEVEL.FLUTTER) : base, order: i });
+    const fresh = !(createdMs(card) > 0 && nowMs - createdMs(card) > cfg.freshMs);
+    const activeBlock = Boolean((card.blocking === true || lower(card.kind) === "blocked") && fresh && !ackOnly(card));
+    const hasSession = Boolean(String(card.sessionId || "").trim() && fresh && !ackOnly(card));
+    live.push({ card, mem, imp, louder, arrived, firstAsk, fresh, activeBlock, hasSession,
+      hold: (holdsWork(card) && louder) || activeBlock,
+      level: firstAsk && louder ? Math.max(base, LEVEL.FLUTTER) : base,
+      order: i });
   }
   if (!live.length) return { act: "none", reason: "nothing waiting that needs a nudge" };
   const due = live.filter((x) => {
@@ -557,6 +562,8 @@ function plan(cards, mems, ctx = {}, cfg = DEFAULTS) {
   due.sort((a, b) => ((b.hold ? 1 : 0) - (a.hold ? 1 : 0)) || ((b.arrived ? 1 : 0) - (a.arrived ? 1 : 0))
     || (turn(b) - turn(a))
     || (b.level - a.level) || (b.imp - a.imp)
+    || ((b.fresh ? 1 : 0) - (a.fresh ? 1 : 0))
+    || ((b.hasSession ? 1 : 0) - (a.hasSession ? 1 : 0))
     || ((Number(b.mem.ignored) || 0) - (Number(a.mem.ignored) || 0))
     || ((a.mem.lastNudgeAt ? 1 : 0) - (b.mem.lastNudgeAt ? 1 : 0)) || (a.order - b.order));
   const top = due[0];
