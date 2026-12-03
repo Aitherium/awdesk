@@ -1147,6 +1147,9 @@ function ensureAvatarOnScreen(win) {
 }
 
 function showOverlay({ focus = false } = {}) {
+  // Excised for customer / GargBot installs (awnix0 parity, 2026-12-03): the legacy
+  // floating avatar menu window must never open or come back on customer desks.
+  if (deskPostureState.customer || process.argv.includes("--gargbot")) return;
   const window = createWindow();
   // Fairy mode (owner 2026-11-06: "awdesk keeps spawning these avatars when I am
   // intending to switch to FAIRIES"). ~20 AUTOMATIC callers -- the room stage, the
@@ -1193,6 +1196,7 @@ function showOverlay({ focus = false } = {}) {
  *  modes `both`/`swarm` (owner 2026-11-20) are the declared exception: the body and
  *  the ONE fairy cluster stand together, so showOverlay's stand-down must not run. */
 function showBodyDirect() {
+  if (deskPostureState.customer || process.argv.includes("--gargbot")) return;
   const win = createWindow();
   if (win.isMinimized()) win.restore();
   ensureAvatarOnScreen(win);
@@ -8064,11 +8068,11 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       return;
     }
     if (argv.includes("--gargbot")) {
-      encasingShell()?.openGargbot();
+      encasingShell.openGargbot();
       return;
     }
     if (argv.includes("--hotbar")) {
-      void encasingShell()?.toggleHotbar();
+      void encasingShell.toggleHotbar();
       return;
     }
     if (argv.includes("--inference")) {
@@ -9949,8 +9953,8 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // Aither, Connect this computer). Each stays one click away on the tray.
     if (!deskPostureState.customer) maybePromptForFirstCharacter();
     if (process.argv.includes("--fleet")) createFleetWindow();
-    if (process.argv.includes("--gargbot")) encasingShell()?.openGargbot();
-    if (process.argv.includes("--hotbar")) void encasingShell()?.toggleHotbar();
+    if (process.argv.includes("--gargbot")) encasingShell.openGargbot();
+    if (process.argv.includes("--hotbar")) void encasingShell.toggleHotbar();
     if (process.argv.includes("--inference")) runCommand("inference.open");
     if (process.argv.includes("--setup")) runCommand("setup.open");
     // Not set up yet? Open "Set up Aither" by itself -- only when awnix is already
@@ -10373,7 +10377,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       });
     }
 
-    if (!startInBackground && companionMode() === "avatar") {
+    if (!startInBackground && !deskPostureState.customer && !process.argv.includes("--gargbot") && companionMode() === "avatar") {
       createWindow();
       // INACTIVE at launch. Nobody is waiting to type into the avatar when it
       // comes up: it is started by the logon shim, by restart_persona.py, or by
@@ -10382,17 +10386,21 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       // owner's typing ("stealing context"). The window is alwaysOnTop, so it
       // is seen either way; the owner's own gestures (tray "Show avatar", a
       // second launch, macOS activate) still pass { focus: true } below.
-      // A customer desk with no character has nothing to draw: its avatar stage cost
-      // ~20 % of a core idle (GPU + renderer, measured 2026-10-16). It stays hidden until
-      // the user asks for it (tray "Show avatar") or a character is added.
-      if (!deskPostureState.customer || listCharacters().length > 0) showOverlay();
+      showOverlay();
     }
     if (deckIsRequested) createDeckWindow();
     if (consoleIsRequested) openConsole();
   });
 }
 
-app.on("activate", () => (kidDeskMode().enabled ? openKidClassroom() : showOverlay({ focus: true })));
+app.on("activate", () => {
+  if (kidDeskMode().enabled) { openKidClassroom(); return; }
+  if (deskPostureState.customer || process.argv.includes("--gargbot")) {
+    encasingShell.openGargbot();
+    return;
+  }
+  showOverlay({ focus: true });
+});
 
 app.on("before-quit", () => {
   isQuitting = true;
