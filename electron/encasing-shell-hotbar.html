@@ -2,20 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline';" />
 <title>Aither MMO Hotbar</title>
+<link rel="stylesheet" href="./darkglass-theme.css" />
 <style>
   * { box-sizing: border-box; }
   html, body {
     margin: 0; width: 100%; height: 100%; overflow: hidden;
-    background: transparent; color: #E8F0F8; user-select: none;
-    font: 11px/1.2 "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    background: transparent; color: var(--text-primary); user-select: none;
+    font: 11px/1.2 var(--font-sans);
   }
   .bar {
     height: 100%; display: flex; align-items: center; gap: 5px;
     padding: 4px 8px;
-    background: rgba(7, 8, 11, 0.94);
-    border: 1px solid rgba(0, 229, 255, 0.28);
+    background: var(--dg-glass-bg);
+    border: 1px solid var(--dg-accent-border);
     border-radius: 10px;
   }
   button {
@@ -26,35 +27,35 @@
   .pager {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 2px; height: 42px; min-width: 78px; padding: 0 6px;
-    border-radius: 7px; background: #0C0E13; border: 1px solid #1E2433;
+    border-radius: 7px; background: var(--bg-surface); border: 1px solid var(--border-subtle);
   }
   .pager-row { display: flex; align-items: center; gap: 5px; }
   .pager-lbl {
-    font: 700 9.5px/1 "JetBrains Mono", "Consolas", monospace;
-    letter-spacing: 0.7px; color: #00E5FF;
+    font: 700 9.5px/1 var(--font-mono);
+    letter-spacing: 0.7px; color: var(--accent-primary);
   }
-  .arr { color: #8A94B0; font-size: 9px; padding: 1px 3px; }
-  .arr:hover { color: #00E5FF; }
+  .arr { color: var(--text-muted); font-size: 9px; padding: 1px 3px; }
+  .arr:hover { color: var(--accent-primary); }
   .dots { display: flex; gap: 4px; }
-  .dot { width: 5px; height: 5px; border-radius: 50%; background: #263044; }
-  .dot.on { background: #00E5FF; box-shadow: 0 0 6px rgba(0,229,255,0.7); }
+  .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--border-default); }
+  .dot.on { background: var(--accent-primary); box-shadow: 0 0 6px var(--dg-accent-border); }
   .slots { display: flex; flex: 1; gap: 4px; overflow: hidden; }
   .slot {
     flex: 1; min-width: 0; height: 42px; padding: 3px 5px;
-    border-radius: 7px; background: #0C0E13; border: 1px solid #1E2433;
+    border-radius: 7px; background: var(--bg-surface); border: 1px solid var(--border-subtle);
     flex-direction: column; gap: 2px; position: relative;
   }
-  .slot:hover { background: #141A28; border-color: rgba(0, 229, 255, 0.52); }
+  .slot:hover { background: var(--bg-elevated); border-color: var(--dg-accent-border); }
   .slot.hi { border-color: rgba(250, 204, 21, 0.55); }
   .slot .k {
     position: absolute; top: 3px; left: 5px;
-    font: 700 8.5px/1 "JetBrains Mono", "Consolas", monospace; color: #FACC15;
+    font: 700 8.5px/1 var(--font-mono); color: #FACC15;
   }
-  .slot .ic { font-size: 13px; color: #00E5FF; margin-top: 2px; }
-  .slot .lb { font-size: 10px; font-weight: 600; color: #DCE6F2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .slot .ic { font-size: 13px; color: var(--accent-primary); margin-top: 2px; }
+  .slot .lb { font-size: 10px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
   .close-btn {
     width: 24px; height: 42px; border-radius: 7px;
-    background: #0C0E13; border: 1px solid #1E2433; color: #6B7694; font-size: 12px;
+    background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 12px;
   }
   .close-btn:hover { color: #FFF; border-color: rgba(239,68,68,0.5); }
 </style>
@@ -157,6 +158,15 @@
     e.preventDefault();
     step(e.deltaY > 0 ? 1 : -1);
   }, { passive: false });
+  function applyPalette(p) {
+    if (!p || typeof p !== "object") return;
+    const r = document.documentElement.style;
+    for (const [k, v] of Object.entries(p)) {
+      if (v) r.setProperty("--" + k.replace(/_/g, "-"), String(v));
+    }
+  }
+  api.getTheme?.().then(applyPalette).catch(() => {});
+  api.onTheme?.(applyPalette);
   render();
 })();
 </script>

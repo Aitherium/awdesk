@@ -2,26 +2,28 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: file:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: file:;" />
 <title>Aither Encasing Rail</title>
+<link rel="stylesheet" href="./darkglass-theme.css" />
 <style>
   * { box-sizing: border-box; }
   html, body {
     margin: 0; width: 100%; height: 100%; overflow: hidden;
-    background: #07080B; color: #E8F0F8; user-select: none;
-    font: 12px/1.35 "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    background: var(--bg-deep); color: var(--text-primary); user-select: none;
+    font: 12px/1.35 var(--font-sans);
   }
   .rail {
     display: flex; flex-direction: column; height: 100%;
-    padding: 10px; gap: 7px; border-right: 1px solid #1E2433;
+    padding: 10px; gap: 7px; border-right: 1px solid var(--border-subtle);
+    background: var(--dg-glass-bg);
   }
   .avatar-card {
-    background: linear-gradient(180deg, #101522 0%, #090B10 100%);
-    border: 1px solid rgba(0, 229, 255, 0.30); border-radius: 12px;
+    background: linear-gradient(180deg, var(--bg-elevated) 0%, var(--bg-base) 100%);
+    border: 1px solid var(--dg-accent-border); border-radius: 12px;
     padding: 8px; display: flex; flex-direction: column; gap: 7px;
   }
   .av-hdr { display: flex; align-items: center; gap: 6px; }
-  .dot { color: #00E5FF; font-size: 10px; }
+  .dot { color: var(--accent-primary); font-size: 10px; }
   .av-title { flex: 1; font-weight: 700; font-size: 13px; }
   .av-title span { color: #6B7694; font-weight: 500; font-size: 11px; margin-left: 3px; }
   .av-img-wrap {
@@ -44,29 +46,29 @@
     transition: background 90ms ease, border-color 90ms ease;
   }
   .primary-pill {
-    flex: 1; background: rgba(0, 229, 255, 0.14);
-    border: 1px solid rgba(0, 229, 255, 0.52); border-radius: 8px;
-    padding: 6px 8px; color: #00E5FF; font-weight: 700; font-size: 12px;
+    flex: 1; background: var(--dg-accent-soft);
+    border: 1px solid var(--dg-accent-border); border-radius: 8px;
+    padding: 6px 8px; color: var(--accent-primary); font-weight: 700; font-size: 12px;
   }
-  .primary-pill:hover { background: rgba(0, 229, 255, 0.25); }
+  .primary-pill:hover { background: var(--dg-accent-hover); }
   .ghost-btn {
     border: 1px solid transparent; border-radius: 8px;
-    padding: 5px 8px; color: #DCE6F2; font-weight: 500;
+    padding: 5px 8px; color: var(--text-primary); font-weight: 500;
   }
-  .ghost-btn:hover { background: #141824; border-color: rgba(0,229,255,0.35); color: #FFF; }
+  .ghost-btn:hover { background: var(--bg-elevated); border-color: var(--dg-accent-border); color: #FFF; }
   .nav { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 2px; }
   .nav::-webkit-scrollbar { width: 5px; }
-  .nav::-webkit-scrollbar-thumb { background: #252D40; border-radius: 4px; }
+  .nav::-webkit-scrollbar-thumb { background: var(--border-default); border-radius: 4px; }
   .sec {
-    color: #6B7694; font: 700 10px/1.2 "JetBrains Mono", "Consolas", monospace;
+    color: var(--text-muted); font: 700 10px/1.2 var(--font-mono);
     letter-spacing: 0.8px; margin: 8px 0 3px 4px;
   }
   .nav-item {
     width: 100%; justify-content: flex-start; padding: 6px 9px;
-    border-radius: 8px; border: 1px solid transparent; color: #DCE6F2;
+    border-radius: 8px; border: 1px solid transparent; color: var(--text-primary);
   }
-  .nav-item:hover { background: #141824; border-color: rgba(0,229,255,0.35); color: #FFF; }
-  .nav-item .ic { width: 18px; text-align: center; color: #00E5FF; font-size: 13px; }
+  .nav-item:hover { background: var(--bg-elevated); border-color: var(--dg-accent-border); color: #FFF; }
+  .nav-item .ic { width: 18px; text-align: center; color: var(--accent-primary); font-size: 13px; }
   .nav-item .lbl { flex: 1; text-align: left; }
   .badge {
     background: rgba(239,68,68,0.88); color: #FFF; border-radius: 9px;
@@ -74,19 +76,25 @@
   }
   .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .tile {
-    background: #0C0E13; border: 1px solid #1E2433; border-radius: 8px;
+    background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;
     padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 1px;
   }
-  .tile:hover { background: #141824; border-color: rgba(0,229,255,0.45); }
-  .tile .t { font-weight: 700; font-size: 12px; color: #E8F0F8; }
-  .tile .s { font: 10.5px/1.2 "JetBrains Mono", "Consolas", monospace; color: #8A94B0; }
-  .bar-track { width: 100%; height: 4px; border-radius: 3px; background: #192030; overflow: hidden; margin-top: 3px; }
-  .bar-fill { height: 100%; width: 0%; border-radius: 3px; background: linear-gradient(90deg, #00E5FF, #8B5CF6); transition: width 220ms ease; }
+  .tile:hover { background: var(--bg-elevated); border-color: var(--dg-accent-border); }
+  .tile .t { font-weight: 700; font-size: 12px; color: var(--text-primary); }
+  .tile .s { font: 10.5px/1.2 var(--font-mono); color: var(--text-muted); }
+  .bar-track { width: 100%; height: 4px; border-radius: 3px; background: var(--bg-overlay); overflow: hidden; margin-top: 3px; }
+  .bar-fill { height: 100%; width: 0%; border-radius: 3px; background: var(--dg-gradient); transition: width 220ms ease; }
   .mini-handle {
     display: none; width: 100%; height: 100%; cursor: pointer;
-    background: linear-gradient(180deg, rgba(0,229,255,0.12), rgba(0,229,255,0.45), rgba(0,229,255,0.12));
-    border-right: 2px solid #00E5FF;
+    background: linear-gradient(180deg, var(--dg-accent-soft), var(--dg-accent-border), var(--dg-accent-soft));
+    border-right: 2px solid var(--accent-primary);
   }
+  .theme-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 8px; border-radius: 8px;
+    background: var(--bg-surface); border: 1px solid var(--border-subtle);
+  }
+  .theme-lbl { font: 700 9.5px/1 var(--font-mono); color: var(--text-muted); letter-spacing: 0.6px; }
   body.minimized .rail { display: none; }
   body.minimized .mini-handle { display: block; }
   .tile.switch {
@@ -139,6 +147,18 @@
     <button class="nav-item" data-cmd="settings.open"><span class="ic">⚙</span><span class="lbl">Settings</span></button>
   </div>
 
+  <div class="theme-row">
+    <span class="theme-lbl">DARKGLASS</span>
+    <div class="dg-swatches">
+      <button class="dg-swatch" style="background:#00E5FF" data-accent="#00E5FF" data-sec="#8B5CF6" title="Aither Cyan"></button>
+      <button class="dg-swatch" style="background:#A855F7" data-accent="#A855F7" data-sec="#38BDF8" title="Cosmic Violet"></button>
+      <button class="dg-swatch" style="background:#22C55E" data-accent="#22C55E" data-sec="#00E5FF" title="Emerald Matrix"></button>
+      <button class="dg-swatch" style="background:#F59E0B" data-accent="#F59E0B" data-sec="#FB7185" title="Solar Amber"></button>
+      <button class="dg-swatch" style="background:#F43F5E" data-accent="#F43F5E" data-sec="#FB923C" title="Crimson Forge"></button>
+      <input class="dg-color-pick" type="color" id="dgColorPick" value="#00E5FF" title="Custom DarkGlass Accent" />
+    </div>
+  </div>
+
   <div class="tiles">
     <button class="tile" data-cmd="terminal.open">
       <div class="t">awsh</div>
@@ -170,6 +190,29 @@
   api.onTab?.((tab) => {
     if (tab === "__left_min") document.body.classList.add("minimized");
     else if (tab === "__left_max") document.body.classList.remove("minimized");
+  });
+  function applyPalette(p) {
+    if (!p || typeof p !== "object") return;
+    const r = document.documentElement.style;
+    for (const [k, v] of Object.entries(p)) {
+      if (v) r.setProperty("--" + k.replace(/_/g, "-"), String(v));
+    }
+    const pick = document.getElementById("dgColorPick");
+    if (pick && p.accent_primary && /^#[0-9a-fA-F]{6}$/.test(p.accent_primary)) pick.value = p.accent_primary;
+  }
+  api.getTheme?.().then(applyPalette).catch(() => {});
+  api.onTheme?.(applyPalette);
+  document.querySelectorAll(".dg-swatch").forEach((b) => {
+    b.addEventListener("click", () => {
+      const p = { accent_primary: b.getAttribute("data-accent"), accent_secondary: b.getAttribute("data-sec") };
+      applyPalette(p);
+      api.setTheme?.(p);
+    });
+  });
+  document.getElementById("dgColorPick")?.addEventListener("input", (e) => {
+    const p = { accent_primary: e.target.value };
+    applyPalette(p);
+    api.setTheme?.(p);
   });
   api.getAvatarUrl?.().then((url) => {
     if (!url) return;

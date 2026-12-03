@@ -180,6 +180,23 @@ function createEncasingShell({
   let active = false;
   let ipcWired = false;
   const notesPath = path.join(os.homedir(), ".aither", "notes.md");
+  const themePath = path.join(os.homedir(), ".aither", "darkglass-theme.json");
+
+  function loadSavedTheme() {
+    try {
+      if (fs.existsSync(themePath)) {
+        const parsed = JSON.parse(fs.readFileSync(themePath, "utf8"));
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch {}
+    return { bg_base: "#090b10", bg_surface: "#0e1118", accent_primary: "#00E5FF", accent_secondary: "#8B5CF6" };
+  }
+
+  function broadcastTheme(palette) {
+    for (const w of [leftWin, rightWin, hotbarWin, gargbotWin]) {
+      try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:theme", palette); } catch {}
+    }
+  }
 
   function openExternalUrl(url) {
     if (typeof openUrl === "function") {
@@ -243,6 +260,16 @@ function createEncasingShell({
       }
     });
     ipcMain.handle("aither-shell:avatar-url", () => findAvatarPortrait(rootDir));
+    ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());
+    ipcMain.handle("aither-shell:theme-set", (_e, partial = {}) => {
+      const merged = { ...loadSavedTheme(), ...(partial && typeof partial === "object" ? partial : {}) };
+      try {
+        fs.mkdirSync(path.dirname(themePath), { recursive: true });
+        fs.writeFileSync(themePath, JSON.stringify(merged, null, 2), "utf8");
+      } catch {}
+      broadcastTheme(merged);
+      return merged;
+    });
     ipcMain.handle("aither-shell:notes-load", () => {
       try { return fs.existsSync(notesPath) ? fs.readFileSync(notesPath, "utf8") : ""; } catch { return ""; }
     });
