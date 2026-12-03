@@ -77,10 +77,11 @@ test("present policy: the posture's own ask reaches the GPU branch; DESK_PRESENT
   assert.equal(presentPolicy({ env: {}, platform: "win32" }).present, "gpu", "no posture: auto presents on the GPU");
 });
 
-test("main.cjs: a customer desk skips the DX12 info process, keeps an empty avatar stage hidden, and a 2nd launch opens the workspace", () => {
+test("main.cjs: a customer desk skips the DX12 info process, excises the floating avatar overlay, and a 2nd launch opens the workspace", () => {
   const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "main.cjs"), "utf8");
   assert.match(src, /if \(deskPostureState\.customer\) \{\s*app\.commandLine\.appendSwitch\("disable-gpu-process-for-dx12-info-collection"\);/);
-  assert.match(src, /if \(!deskPostureState\.customer \|\| listCharacters\(\)\.length > 0\) showOverlay\(\);/);
+  assert.match(src, /if \(deskPostureState\.customer \|\| process\.argv\.includes\("--gargbot"\)\) return;/);
+  assert.match(src, /if \(!startInBackground && !deskPostureState\.customer && !process\.argv\.includes\("--gargbot"\) && companionMode\(\) === "avatar"\)/);
   assert.match(src, /if \(deskPostureState\.customer\) showDesktopApp\(\);\s*else showOverlay\(\{ focus: true \}\);/);
   assert.match(src, /if \(!deskPostureState\.throttle\) \{\s*app\.commandLine\.appendSwitch\("disable-renderer-backgrounding"\);/);
 });
