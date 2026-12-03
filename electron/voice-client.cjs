@@ -24,9 +24,11 @@
 const { callTool, parseMaybeJson } = require("./gateway-mcp.cjs");
 
 const _http = require("node:http");
+const _https = require("node:https");
 const _fs = require("node:fs");
 const STT_SHIM_URL = process.env.AWDESK_STT_SHIM_URL || "http://127.0.0.1:8195/voice/transcribe/base64";
 const AWNIX_STT_URL = process.env.AWDESK_AWNIX_STT_URL || "http://127.0.0.1:10004/v1/audio/transcriptions";
+const LOCAL_AITHERVOICE_STT_URL = process.env.AWDESK_LOCAL_VOICE_STT_URL || "https://127.0.0.1:8084/voice/transcribe/base64";
 
 /** Local awnix-stt server (faster-whisper on :10004). Returns transcript string
  *  or null when not running so the caller falls through to the :8195 shim. */
@@ -66,31 +68,55 @@ function transcribeAwnixStt(hostPath) {
   });
 }
 
-/** Host STT shim (tries local awnix-stt :10004 first, then desk_stt_shim :8195).
- *  Resolves the transcript string, or null on any failure so the caller falls
- *  back to cloud/gateway. */
-async function transcribeHostFile(hostPath) {
-  const localText = await transcribeAwnixStt(hostPath);
-  if (localText !== null) return localText;
+function postBase64Stt(targetUrl, b64, format) {
   return new Promise((resolve) => {
-    let b64;
-    try { b64 = _fs.readFileSync(hostPath).toString("base64"); } catch { return resolve(null); }
     let u;
-    try { u = new URL(STT_SHIM_URL); } catch { return resolve(null); }
-    const body = JSON.stringify({ audio_base64: b64, format: String(hostPath).split(".").pop() || "wav" });
-    const req = _http.request({
-      host: u.hostname, port: u.port, path: u.pathname, method: "POST",
+    try { u = new URL(targetUrl); } catch { return resolve(null); }
+    const isHttps = u.protocol === "https:";
+    const mod = isHttps ? _https : _http;
+    const body = JSON.stringify({ audio_base64: b64, format });
+    const opts = {
+      host: u.hostname,
+      port: u.port || (isHttps ? 443 : 80),
+      path: u.pathname,
+      method: "POST",
       headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
-      timeout: 120000,
-    }, (res) => {
+      timeout: 30000,
+    };
+    if (isHttps && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) {
+      opts.rejectUnauthorized = false;
+    }
+    const req = mod.request(opts, (res) => {
       let t = ""; res.setEncoding("utf8");
       res.on("data", (c) => { t += c; });
-      res.on("end", () => { try { const j = JSON.parse(t); resolve(j && j.success ? String(j.text || "") : null); } catch { resolve(null); } });
+      res.on("end", () => {
+        if (res.statusCode !== 200) return resolve(null);
+        try {
+          const j = JSON.parse(t);
+          if (j && j.success === false) return resolve(null);
+          const txt = typeof j?.text === "string" ? j.text : (typeof j?.transcript === "string" ? j.transcript : null);
+          resolve(txt !== null ? txt : null);
+        } catch { resolve(null); }
+      });
     });
     req.on("error", () => resolve(null));
     req.on("timeout", () => { req.destroy(); resolve(null); });
     req.write(body); req.end();
   });
+}
+
+/** Host STT chain: local awnix-stt (:10004) -> desk_stt_shim (:8195) -> local AitherVoice (:8084).
+ *  Resolves the transcript string, or null on any failure so the caller falls
+ *  back to cloud/gateway. */
+async function transcribeHostFile(hostPath) {
+  const localText = await transcribeAwnixStt(hostPath);
+  if (localText !== null) return localText;
+  let b64;
+  try { b64 = _fs.readFileSync(hostPath).toString("base64"); } catch { return null; }
+  const format = String(hostPath).split(".").pop() || "wav";
+  const shimText = await postBase64Stt(STT_SHIM_URL, b64, format);
+  if (shimText !== null) return shimText;
+  return postBase64Stt(LOCAL_AITHERVOICE_STT_URL, b64, format);
 }
 
 /** Aither's own recognizer in the cloud: POST {base}/api/voice/hear (multipart
