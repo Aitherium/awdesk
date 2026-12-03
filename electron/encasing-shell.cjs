@@ -1,0 +1,605 @@
+"use strict";
+
+/**
+ * encasing-shell.cjs — Cross-platform Switchable Encasing OS Shell & Multi-Ring Fairy Radial Constellation.
+ *
+ * Parity across Windows 11 & Linux (awnix):
+ *   - Windows (win32): spawns borderless Aitherium Obsidian Left Rail (236px) & Right awconnect Sidecar (328px)
+ *     and registers BOTH via Win32 SHAppBarMessage (win-appbar.cjs) so Windows natively reserves the work area
+ *     around your real desktop windows (Chrome, Antigravity, VS Code, Terminal, Games). One hotkey
+ *     (Ctrl+Alt+Shift+A) or clicking "⇄ Desktop" calls ABM_REMOVE and restores full-bleed Windows desktop.
+ *   - Linux (awnix): delegates Encasing Shell to ~/.local/bin/awnix-shell-mode (Gtk4LayerShell exclusive zones)
+ *     and Radial Constellation to ~/.local/bin/awnix-radial if present, else runs the native Electron transparent
+ *     Multi-Ring Fairy Radial Constellation directly.
+ */
+
+const { execFile, spawn } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
+const os = require("node:os");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+
+const { createWinAppBar, ABE_LEFT, ABE_RIGHT } = require("./win-appbar.cjs");
+
+const LEFT_WIDTH = 236;
+const LEFT_MINI_WIDTH = 8;
+const RIGHT_WIDTH = 328;
+const HOTBAR_WIDTH = 790;
+const HOTBAR_HEIGHT = 50;
+
+function runCmdAsync(file, args, timeout = 2500) {
+  return new Promise((resolve) => {
+    execFile(file, args, { timeout, windowsHide: true }, (err, stdout) => {
+      resolve(err ? "" : String(stdout || "").trim());
+    });
+  });
+}
+
+function fetchJson(url, timeoutMs = 3500) {
+  return new Promise((resolve) => {
+    try {
+      const mod = url.startsWith("https:") ? https : http;
+      const req = mod.get(url, { timeout: timeoutMs, headers: { Accept: "application/json", "User-Agent": "awdesk-shell/1.0" } }, (res) => {
+        let body = "";
+        res.on("data", (c) => { body += c; });
+        res.on("end", () => {
+          try { resolve(JSON.parse(body)); } catch { resolve({ error: "bad_json", hosts: [] }); }
+        });
+      });
+      req.on("timeout", () => { req.destroy(); resolve({ error: "timeout", hosts: [] }); });
+      req.on("error", (e) => resolve({ error: String(e.message || e), hosts: [] }));
+    } catch (e) {
+      resolve({ error: String(e.message || e), hosts: [] });
+    }
+  });
+}
+
+function postJson(url, payload, headers = {}, timeoutMs = 18000) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const mod = u.protocol === "https:" ? https : http;
+    const body = Buffer.from(JSON.stringify(payload), "utf8");
+    const req = mod.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === "https:" ? 443 : 80),
+      path: u.pathname + u.search,
+      method: "POST",
+      timeout: timeoutMs,
+      headers: { "Content-Type": "application/json", "Content-Length": body.length, ...headers },
+    }, (res) => {
+      let out = "";
+      res.on("data", (c) => { out += c; });
+      res.on("end", () => {
+        try { resolve(JSON.parse(out)); } catch { resolve({ raw: out }); }
+      });
+    });
+    req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
+    req.on("error", reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+async function readHostTelemetry() {
+  const tot = os.totalmem();
+  const free = os.freemem();
+  const used = Math.max(0, tot - free);
+  const snap = {
+    platform: process.platform,
+    hostname: os.hostname(),
+    cpus: os.cpus().length,
+    ramTotGb: (tot / (1024 ** 3)).toFixed(1),
+    ramUsedGb: (used / (1024 ** 3)).toFixed(1),
+    ramPct: tot ? Math.round((used / tot) * 100) : 0,
+    gpuName: "",
+    vramUsed: 0,
+    vramTot: 0,
+    gpuUtil: 0,
+    gpuTemp: 0,
+    awshOk: false,
+    procs: [],
+  };
+
+  const nv = await runCmdAsync("nvidia-smi", [
+    "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
+    "--format=csv,noheader,nounits",
+  ], 1500);
+  if (nv) {
+    const cols = nv.split(/\r?\n/)[0].split(",").map((s) => s.trim());
+    if (cols.length >= 5) {
+      snap.gpuName = cols[0].replace(/^NVIDIA GeForce\s+/i, "");
+      snap.vramUsed = Math.round(Number(cols[1]) || 0);
+      snap.vramTot = Math.round(Number(cols[2]) || 0);
+      snap.gpuUtil = Math.round(Number(cols[3]) || 0);
+      snap.gpuTemp = Math.round(Number(cols[4]) || 0);
+    }
+  }
+
+  // Check awsh daemon (:8362 on desktop or :10001 on awnix)
+  for (const url of ["http://127.0.0.1:8362/health", "http://127.0.0.1:10001/health"]) {
+    const r = await fetchJson(url, 500);
+    if (r && !r.error) { snap.awshOk = true; break; }
+  }
+
+  if (process.platform === "win32") {
+    const psOut = await runCmdAsync("powershell.exe", [
+      "-NoProfile", "-Command",
+      "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 12 Id,@{n='MB';e={[int]($_.WorkingSet64/1MB)}},ProcessName | ConvertTo-Json -Compress",
+    ], 2500);
+    try {
+      const arr = JSON.parse(psOut);
+      snap.procs = (Array.isArray(arr) ? arr : [arr]).filter(Boolean).map((p) => ({
+        pid: p.Id, mb: p.MB, name: p.ProcessName,
+      }));
+    } catch {}
+  } else {
+    const psOut = await runCmdAsync("ps", ["-eo", "pid,rss,comm", "--sort=-rss"], 1500);
+    snap.procs = psOut.split("\n").slice(1, 13).map((l) => {
+      const m = l.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+      return m ? { pid: Number(m[1]), mb: Math.round(Number(m[2]) / 1024), name: m[3].slice(0, 22) } : null;
+    }).filter(Boolean);
+  }
+  return snap;
+}
+
+function findAvatarPortrait(rootDir) {
+  const candidates = [
+    path.join(os.homedir(), ".local", "share", "awnix", "avatars", "aither-portrait.png"),
+    path.join(os.homedir(), ".aither", "characters", "aither", "preview.png"),
+    path.join(rootDir, "characters", "aither-v2", "preview.png"),
+    path.join(rootDir, "characters", "aither", "preview.png"),
+    path.join(rootDir, "build", "icon.png"),
+  ];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return pathToFileURL(c).href;
+    } catch {}
+  }
+  return "";
+}
+
+function createEncasingShell({
+  electron,
+  rootDir = path.join(__dirname, ".."),
+  runCommand = () => {},
+  getNeedsYou = () => [],
+  speakAloud = () => {},
+  openUrl = () => {},
+} = {}) {
+  const { BrowserWindow, ipcMain, screen, shell } = electron || {};
+  const appBar = createWinAppBar();
+
+  let leftWin = null;
+  let rightWin = null;
+  let radialWin = null;
+  let hotbarWin = null;
+  let gargbotWin = null;
+  let leftMinimized = false;
+  let active = false;
+  let ipcWired = false;
+  const notesPath = path.join(os.homedir(), ".aither", "notes.md");
+
+  function openExternalUrl(url) {
+    if (typeof openUrl === "function") {
+      try { openUrl(url); return; } catch {}
+    }
+    shell?.openExternal?.(url);
+  }
+
+  function dispatchAction(cmd) {
+    if (!cmd) return;
+    if (cmd === "radial.open") { toggleRadial(); return; }
+    if (cmd === "shell.toggle") { void toggleShell(); return; }
+    if (cmd === "shell.off") { void closeShell(); return; }
+    if (cmd === "shell.minimize-left") { void toggleMinimizeLeft(); return; }
+    if (cmd === "shell.hotbar") { void toggleHotbar(); return; }
+    if (cmd === "gargbot.open") { openGargbot(); return; }
+    if (cmd === "gargbot.hide") { hideGargbot(); return; }
+    if (cmd === "shell.sidecar") { void toggleRight("connect"); return; }
+    if (cmd === "shell.sidecar-close") { void closeRight(); return; }
+    if (cmd === "shell.spirits") { void openRight("spirits"); return; }
+    if (cmd === "shell.system") { void openRight("system"); return; }
+    if (cmd === "app.aitherone") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone"); return; }
+    if (cmd === "app.artcraft") { openExternalUrl("https://getartcraft.com/"); return; }
+    if (cmd === "app.pulse") { openExternalUrl("https://pulse.aitherium.com/"); return; }
+    if (cmd === "app.mediaforge") { openExternalUrl("https://forge.aitherium.com/"); return; }
+    if (cmd === "app.eusyra") { openExternalUrl("https://app.aitherium.com/solo?app=eusyra"); return; }
+    if (cmd === "app.gargbot") { openExternalUrl("https://garg.aitherium.com/"); return; }
+    const spiritMap = {
+      "spirit.aither": "https://app.aitherium.com/embed/chat?embed=1",
+      "spirit.atlas": "https://app.aitherium.com/solo?app=atlas",
+      "spirit.demiurge": "https://app.aitherium.com/solo?app=demi",
+      "spirit.lyra": "https://app.aitherium.com/solo?app=lyra",
+      "spirit.iris": "https://app.aitherium.com/solo?app=image-studio",
+      "spirit.vera": "https://app.aitherium.com/solo?app=vera",
+      "spirit.saga": "https://app.aitherium.com/solo?app=saga",
+      "spirit.hera": "https://app.aitherium.com/solo?app=hera",
+    };
+    if (spiritMap[cmd]) { openExternalUrl(spiritMap[cmd]); return; }
+    try { runCommand(cmd); } catch {}
+  }
+
+  function wireIpc() {
+    if (ipcWired || !ipcMain) return;
+    ipcWired = true;
+
+    ipcMain.on("aither-shell:run", (_e, { cmd } = {}) => dispatchAction(cmd));
+    ipcMain.on("aither-radial:run", (_e, cmd) => {
+      closeRadial();
+      dispatchAction(cmd);
+    });
+    ipcMain.on("aither-radial:close", () => closeRadial());
+
+    ipcMain.handle("aither-shell:telemetry", () => readHostTelemetry());
+    ipcMain.handle("aither-shell:pulse", () => fetchJson("https://pulse.aitherium.com/status", 3500));
+    ipcMain.handle("aither-shell:inbox", () => {
+      try {
+        const items = getNeedsYou() || [];
+        return items.map((c) => ({ id: c.id || "", summary: c.summary || c.title || String(c), status: c.status || "waiting" }));
+      } catch {
+        return [];
+      }
+    });
+    ipcMain.handle("aither-shell:avatar-url", () => findAvatarPortrait(rootDir));
+    ipcMain.handle("aither-shell:notes-load", () => {
+      try { return fs.existsSync(notesPath) ? fs.readFileSync(notesPath, "utf8") : ""; } catch { return ""; }
+    });
+    ipcMain.handle("aither-shell:notes-save", (_e, text) => {
+      try {
+        fs.mkdirSync(path.dirname(notesPath), { recursive: true });
+        fs.writeFileSync(notesPath, String(text || ""), "utf8");
+        return true;
+      } catch { return false; }
+    });
+    ipcMain.handle("aither-shell:ask", async (_e, { prompt, speak } = {}) => {
+      const endpoints = [
+        { url: "http://127.0.0.1:8098/v1/chat/completions", model: "bonsai2-27b" },
+        { url: "http://127.0.0.1:10000/v1/chat/completions", model: "bonsai-selfhost" },
+        { url: "http://127.0.0.1:8000/v1/chat/completions", model: "aither-orchestrator" },
+      ];
+      let reply = "";
+      for (const ep of endpoints) {
+        try {
+          const data = await postJson(ep.url, {
+            model: ep.model,
+            messages: [
+              { role: "system", content: "You are Aither in awconnect. Be concise, direct, and sharp (2-4 sentences)." },
+              { role: "user", content: prompt },
+            ],
+            max_tokens: 220,
+            temperature: 0.3,
+            chat_template_kwargs: { enable_thinking: false },
+            reasoning_budget: 0,
+          }, { "X-Priority": "critical", "X-Caller-Priority": "0" }, 16000);
+          const msg = data?.choices?.[0]?.message?.content;
+          if (msg) { reply = String(msg).trim(); break; }
+        } catch {}
+      }
+      if (!reply) reply = "Local model endpoint offline — open AitherShell or check inference lane.";
+      if (speak && reply && !reply.startsWith("Local model")) {
+        try { speakAloud(reply.slice(0, 320)); } catch {}
+      }
+      return reply;
+    });
+  }
+
+  function linuxDelegate(binName, args) {
+    if (process.platform !== "linux") return false;
+    const p = path.join(os.homedir(), ".local", "bin", binName);
+    if (!fs.existsSync(p)) return false;
+    spawn(p, args, { detached: true, stdio: "ignore" }).unref();
+    return true;
+  }
+
+  async function openLeft() {
+    if (leftWin && !leftWin.isDestroyed()) { leftWin.show(); return; }
+    wireIpc();
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const sf = disp.scaleFactor || 1;
+    leftWin = new BrowserWindow({
+      x: wa.x,
+      y: wa.y,
+      width: LEFT_WIDTH,
+      height: wa.height,
+      frame: false,
+      resizable: false,
+      movable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      backgroundColor: "#07080B",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    leftWin.loadFile(path.join(__dirname, "encasing-shell-left.html"));
+    leftWin.on("closed", () => { leftWin = null; });
+    if (appBar.isSupported()) {
+      await appBar.registerWindow(leftWin, {
+        edge: ABE_LEFT,
+        left: Math.round(wa.x * sf),
+        top: Math.round(wa.y * sf),
+        right: Math.round((wa.x + LEFT_WIDTH) * sf),
+        bottom: Math.round((wa.y + wa.height) * sf),
+      });
+    }
+  }
+
+  async function openRight(tab = "connect") {
+    if (linuxDelegate("awnix-shell-mode", [tab === "connect" ? "copilot" : tab])) return;
+    if (rightWin && !rightWin.isDestroyed()) {
+      rightWin.show();
+      rightWin.webContents.send("aither-shell:tab", tab);
+      return;
+    }
+    wireIpc();
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const sf = disp.scaleFactor || 1;
+    const rx = wa.x + wa.width - RIGHT_WIDTH;
+    rightWin = new BrowserWindow({
+      x: rx,
+      y: wa.y,
+      width: RIGHT_WIDTH,
+      height: wa.height,
+      frame: false,
+      resizable: false,
+      movable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      backgroundColor: "#07080B",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    rightWin.loadFile(path.join(__dirname, "encasing-shell-right.html"));
+    rightWin.webContents.once("did-finish-load", () => {
+      rightWin?.webContents.send("aither-shell:tab", tab);
+    });
+    rightWin.on("closed", () => { rightWin = null; });
+    if (appBar.isSupported()) {
+      await appBar.registerWindow(rightWin, {
+        edge: ABE_RIGHT,
+        left: Math.round((disp.bounds.x + disp.bounds.width - RIGHT_WIDTH) * sf),
+        top: Math.round(wa.y * sf),
+        right: Math.round((disp.bounds.x + disp.bounds.width) * sf),
+        bottom: Math.round((wa.y + wa.height) * sf),
+      });
+    }
+  }
+
+  async function closeRight() {
+    if (rightWin && !rightWin.isDestroyed()) {
+      await appBar.unregisterWindow(rightWin);
+      rightWin.close();
+      rightWin = null;
+    }
+  }
+
+  async function openShell() {
+    if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; return; }
+    active = true;
+    await openLeft();
+    await openRight("connect");
+  }
+
+  async function closeShell() {
+    if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; return; }
+    active = false;
+    if (leftWin && !leftWin.isDestroyed()) {
+      await appBar.unregisterWindow(leftWin);
+      leftWin.close();
+      leftWin = null;
+    }
+    await closeRight();
+  }
+
+  async function toggleShell() {
+    if (linuxDelegate("awnix-shell-mode", ["toggle"])) { active = !active; return; }
+    if (active || (leftWin && !leftWin.isDestroyed())) await closeShell();
+    else await openShell();
+  }
+
+  async function toggleRight(tab = "connect") {
+    if (linuxDelegate("awnix-shell-mode", ["copilot"])) return;
+    if (rightWin && !rightWin.isDestroyed()) await closeRight();
+    else await openRight(tab);
+  }
+
+  function closeRadial() {
+    if (radialWin && !radialWin.isDestroyed()) {
+      radialWin.hide();
+    }
+  }
+
+  async function toggleRadial(initialTier = -1) {
+    if (linuxDelegate("awnix-radial", [])) return;
+    wireIpc();
+    if (radialWin && !radialWin.isDestroyed() && radialWin.isVisible()) {
+      radialWin.hide();
+      return;
+    }
+    const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const b = disp.bounds;
+    if (!radialWin || radialWin.isDestroyed()) {
+      radialWin = new BrowserWindow({
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
+        transparent: true,
+        frame: false,
+        resizable: false,
+        movable: false,
+        skipTaskbar: true,
+        alwaysOnTop: true,
+        hasShadow: false,
+        focusable: true,
+        backgroundColor: "#00000000",
+        webPreferences: {
+          preload: path.join(__dirname, "radial-constellation-preload.cjs"),
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+      radialWin.setAlwaysOnTop(true, "screen-saver");
+      radialWin.loadFile(path.join(__dirname, "radial-constellation.html"));
+      radialWin.on("blur", () => { if (radialWin && !radialWin.isDestroyed()) radialWin.hide(); });
+      radialWin.on("closed", () => { radialWin = null; });
+    } else {
+      radialWin.setBounds(b);
+    }
+
+    const telem = await readHostTelemetry();
+    const gpuLabel = telem.vramTot ? `${telem.gpuName || "GPU"} ${telem.vramUsed}/${telem.vramTot}M · ${telem.gpuUtil}%` : "";
+    const sendState = () => {
+      radialWin?.webContents.send("aither-radial:state", {
+        shellActive: active || Boolean(leftWin && !leftWin.isDestroyed()),
+        gpuLabel,
+        initialTier,
+      });
+    };
+    if (radialWin.webContents.isLoading()) radialWin.webContents.once("did-finish-load", sendState);
+    else sendState();
+    radialWin.show();
+    radialWin.focus();
+  }
+
+  async function toggleMinimizeLeft() {
+    if (!leftWin || leftWin.isDestroyed()) return;
+    leftMinimized = !leftMinimized;
+    const w = leftMinimized ? LEFT_MINI_WIDTH : LEFT_WIDTH;
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const sf = disp.scaleFactor || 1;
+    leftWin.setBounds({ x: wa.x, y: wa.y, width: w, height: wa.height });
+    leftWin.webContents.send("aither-shell:tab", leftMinimized ? "__left_min" : "__left_max");
+    if (appBar.isSupported()) {
+      await appBar.registerWindow(leftWin, {
+        edge: ABE_LEFT,
+        left: Math.round(wa.x * sf),
+        top: Math.round(wa.y * sf),
+        right: Math.round((wa.x + w) * sf),
+        bottom: Math.round((wa.y + wa.height) * sf),
+      });
+    }
+  }
+
+  async function toggleHotbar() {
+    wireIpc();
+    if (hotbarWin && !hotbarWin.isDestroyed()) {
+      hotbarWin.close();
+      hotbarWin = null;
+      return;
+    }
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const w = Math.min(HOTBAR_WIDTH, Math.max(420, wa.width - 40));
+    const x = wa.x + Math.round((wa.width - w) / 2);
+    const y = wa.y + wa.height - HOTBAR_HEIGHT - 8;
+    hotbarWin = new BrowserWindow({
+      x,
+      y,
+      width: w,
+      height: HOTBAR_HEIGHT,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: true,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    hotbarWin.loadFile(path.join(__dirname, "encasing-shell-hotbar.html"));
+    hotbarWin.on("closed", () => { hotbarWin = null; });
+  }
+
+  function openGargbot() {
+    wireIpc();
+    if (gargbotWin && !gargbotWin.isDestroyed()) {
+      gargbotWin.show();
+      gargbotWin.focus();
+      return;
+    }
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const w = 420;
+    const h = Math.min(680, Math.max(520, wa.height - 80));
+    gargbotWin = new BrowserWindow({
+      x: wa.x + wa.width - w - 24,
+      y: wa.y + wa.height - h - 24,
+      width: w,
+      height: h,
+      frame: false,
+      resizable: true,
+      alwaysOnTop: false,
+      backgroundColor: "#07080B",
+      title: "GargBot",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    gargbotWin.loadFile(path.join(__dirname, "gargbot-shell.html"));
+    gargbotWin.on("closed", () => { gargbotWin = null; });
+  }
+
+  function hideGargbot() {
+    if (gargbotWin && !gargbotWin.isDestroyed()) gargbotWin.hide();
+  }
+
+  async function shutdown() {
+    await closeShell();
+    if (hotbarWin && !hotbarWin.isDestroyed()) {
+      hotbarWin.close();
+      hotbarWin = null;
+    }
+    if (gargbotWin && !gargbotWin.isDestroyed()) {
+      gargbotWin.close();
+      gargbotWin = null;
+    }
+    if (radialWin && !radialWin.isDestroyed()) {
+      radialWin.close();
+      radialWin = null;
+    }
+    await appBar.unregisterAll();
+  }
+
+  return {
+    openShell,
+    closeShell,
+    toggleShell,
+    toggleMinimizeLeft,
+    toggleHotbar,
+    openGargbot,
+    hideGargbot,
+    openRight,
+    closeRight,
+    toggleRight,
+    toggleRadial,
+    closeRadial,
+    shutdown,
+    isActive: () => active || Boolean(leftWin && !leftWin.isDestroyed()),
+  };
+}
+
+module.exports = {
+  LEFT_WIDTH,
+  LEFT_MINI_WIDTH,
+  RIGHT_WIDTH,
+  readHostTelemetry,
+  createEncasingShell,
+};

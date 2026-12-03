@@ -243,6 +243,21 @@ const quickMenu = require("./quick-menu.cjs").createQuickMenu({
 // around it; Alt+Space hold, Ctrl+Alt+Q and the empty-desktop right-click all use it.
 try { orbWindow.setRingOpener(quickMenu); } catch { /* not up yet */ }
 
+// ── Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell) + Fairy Radial ──
+// Encases the live desktop with Left Aither Rail + Right awconnect Sidecar (Ctrl+Alt+Shift+A)
+// and launches the transparent Multi-Ring Tiered Fairy Radial Constellation (tray click / Ctrl+Alt+R).
+const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
+  electron: require("electron"),
+  rootDir: path.join(__dirname, ".."),
+  runCommand: (id) => runCommand(id, undefined, { surface: "shortcut" }),
+  getNeedsYou: () => (Array.isArray(needsYou) ? needsYou : []),
+  speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch {} },
+  openUrl: (url) => {
+    try { void browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url }); }
+    catch { try { shell.openExternal(url); } catch {} }
+  },
+});
+
 // The empty-desktop right-click arrives from the native WH_MOUSE_LL helper
 // (desktop-right-hook.cjs + native/windows/DeskMouseHook.cs). Built lazily with the
 // .NET Framework csc.exe; fail-soft, and OFF when the Settings switch is off.
@@ -5080,7 +5095,47 @@ function trayTemplateNow() {
   // The agent swarm's own submenu (agent-swarm-host.cjs): grow / shrink, stages, the goblin.
   try { trayTemplate.push(...swarmTrayRows()); } catch { /* the swarm is cosmetic */ }
   trayTemplate.unshift(...needsYouLib.trayRows(needsYou, (id) => openInbox(id)), ...companionRows, ...houseTrayRows());
-  return trayTemplate;
+  // Collapse the 40+ flat rows into a clean 7-row tray doorbell:
+  // Radial Constellation + Switchable Encasing OS Shell + Freeze Snip + Voice + Inbox + All Tools submenu + Quit.
+  const waitingCount = Array.isArray(needsYou) ? needsYou.length : 0;
+  const quitRow = trayTemplate.find((r) => typeof r.label === "string" && r.label.startsWith("Quit "));
+  const restRows = trayTemplate.filter((r) => r !== quitRow);
+  const compact = [
+    {
+      label: "✦ Radial Constellation (Ctrl+Alt+R)",
+      click: () => void encasingShell.toggleRadial(),
+    },
+    {
+      label: encasingShell.isActive()
+        ? "◫ Switch to Standard Desktop (Ctrl+Alt+Shift+A)"
+        : "◫ Encase Desktop in Aither Shell (Ctrl+Alt+Shift+A)",
+      click: () => void encasingShell.toggleShell().then(() => refreshTrayMenu()),
+    },
+    {
+      label: "◨ Toggle awconnect Sidecar (Ctrl+Alt+Shift+C)",
+      click: () => void encasingShell.toggleRight("connect"),
+    },
+    { type: "separator" },
+    {
+      label: "✂ Freeze-Frame Snip",
+      click: () => runCommand("snip.region", undefined, { surface: "tray" }),
+    },
+    {
+      label: "◉ Talk to Aither (Voice)",
+      click: () => runCommand("talk.toggle", undefined, { surface: "tray" }),
+    },
+    {
+      label: waitingCount > 0 ? `Inbox — ${waitingCount} waiting` : "Inbox & Decisions",
+      click: () => openInbox(),
+    },
+    { type: "separator" },
+    {
+      label: "All Tools & Settings",
+      submenu: restRows,
+    },
+    quitRow || { label: `Quit ${PRODUCT_NAME}`, click: () => app.quit() },
+  ];
+  return compact;
 }
 
 function refreshTrayMenu() {
@@ -7864,9 +7919,9 @@ function createTray() {
   onDesktopAccountChange(() => { if (tray) refreshTrayMenu(); });
   void refreshDesktopAccount().catch(() => {});
   refreshNotificationBadges();
-  tray.on("click", toggleOverlay);
-  // The console is the front door; the tray is the doorbell.
-  tray.on("double-click", () => openConsole());
+  tray.on("click", () => void encasingShell.toggleRadial());
+  // Double-click toggles the Switchable Encasing OS Shell frame around the live desktop.
+  tray.on("double-click", () => void encasingShell.toggleShell().then(() => refreshTrayMenu()));
 }
 
 /** `--smoke`: boot the REAL overlay window against the built renderer, then exit.
@@ -8008,6 +8063,14 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       createFleetWindow();
       return;
     }
+    if (argv.includes("--gargbot")) {
+      encasingShell()?.openGargbot();
+      return;
+    }
+    if (argv.includes("--hotbar")) {
+      void encasingShell()?.toggleHotbar();
+      return;
+    }
     if (argv.includes("--inference")) {
       runCommand("inference.open");
       return;
@@ -8104,6 +8167,16 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         }
       }
     }
+    // Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell), awconnect Sidecar & Multi-Ring Fairy Radial
+    globalShortcut.register("CommandOrControl+Alt+Shift+A", () => {
+      void encasingShell.toggleShell().then(() => refreshTrayMenu());
+    });
+    globalShortcut.register("CommandOrControl+Alt+Shift+C", () => {
+      void encasingShell.toggleRight("connect");
+    });
+    globalShortcut.register("CommandOrControl+Alt+R", () => {
+      void encasingShell.toggleRadial();
+    });
     if (deadAccels.size) refreshTrayMenu();
     return { ok: true, dead: [...deadAccels] };
   }
@@ -9876,6 +9949,8 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // Aither, Connect this computer). Each stays one click away on the tray.
     if (!deskPostureState.customer) maybePromptForFirstCharacter();
     if (process.argv.includes("--fleet")) createFleetWindow();
+    if (process.argv.includes("--gargbot")) encasingShell()?.openGargbot();
+    if (process.argv.includes("--hotbar")) void encasingShell()?.toggleHotbar();
     if (process.argv.includes("--inference")) runCommand("inference.open");
     if (process.argv.includes("--setup")) runCommand("setup.open");
     // Not set up yet? Open "Set up Aither" by itself -- only when awnix is already
@@ -10321,6 +10396,8 @@ app.on("activate", () => (kidDeskMode().enabled ? openKidClassroom() : showOverl
 
 app.on("before-quit", () => {
   isQuitting = true;
+  // Unregister Windows AppBars & close Encasing Shell rails cleanly before exit!
+  try { void encasingShell.shutdown(); } catch { /* not started */ }
   // The Copilot key hook leaves with the desk (it also exits when its stdin closes).
   try { if (copilotKeyInstance) copilotKeyInstance.stop(); } catch { /* not started */ }
   // The orb is always-on-top glass; it leaves with the desk (its timers stop too).
