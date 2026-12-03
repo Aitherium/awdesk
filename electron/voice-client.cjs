@@ -26,11 +26,52 @@ const { callTool, parseMaybeJson } = require("./gateway-mcp.cjs");
 const _http = require("node:http");
 const _fs = require("node:fs");
 const STT_SHIM_URL = process.env.AWDESK_STT_SHIM_URL || "http://127.0.0.1:8195/voice/transcribe/base64";
+const AWNIX_STT_URL = process.env.AWDESK_AWNIX_STT_URL || "http://127.0.0.1:10004/v1/audio/transcriptions";
 
-/** Host STT shim (perception :8084 down; desk_stt_shim.py mirrors its contract
- *  on the host and reads the HOST file directly). Resolves the transcript
- *  string, or null on any failure so the caller falls back to the gateway. */
-function transcribeHostFile(hostPath) {
+/** Local awnix-stt server (faster-whisper on :10004). Returns transcript string
+ *  or null when not running so the caller falls through to the :8195 shim. */
+function transcribeAwnixStt(hostPath) {
+  return new Promise((resolve) => {
+    let audio;
+    try { audio = _fs.readFileSync(hostPath); } catch { return resolve(null); }
+    if (!audio.length) return resolve(null);
+    let u;
+    try { u = new URL(AWNIX_STT_URL); } catch { return resolve(null); }
+    const ext = (String(hostPath).split(".").pop() || "wav").toLowerCase();
+    const boundary = `awnixstt${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="clip.${ext}"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+      audio,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const req = _http.request({
+      host: u.hostname, port: u.port, path: u.pathname, method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": `multipart/form-data; boundary=${boundary}`,
+        "Content-Length": body.length,
+      },
+      timeout: 30000,
+    }, (res) => {
+      let t = ""; res.setEncoding("utf8");
+      res.on("data", (c) => { t += c; });
+      res.on("end", () => {
+        if (res.statusCode !== 200) return resolve(null);
+        try { const j = JSON.parse(t); resolve(typeof j.text === "string" ? j.text : null); } catch { resolve(null); }
+      });
+    });
+    req.on("error", () => resolve(null));
+    req.on("timeout", () => { req.destroy(); resolve(null); });
+    req.end(body);
+  });
+}
+
+/** Host STT shim (tries local awnix-stt :10004 first, then desk_stt_shim :8195).
+ *  Resolves the transcript string, or null on any failure so the caller falls
+ *  back to cloud/gateway. */
+async function transcribeHostFile(hostPath) {
+  const localText = await transcribeAwnixStt(hostPath);
+  if (localText !== null) return localText;
   return new Promise((resolve) => {
     let b64;
     try { b64 = _fs.readFileSync(hostPath).toString("base64"); } catch { return resolve(null); }
