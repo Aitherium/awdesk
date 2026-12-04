@@ -792,7 +792,7 @@ test("the count is a BUTTON, not decoration (owner 2026-11-20: the 58 read as pa
   assert.match(html, /#badge\.on::after \{ content: "›"/, "a chevron says 'this opens something'");
   // The 72 px window ignores clicks outside the disc: the badge must be in the hit test.
   assert.match(html, /function badgeUnder\(e\)/, "the badge's rect is measured");
-  assert.match(html, /toggleHit\(onDisc \|\| Boolean\(m\) \|\| badgeUnder\(e\)\)/, "and it is part of the hit test");
+  assert.match(html, /toggleHit\(onDisc \|\| Boolean\(m\) \|\| (?:onBadge|badgeUnder\(e\))/, "and it is part of the hit test");
   // A keyboard user gets the same door.
   assert.match(html, /badge\.addEventListener\("keydown"/);
   assert.match(html, /role", "button"/);
@@ -2615,7 +2615,7 @@ test("the swarm page keeps the cluster count behind the ring, never a floating n
   // Owner 2026-11-22: no unlabelled "+40" over the cluster. The bead's count lives
   // in its hover line (mateTip) and in the count element's title/aria.
   assert.doesNotMatch(html, /c\.kind === "more" \? `\+\$/, "the bead draws no number");
-  assert.match(html, /countEl\.title = total > 0/, "the ring's total stays in the title");
+  assert.match(html, /const ringLabel = total > 0[\s\S]*?countEl\.setAttribute\("aria-label", ringLabel\)/, "the ring's total stays in aria-label / data-tip (no native title)");
   const main = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
   assert.match(main, /claim: \(\) => \(orbWindow\.carriesCards\(\) \? \{ attention: "fairy" \} : null\)/,
     "the heartbeat claim no longer needs the fairy companion mode or an on-screen fairy");
