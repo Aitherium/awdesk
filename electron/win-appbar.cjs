@@ -32,6 +32,11 @@ public static class AitherAppBar {
     public const uint ABM_QUERYPOS = 0x00000002;
     public const uint ABM_SETPOS = 0x00000003;
     public const uint ABM_WINDOWPOSCHANGED = 0x00000009;
+    public const uint SPI_GETWORKAREA = 0x0030;
+    public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const int SW_RESTORE = 9;
+    public const int SW_MAXIMIZE = 3;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT {
@@ -51,11 +56,71 @@ public static class AitherAppBar {
         public int lParam;
     }
 
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+
     [DllImport("shell32.dll", CallingConvention = CallingConvention.StdCall)]
     public static extern uint SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out RECT pvParam, uint fWinIni);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder sb, int max);
+
+    public static void InitDpi() {
+        try {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4
+            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
+                SetProcessDPIAware();
+            }
+        } catch {
+            try { SetProcessDPIAware(); } catch {}
+        }
+    }
+
+    public static System.Collections.Generic.Dictionary<long, RECT> Granted = new System.Collections.Generic.Dictionary<long, RECT>();
+    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public const uint SWP_NOOWNERZORDER = 0x0200;
+
+    public static void PinWindow(long hwndVal) {
+        RECT rc;
+        if (!Granted.TryGetValue(hwndVal, out rc)) return;
+        IntPtr h = new IntPtr(hwndVal);
+        int w = rc.right - rc.left;
+        int ht = rc.bottom - rc.top;
+        SetWindowPos(h, HWND_TOPMOST, rc.left, rc.top, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        MoveWindow(h, rc.left, rc.top, w, ht, true);
+    }
+
+    public static void PinAll() {
+        foreach (var kv in Granted) {
+            PinWindow(kv.Key);
+        }
+    }
 
     public static string Register(long hwndVal, uint edge, int left, int top, int right, int bottom) {
         APPBARDATA abd = new APPBARDATA();
@@ -73,19 +138,63 @@ public static class AitherAppBar {
         else if (edge == 1) abd.rc.bottom = abd.rc.top + h;
         else if (edge == 3) abd.rc.top = abd.rc.bottom - h;
         SHAppBarMessage(ABM_SETPOS, ref abd);
-        MoveWindow(abd.hWnd, abd.rc.left, abd.rc.top, abd.rc.right - abd.rc.left, abd.rc.bottom - abd.rc.top, true);
+        Granted[hwndVal] = abd.rc;
+        PinWindow(hwndVal);
         return abd.rc.left + "," + abd.rc.top + "," + abd.rc.right + "," + abd.rc.bottom;
     }
 
     public static void Unregister(long hwndVal) {
+        Granted.Remove(hwndVal);
         APPBARDATA abd = new APPBARDATA();
         abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
         abd.hWnd = new IntPtr(hwndVal);
         SHAppBarMessage(ABM_REMOVE, ref abd);
     }
+
+    public static int RefitWindows(System.Collections.Generic.HashSet<long> skipHwnds) {
+        RECT wa;
+        if (!SystemParametersInfo(SPI_GETWORKAREA, 0, out wa, 0)) return 0;
+        int waW = wa.right - wa.left;
+        int waH = wa.bottom - wa.top;
+        if (waW < 400 || waH < 300) return 0;
+        int moved = 0;
+        EnumWindows((h, l) => {
+            if (!IsWindowVisible(h)) return true;
+            long hv = h.ToInt64();
+            if (skipHwnds != null && skipHwnds.Contains(hv)) return true;
+            var sb = new System.Text.StringBuilder(128);
+            GetClassName(h, sb, 128);
+            string cls = sb.ToString();
+            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || cls == "Windows.UI.Core.CoreWindow") return true;
+            RECT r;
+            if (!GetWindowRect(h, out r)) return true;
+            int rw = r.right - r.left;
+            int rh = r.bottom - r.top;
+            if (rw < 300 || rh < 200) return true;
+            // Only adjust windows currently overlapping the newly reserved edges (or maximized on primary monitor)
+            bool onPrimary = (r.left < wa.right && r.right > wa.left - 500 && r.top < wa.bottom + 200 && r.bottom > wa.top);
+            if (!onPrimary) return true;
+            if (IsZoomed(h)) {
+                SetWindowPos(h, IntPtr.Zero, wa.left, wa.top, waW, waH, SWP_NOZORDER | SWP_NOACTIVATE);
+                moved++;
+            } else if (r.left < wa.left || r.bottom > wa.bottom || r.right > wa.right) {
+                int nx = Math.Max(wa.left, r.left);
+                int ny = Math.Max(wa.top, r.top);
+                int nw = Math.Min(rw, waW);
+                int nh = Math.Min(rh, waH);
+                if (nx + nw > wa.right) nx = Math.Max(wa.left, wa.right - nw);
+                if (ny + nh > wa.bottom) ny = Math.Max(wa.top, wa.bottom - nh);
+                SetWindowPos(h, IntPtr.Zero, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+                moved++;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return moved;
+    }
 }
 "@
 
+[AitherAppBar]::InitDpi()
 $registered = New-Object 'System.Collections.Generic.HashSet[long]'
 [Console]::Out.WriteLine("READY")
 [Console]::Out.Flush()
@@ -110,6 +219,14 @@ try {
                 [AitherAppBar]::Unregister($h)
                 [void]$registered.Remove($h)
                 [Console]::Out.WriteLine("OK")
+            } elseif ($cmd -eq "PIN") {
+                [AitherAppBar]::PinAll()
+                [Console]::Out.WriteLine("OK")
+            } elseif ($cmd -eq "REFIT") {
+                [AitherAppBar]::PinAll()
+                $n = [AitherAppBar]::RefitWindows($registered)
+                [AitherAppBar]::PinAll()
+                [Console]::Out.WriteLine("OK $n")
             } elseif ($cmd -eq "QUIT") {
                 break
             } else {
@@ -240,6 +357,16 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     } catch { /* ignore */ }
   }
 
+  async function pinAll() {
+    if (platform !== "win32") return { ok: false, reason: "unsupported" };
+    return send("PIN");
+  }
+
+  async function refitWindows() {
+    if (platform !== "win32") return { ok: false, reason: "unsupported" };
+    return send("REFIT");
+  }
+
   return {
     ABE_LEFT,
     ABE_TOP,
@@ -249,6 +376,8 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     registerWindow,
     unregisterWindow,
     unregisterAll,
+    pinAll,
+    refitWindows,
     isSupported: () => platform === "win32",
   };
 }

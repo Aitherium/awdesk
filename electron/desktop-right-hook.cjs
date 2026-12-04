@@ -51,6 +51,7 @@ function createDesktopRightHook({
   app = null,
   root = path.join(__dirname, ".."),
   onRight = () => {},
+  onHandGesture = () => {},
   log = () => {},
   spawnImpl = spawn,
   execImpl = execFileSync,
@@ -73,6 +74,8 @@ function createDesktopRightHook({
 
   let child = null;
   let ready = false;
+  let handMode = "browse"; // "browse" | "touchpad" | "off"
+  let scrollAxis = "vertical";
   let buffer = "";
   let pendingStats = null;
 
@@ -113,6 +116,20 @@ function createDesktopRightHook({
       const y = Number(msg.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
       try { onRight({ x: Math.round(x), y: Math.round(y) }); } catch { /* caller */ }
+      return true;
+    }
+    if (msg.type === "hand") {
+      if (msg.gesture === "scroll_axis" && (msg.axis === "horizontal" || msg.axis === "vertical")) {
+        scrollAxis = msg.axis;
+      } else if (msg.gesture === "mode") {
+        if (msg.mode === "browse" || msg.mode === "touchpad" || msg.mode === "off") {
+          handMode = msg.mode;
+        } else if (typeof msg.enabled === "boolean") {
+          handMode = msg.enabled ? "browse" : "off";
+        }
+        if (handMode !== "touchpad") scrollAxis = "vertical";
+      }
+      try { onHandGesture(msg); } catch { /* caller */ }
       return true;
     }
     if (msg.type === "error") { log(`desktop hook: ${msg.error || "error"}`); return true; }
@@ -195,8 +212,33 @@ function createDesktopRightHook({
     });
   }
 
+  function setHandMode(next) {
+    const norm = (next === "browse" || next === "touchpad" || next === "off")
+      ? next
+      : (next ? "browse" : "off");
+    handMode = norm;
+    if (handMode !== "touchpad") scrollAxis = "vertical";
+    if (child && child.stdin) {
+      try { child.stdin.write(`mode ${handMode}\n`); } catch { /* ignore */ }
+    }
+    return { ok: true, mode: handMode, handEnabled: handMode !== "off", scrollAxis };
+  }
+
+  function cycleHandMode() {
+    const next = handMode === "browse" ? "touchpad" : (handMode === "touchpad" ? "off" : "browse");
+    return setHandMode(next);
+  }
+
+  function toggleHandMode() {
+    return cycleHandMode();
+  }
+
   return {
     start, stop, stats, handleLine, compile,
+    setHandMode, cycleHandMode, toggleHandMode,
+    handMode: () => handMode,
+    isHandEnabled: () => handMode !== "off",
+    scrollAxis: () => scrollAxis,
     isRunning: () => Boolean(child),
     isReady: () => ready,
     exePath: () => exe,

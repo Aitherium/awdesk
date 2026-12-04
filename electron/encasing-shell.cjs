@@ -396,17 +396,31 @@ function createEncasingShell({
     return true;
   }
 
-  async function openLeft() {
+  function toPhysicalRect(win, dipRect, disp) {
+    if (screen && typeof screen.dipToScreenRect === "function") {
+      try {
+        const pr = screen.dipToScreenRect(win, dipRect);
+        return { left: pr.x, top: pr.y, right: pr.x + pr.width, bottom: pr.y + pr.height };
+      } catch { /* fallback */ }
+    }
+    const sf = disp?.scaleFactor || 1;
+    return {
+      left: Math.round(dipRect.x * sf),
+      top: Math.round(dipRect.y * sf),
+      right: Math.round((dipRect.x + dipRect.width) * sf),
+      bottom: Math.round((dipRect.y + dipRect.height) * sf),
+    };
+  }
+
+  async function openLeft({ reserveBottom = 0 } = {}) {
     if (leftWin && !leftWin.isDestroyed()) { leftWin.show(); return; }
     wireIpc();
     const disp = screen.getPrimaryDisplay();
     const wa = disp.workArea;
-    const sf = disp.scaleFactor || 1;
+    const h = Math.max(400, wa.height - (Number(reserveBottom) || 0));
+    const dipRect = { x: disp.bounds.x, y: wa.y, width: LEFT_WIDTH, height: h };
     leftWin = new BrowserWindow({
-      x: wa.x,
-      y: wa.y,
-      width: LEFT_WIDTH,
-      height: wa.height,
+      ...dipRect,
       frame: false,
       resizable: false,
       movable: false,
@@ -420,15 +434,12 @@ function createEncasingShell({
       },
     });
     leftWin.loadFile(path.join(__dirname, "encasing-shell-left.html"));
+    leftWin.on("moved", () => { if (appBar.isSupported()) setTimeout(() => { void appBar.pinAll(); }, 30); });
     leftWin.on("closed", () => { leftWin = null; });
     if (appBar.isSupported()) {
-      await appBar.registerWindow(leftWin, {
-        edge: ABE_LEFT,
-        left: Math.round(wa.x * sf),
-        top: Math.round(wa.y * sf),
-        right: Math.round((wa.x + LEFT_WIDTH) * sf),
-        bottom: Math.round((wa.y + wa.height) * sf),
-      });
+      const phys = toPhysicalRect(leftWin, dipRect, disp);
+      await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
+      schedulePinSettle();
     }
   }
 
@@ -485,12 +496,38 @@ function createEncasingShell({
     }
   }
 
+  let pinTimer = null;
+
+  function schedulePinSettle() {
+    if (!appBar.isSupported()) return;
+    for (const ms of [80, 260, 650]) {
+      setTimeout(() => { void appBar.pinAll(); }, ms);
+    }
+    if (!pinTimer) {
+      // Guard against Chromium clamping frameless AppBar windows back into WorkArea on display change
+      pinTimer = setInterval(() => {
+        if ((leftWin && !leftWin.isDestroyed()) || (hotbarWin && !hotbarWin.isDestroyed()) || (rightWin && !rightWin.isDestroyed())) {
+          void appBar.pinAll();
+        }
+      }, 2500);
+      if (pinTimer.unref) pinTimer.unref();
+    }
+  }
+
   async function openShell({ withRight = false } = {}) {
     if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; notifyState(); return getState(); }
     active = true;
-    await openLeft();
+    // Dock Bottom MMO Hotbar FIRST so Windows workArea shrinks cleanly from the bottom,
+    // then dock Left Rail above it (x=0, height = remaining workArea) with ZERO overlap!
     await openHotbar({ dockBottom: true });
+    await new Promise((r) => setTimeout(r, 90));
+    await openLeft({ reserveBottom: 0 });
     if (withRight) await openRight("connect");
+    if (appBar.isSupported()) {
+      await new Promise((r) => setTimeout(r, 150));
+      await appBar.refitWindows();
+      schedulePinSettle();
+    }
     notifyState();
     return getState();
   }
@@ -628,16 +665,13 @@ function createEncasingShell({
     }
     const disp = screen.getPrimaryDisplay();
     const wa = disp.workArea;
-    const sf = disp.scaleFactor || 1;
     const docked = Boolean(dockBottom && appBar.isSupported());
-    const w = docked ? wa.width : Math.min(HOTBAR_WIDTH, Math.max(460, wa.width - 40));
-    const x = docked ? wa.x : wa.x + Math.round((wa.width - w) / 2);
+    const w = docked ? disp.bounds.width : Math.min(HOTBAR_WIDTH, Math.max(460, wa.width - 40));
+    const x = docked ? disp.bounds.x : wa.x + Math.round((wa.width - w) / 2);
     const y = docked ? (wa.y + wa.height - HOTBAR_HEIGHT) : (wa.y + wa.height - HOTBAR_HEIGHT - 8);
+    const dipRect = { x, y, width: w, height: HOTBAR_HEIGHT };
     hotbarWin = new BrowserWindow({
-      x,
-      y,
-      width: w,
-      height: HOTBAR_HEIGHT,
+      ...dipRect,
       frame: false,
       transparent: !docked,
       resizable: false,
@@ -655,15 +689,12 @@ function createEncasingShell({
     });
     hotbarWin.setAlwaysOnTop(true, "screen-saver");
     hotbarWin.loadFile(path.join(__dirname, "encasing-shell-hotbar.html"));
+    hotbarWin.on("moved", () => { if (docked) setTimeout(() => { void appBar.pinAll(); }, 30); });
     hotbarWin.on("closed", () => { hotbarWin = null; });
     if (docked) {
-      await appBar.registerWindow(hotbarWin, {
-        edge: ABE_BOTTOM,
-        left: Math.round(wa.x * sf),
-        top: Math.round((wa.y + wa.height - HOTBAR_HEIGHT) * sf),
-        right: Math.round((wa.x + wa.width) * sf),
-        bottom: Math.round((wa.y + wa.height) * sf),
-      });
+      const phys = toPhysicalRect(hotbarWin, dipRect, disp);
+      await appBar.registerWindow(hotbarWin, { edge: ABE_BOTTOM, ...phys });
+      schedulePinSettle();
     }
   }
 

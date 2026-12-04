@@ -271,6 +271,38 @@ function ensureDesktopRightHook() {
   desktopRightHook = require("./desktop-right-hook.cjs").createDesktopRightHook({
     app,
     onRight: (point) => { void orbWindow.openRing({ at: point, hold: false }); },
+    onHandGesture: (ev) => {
+      const g = String(ev && ev.gesture || "");
+      if (g === "mode") {
+        const m = String(ev.mode || "browse");
+        const txt = m === "touchpad"
+          ? "🖐 Mouse Mode: TOUCHPAD (Mid-Click toggles ↔/↕ · Chords+Drag ON · M4+M5 cycles)"
+          : (m === "browse"
+            ? "🖱 Mouse Mode: BROWSE (Native clicks preserved · Hold M4/M5+Drag or Right+Wheel)"
+            : "🖱 Mouse Mode: OFF (Pure Windows defaults · M4+M5 to re-enable)");
+        encasingShell.showBubble(txt, 2200);
+        if (tray) refreshTrayMenu();
+      } else if (g === "scroll_axis") {
+        encasingShell.showBubble(
+          ev.axis === "horizontal" ? "↔ Horizontal Scroll ON (Middle-click to return ↕)" : "↕ Vertical Scroll restored",
+          1600,
+        );
+      } else if (g === "m4_up") {
+        void encasingShell.toggleRadial();
+      } else if (g === "m4_down") {
+        void encasingShell.toggleHotbar();
+      } else if (g === "m4_wheel") {
+        void encasingShell.openHotbarOnLayer(Number(ev.delta) > 0 ? "__cat_next" : "__cat_prev");
+      } else if (g === "m5_up") {
+        void encasingShell.openDictate("once");
+      } else if (g === "m5_left") {
+        void encasingShell.toggleMinimizeLeft();
+      } else if (g === "m5_right") {
+        void encasingShell.toggleRight("connect");
+      } else if (g === "m5_down") {
+        runCommand("snip.region", undefined, { surface: "shortcut" });
+      }
+    },
     log: (line) => console.warn(`[desk] ${line}`),
   });
   return desktopRightHook;
@@ -5215,6 +5247,14 @@ function trayTemplateNow() {
       label: "◨ Toggle awconnect Sidecar (Ctrl+Alt+Shift+C)",
       click: () => void encasingShell.toggleRight("connect"),
     },
+    ...(process.platform === "win32" ? [{
+      label: `✋ Mouse Mode: ${(desktopRightHook?.handMode?.() || "browse").toUpperCase()} (M4+M5 cycles)`,
+      click: () => {
+        const h = ensureDesktopRightHook();
+        h.cycleHandMode();
+        refreshTrayMenu();
+      },
+    }] : []),
     { type: "separator" },
     {
       label: "✂ Freeze-Frame Snip",

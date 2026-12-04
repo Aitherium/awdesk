@@ -26,9 +26,15 @@
   }
   .pager {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 3px; height: 42px; min-width: 110px; padding: 0 7px;
+    gap: 3px; height: 42px; min-width: 132px; padding: 0 7px;
     border-radius: 7px; background: var(--bg-surface); border: 1px solid var(--border-subtle);
   }
+  .axis-tag {
+    font: 700 8.5px/1 var(--font-mono); color: var(--text-muted);
+    padding: 1px 4px; border-radius: 4px; border: 1px solid var(--border-subtle);
+    margin-left: 3px; cursor: pointer;
+  }
+  .axis-tag.horiz { color: #FACC15; border-color: rgba(250, 204, 21, 0.55); background: rgba(250, 204, 21, 0.12); }
   .pager-row { display: flex; align-items: center; gap: 5px; }
   .pager-lbl {
     font: 700 9.5px/1 var(--font-mono);
@@ -67,11 +73,12 @@
 </head>
 <body>
 <div class="bar" id="bar">
-  <div class="pager" title="Vertical scroll = Page · Horizontal swipe / Shift+Scroll = Category (APPS · INPUT · SKILLS · SPIRITS)">
+  <div class="pager" title="Wheel = scroll (Middle-Click toggles ↕ Page / ↔ Category) · M4/M5 = Category · Right+Wheel = Category">
     <div class="pager-row">
       <button class="arr" id="prev" title="Previous level">◄</button>
       <span class="pager-lbl" id="rowLbl">APPS 1/2</span>
       <button class="arr" id="next" title="Next level">►</button>
+      <span class="axis-tag" id="axisTag" title="Middle-click anywhere on bar to toggle scroll direction (↕ Page / ↔ Category)">↕</span>
     </div>
     <div class="dots" id="dots"></div>
   </div>
@@ -236,7 +243,54 @@
   document.getElementById("hideBtn").addEventListener("click", () => api.run?.("shell.hotbar"));
 
   let wheelLock = 0;
-  document.getElementById("bar").addEventListener("wheel", (e) => {
+  let horizMode = localStorage.getItem("aitheros-hotbar-horiz") === "1";
+  let rightDown = false;
+  let rightUsed = false;
+
+  function renderAxisTag() {
+    const tag = document.getElementById("axisTag");
+    if (!tag) return;
+    tag.textContent = horizMode ? "↔" : "↕";
+    tag.className = "axis-tag" + (horizMode ? " horiz" : "");
+    tag.title = horizMode
+      ? "Scroll axis: HORIZONTAL (Category) — Middle-click to switch to ↕ Page"
+      : "Scroll axis: VERTICAL (Page) — Middle-click to switch to ↔ Category";
+  }
+  function toggleAxis() {
+    horizMode = !horizMode;
+    try { localStorage.setItem("aitheros-hotbar-horiz", horizMode ? "1" : "0"); } catch {}
+    renderAxisTag();
+  }
+  document.getElementById("axisTag")?.addEventListener("click", (e) => { e.stopPropagation(); toggleAxis(); });
+  renderAxisTag();
+
+  const barEl = document.getElementById("bar");
+  barEl.addEventListener("mousedown", (e) => {
+    if (e.button === 1) {
+      e.preventDefault();
+      toggleAxis();
+    } else if (e.button === 2) {
+      rightDown = true;
+      rightUsed = false;
+    } else if (e.button === 3) {
+      e.preventDefault();
+      stepCategory(-1);
+    } else if (e.button === 4) {
+      e.preventDefault();
+      stepCategory(1);
+    }
+  });
+  window.addEventListener("mouseup", (e) => {
+    if (e.button === 2) rightDown = false;
+  });
+  barEl.addEventListener("auxclick", (e) => {
+    if (e.button === 1 || e.button === 3 || e.button === 4) e.preventDefault();
+  });
+  barEl.addEventListener("contextmenu", (e) => {
+    if (rightUsed) { e.preventDefault(); rightUsed = false; }
+  });
+
+  barEl.addEventListener("wheel", (e) => {
     const now = Date.now();
     if (now - wheelLock < 110) return;
     const ax = Math.abs(e.deltaX);
@@ -244,7 +298,8 @@
     if (ax < 6 && ay < 6) return;
     e.preventDefault();
     wheelLock = now;
-    if (ax > ay || e.shiftKey) {
+    if (rightDown) rightUsed = true;
+    if (ax > ay || e.shiftKey || horizMode || rightDown) {
       const dir = (ax > ay ? e.deltaX : e.deltaY) > 0 ? 1 : -1;
       stepCategory(dir);
     } else {
@@ -254,7 +309,9 @@
 
   api.onHotbarLayer?.((name) => {
     const n = String(name || "").toLowerCase();
-    if (n === "input") setIdx(2);
+    if (n === "__cat_next") stepCategory(1);
+    else if (n === "__cat_prev") stepCategory(-1);
+    else if (n === "input") setIdx(2);
     else if (n === "nav") setIdx(3);
     else if (n === "apps") setIdx(0);
     else if (n === "skills") setIdx(4);
