@@ -31,9 +31,9 @@ const toolSurface = require("./tool-surface.cjs");
 /** A fairy whose source went unreadable is reaped this long after it was last seen. */
 const STALE_MS = 30_000;
 /** Fairies drawn before the tail becomes one counted bead. */
-const CAP = 8;
+const CAP = 12;
 /** Core Aitherium spirits kept visible in the desktop swarm even when idle. */
-const CORE_CREW = ["atlas", "demiurge", "lyra", "iris", "vera", "hera", "saga"];
+const CORE_CREW = ["atlas", "demiurge", "lyra", "iris", "vera", "hera", "saga", "chaos", "nova", "themis"];
 /** Session states that mean the session is over (awsh daemon rows). */
 const ENDED_RE = /^(ended|exited|done|completed|finished|stopped|killed|failed|dead|closed|cancelled)$/i;
 const WAITING_RE = /^(waiting|waiting[_-]approval|waiting[_-]permission|waiting[_-]input|blocked\??)$/i;
