@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>Aither Speech Bubble</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    background: transparent; color: #E8F0F8; user-select: none;
+    font: 13px/1.45 "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  }
+  .bubble {
+    width: 100%; height: 100%;
+    padding: 12px 15px;
+    background: linear-gradient(180deg, rgba(12, 15, 24, 0.96) 0%, rgba(7, 9, 14, 0.98) 100%);
+    border: 1px solid rgba(0, 229, 255, 0.45);
+    border-radius: 14px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.68);
+    display: flex; flex-direction: column; gap: 6px;
+    cursor: pointer;
+  }
+  .hdr {
+    display: flex; align-items: center; gap: 6px;
+    font: 700 10.5px/1 "JetBrains Mono", monospace;
+    letter-spacing: 0.7px; color: #00E5FF;
+  }
+  .hdr .sub { margin-left: auto; color: #64748B; font-weight: 500; }
+  .txt {
+    flex: 1; overflow-y: auto; color: #F1F5F9; font-size: 13px;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .txt::-webkit-scrollbar { width: 4px; }
+  .txt::-webkit-scrollbar-thumb { background: #263148; border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="bubble" id="bubble" title="Hover to hold · Click to dismiss">
+  <div class="hdr"><span>✦ AITHER</span><span class="sub" id="sub">speaking…</span></div>
+  <div class="txt" id="txt"></div>
+</div>
+<script>
+(() => {
+  const api = window.aitherShell || {};
+  const txtEl = document.getElementById("txt");
+  const subEl = document.getElementById("sub");
+  const bubble = document.getElementById("bubble");
+
+  let stepTimer = null;
+  let hideTimer = null;
+  let hovered = false;
+  let finished = false;
+
+  function scheduleHide(ms = 4800) {
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (!hovered) api.run?.("bubble.close");
+    }, ms);
+  }
+
+  bubble.addEventListener("mouseenter", () => {
+    hovered = true;
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+  });
+  bubble.addEventListener("mouseleave", () => {
+    hovered = false;
+    if (finished) scheduleHide(2200);
+  });
+  bubble.addEventListener("click", () => api.run?.("bubble.close"));
+
+  api.onBubble?.((payload = {}) => {
+    if (stepTimer) { clearInterval(stepTimer); stepTimer = null; }
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    finished = false;
+    const full = String(payload.text || "").trim();
+    const durationMs = Math.max(800, Number(payload.durationMs || Math.max(1200, full.split(/\s+/).length * 320)));
+    const words = full ? full.split(/\s+/) : [];
+    txtEl.textContent = "";
+    subEl.textContent = "speaking…";
+    if (!words.length) {
+      api.run?.("bubble.close");
+      return;
+    }
+    let idx = 0;
+    const perWord = Math.max(45, Math.min(340, Math.floor(durationMs / words.length)));
+    stepTimer = setInterval(() => {
+      idx += 1;
+      txtEl.textContent = words.slice(0, idx).join(" ");
+      txtEl.scrollTop = txtEl.scrollHeight;
+      if (idx >= words.length) {
+        clearInterval(stepTimer);
+        stepTimer = null;
+        finished = true;
+        subEl.textContent = "click to dismiss";
+        scheduleHide(4800);
+      }
+    }, perWord);
+  });
+})();
+</script>
+</body>
+</html>
