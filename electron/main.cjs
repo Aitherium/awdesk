@@ -4055,6 +4055,11 @@ async function handleVoiceHeard(text, provenance) {
     if (raw.trim()) {
       voiceRejections.record({ text: raw, provenance: kind, reasons: verdict.reasons });
       debugLog("voice rejected", kind, verdict.reasons.join("; "), raw.slice(0, 120));
+      if (voiceAsk.waiting || orbWindow.nudgeCard()) {
+        try {
+          orbWindow.flashNudge(`Heard "${raw.trim().slice(0, 60)}" (ignored: ${verdict.reasons[0]}) — try again or click`, { error: true });
+        } catch { /* cosmetic */ }
+      }
       return { ok: true, rejected: true, ignored: verdict.reasons[0], reasons: verdict.reasons };
     }
     return { ok: false, error: "nothing was heard" };
@@ -4063,6 +4068,7 @@ async function handleVoiceHeard(text, provenance) {
   if (!said) return { ok: false, error: "nothing was heard" };
   debugLog("voice heard", kind, said.slice(0, 120));
   if (voiceAsk.offer(said)) {
+    try { orbWindow.flashNudge(`Heard: "${said.slice(0, 80)}" — applying…`, { keep: true }); } catch { /* cosmetic */ }
     void speakAloud("Got it.", undefined, undefined, "slot0", "service:awdesk-voice");
     return { ok: true, text: said, answered: true };
   }
@@ -4192,7 +4198,8 @@ async function answerCardByVoice(card) {
     void speakAloud("That one was already answered.", undefined, undefined, "slot0", "service:awdesk-voice");
     return { ok: false, kind: "none", error: "already answered" };
   }
-  const reply = matchReply(card, res.answer);
+  const heard = String(res.answer || "").trim();
+  const reply = matchReply(card, heard);
   if (reply.kind === "answer") {
     // The ONE desk answer path: a destructive card still goes to the signed window.
     let verdict = await answerDeckCard(card.id, reply.key, null, "answered by voice");
@@ -4200,30 +4207,33 @@ async function answerCardByVoice(card) {
     const pending = Boolean(verdict && typeof verdict === "object" && verdict.pending);
     const line = pending ? "Finish it in the approval window." : verdict ? `Answered: ${reply.label}.` : "I could not record that answer.";
     void speakAloud(line, undefined, undefined, "slot0", "service:awdesk-voice");
-    return verdict ? { ok: true, kind: "answer", key: reply.key, label: reply.label, pending } : { ok: false, kind: "answer", error: "the answer did not go through" };
+    return verdict
+      ? { ok: true, kind: "answer", key: reply.key, label: reply.label, pending, heard }
+      : { ok: false, kind: "answer", error: "the answer did not go through", heard };
   }
   if (reply.kind === "later") {
     // "Later" said to the fairy: nothing is recorded on the card; the fairy puts it off.
     void speakAloud("Okay, later.", undefined, undefined, "slot0", "service:awdesk-voice");
-    return { ok: true, kind: "later" };
+    return { ok: true, kind: "later", heard };
   }
   if (reply.kind === "steer") {
     const ok = decisionCards.steerCard(card.id, reply.text);
     void speakAloud(ok ? "Sent that to the session." : "I could not send that.", undefined, undefined, "slot0", "service:awdesk-voice");
-    return ok ? { ok: true, kind: "steer" } : { ok: false, kind: "steer", error: "the steer did not go through" };
+    return ok ? { ok: true, kind: "steer", heard } : { ok: false, kind: "steer", error: "the steer did not go through", heard };
   }
-  return { ok: false, kind: "none", error: "nothing heard" };
+  return { ok: false, kind: "none", error: "nothing heard", heard };
 }
 
 /**
  * The fairy whisper's "Talk" (owner 2026-11-08): the same voice card flow, started
  * by the owner. A muted mic or an ask already waiting is said in the whisper, never
- * a silent no-op.
+ * a silent no-op. If an older card held the listen slot, supersede it cleanly so
+ * the currently visible card actually listens for the owner's verbal reply.
  */
 async function talkAboutCard(card) {
   if (!card || !card.id) return { ok: false, error: "no card" };
   if (micMuted()) return { ok: false, muted: true, error: "microphone is muted" };
-  if (voiceAsk.waiting) return { ok: false, error: "already listening for another answer" };
+  if (voiceAsk.waiting) voiceAsk.cancel("superseded by newer card");
   return answerCardByVoice(card);
 }
 

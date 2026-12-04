@@ -31,7 +31,9 @@ const toolSurface = require("./tool-surface.cjs");
 /** A fairy whose source went unreadable is reaped this long after it was last seen. */
 const STALE_MS = 30_000;
 /** Fairies drawn before the tail becomes one counted bead. */
-const CAP = 6;
+const CAP = 8;
+/** Core Aitherium spirits kept visible in the desktop swarm even when idle. */
+const CORE_CREW = ["atlas", "demiurge", "lyra", "iris", "vera", "hera", "saga"];
 /** Session states that mean the session is over (awsh daemon rows). */
 const ENDED_RE = /^(ended|exited|done|completed|finished|stopped|killed|failed|dead|closed|cancelled)$/i;
 const WAITING_RE = /^(waiting|waiting[_-]approval|waiting[_-]permission|waiting[_-]input|blocked\??)$/i;
@@ -156,33 +158,49 @@ function sessionEntries(rows) {
   });
 }
 
-/** Platform agents (Atlas presence) that are working or waiting: one fairy each. */
-function agentEntries(presence) {
+/** Platform agents (Atlas presence) — active workers first, plus optional idle/core crew. */
+function agentEntries(presence, { includeIdle = false, coreCrew = [] } = {}) {
   const out = [];
   const seen = new Set();
   for (const raw of Array.isArray(presence) ? presence : []) {
     const row = agentFairy.normalizePresence(raw);
     if (!row || row.agent.startsWith("session-") || seen.has(row.agent)) continue;
-    if (row.state !== "working" && row.state !== "waiting") continue;
+    const active = row.state === "working" || row.state === "waiting";
+    if (!active && !includeIdle) continue;
     seen.add(row.agent);
     const f = agentFairy.crewFairy(row.agent);
     out.push({
       key: `a:${row.agent}`, kind: "agent", source: "presence",
       agent: f.agent || row.agent, label: row.label || f.label, ...looks(f),
-      state: "working", cardId: "", sessionId: "",
-      title: clip(row.work.length ? row.work[0].title : `${row.label || f.label} is working`, 110),
+      state: active ? "working" : "idle", cardId: "", sessionId: "",
+      title: active
+        ? clip(row.work.length ? row.work[0].title : `${row.label || f.label} is working`, 110)
+        : `${row.label || f.label} · ready`,
       count: 0, threadUrl: row.threadUrl, dmUrl: row.dmUrl, bot: row.bot,
+    });
+  }
+  for (const id of Array.isArray(coreCrew) ? coreCrew : []) {
+    const key = agentFairy.crewKey(id);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const f = agentFairy.crewFairy(key);
+    out.push({
+      key: `a:${key}`, kind: "agent", source: "crew",
+      agent: f.agent || key, label: f.label, ...looks(f),
+      state: "idle", cardId: "", sessionId: "",
+      title: `${f.label} · ready`,
+      count: 0, threadUrl: "", dmUrl: "", bot: false,
     });
   }
   return out;
 }
 
 /** Every entry the live sources hold now, decisions first. */
-function liveEntries({ cards = [], sessions = [], presence = [], nowMs = Date.now() } = {}) {
+function liveEntries({ cards = [], sessions = [], presence = [], nowMs = Date.now(), includeIdle = false, coreCrew = [] } = {}) {
   return [
     ...decisionEntries(cards, nowMs),
     ...sessionEntries(sessionRows(sessions)),
-    ...agentEntries(presence),
+    ...agentEntries(presence, { includeIdle, coreCrew }),
   ];
 }
 
@@ -262,6 +280,7 @@ function countLabel(list) {
 module.exports = {
   STALE_MS,
   CAP,
+  CORE_CREW,
   cardLive,
   decisionEntries,
   sessionRows,

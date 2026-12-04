@@ -1549,7 +1549,7 @@
     window.addEventListener("blur", () => endDrag("blur"));
     document.addEventListener("visibilitychange", () => { if (document.hidden) endDrag("hidden"); });
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") endDrag("escape"); });
-    window.addEventListener("mousemove", (e) => {
+    window.addEventListener("pointermove", (e) => {
       if (dragging) {
         stir();
         if (e.buttons === 0) return endDrag("buttonless");
@@ -1559,9 +1559,10 @@
       if (press && e.buttons === 1 && Math.hypot(e.screenX - press.x, e.screenY - press.y) > DRAG_PX) {
         stir();
         const m = press.m;
+        const pid = press.pointerId ?? e.pointerId;
         press = null;
-        dragging = { m, pointerId: e.pointerId };
-        try { document.body.setPointerCapture(e.pointerId); } catch { /* capture is a nicety */ }
+        dragging = { m, pointerId: pid };
+        try { document.body.setPointerCapture(pid); } catch { /* capture is a nicety */ }
         m.el.classList.add("drag");
         dwell.off();
         document.body.classList.add("dragging");
@@ -1855,8 +1856,13 @@
       // The count stays in the hover/aria (mateTip), never a floating number.
       matesEl.append(el);
     }
+    let dragPointerId = null;
     function endDrag() {
       press = null;
+      if (dragPointerId != null) {
+        try { document.body.releasePointerCapture(dragPointerId); } catch { /* not captured */ }
+        dragPointerId = null;
+      }
       if (!dragging) return;
       dragging = false;
       droppedAt = Date.now();
@@ -1865,18 +1871,19 @@
     }
     window.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || !mate) return;
-      press = { x: e.screenX, y: e.screenY };
+      press = { x: e.screenX, y: e.screenY, pointerId: e.pointerId };
+      dragPointerId = e.pointerId;
       dwell.off();
       try { document.body.setPointerCapture(e.pointerId); } catch { /* capture is a nicety */ }
     });
-    window.addEventListener("mousemove", (e) => {
+    window.addEventListener("pointermove", (e) => {
       lastPoint = { x: e.screenX, y: e.screenY };
       if (dragging) {
         if (e.buttons === 0) return endDrag();
         api.swarmDrag("move", mate.agent, "pin");
         return;
       }
-      if (press && e.buttons === 1 && Math.hypot(e.screenX - press.x, e.screenY - press.y) > 8 && mate) {
+      if (press && e.buttons === 1 && Math.hypot(e.screenX - press.x, e.screenY - press.y) > 4 && mate) {
         press = null;
         dragging = true;
         document.body.classList.add("grabbing");
@@ -2133,16 +2140,20 @@
       inside = next;
       api.nudgeAct("hover", next);
     }
-    window.addEventListener("mousemove", (e) => {
+    function markPointInside(clientX, clientY) {
       const r = box.getBoundingClientRect();
       // Near the window edge is still "on it": that is the band Windows uses to
       // resize the card, and it must not be click-through.
-      const nearEdge = e.clientX <= 12 || e.clientY <= 12
-        || e.clientX >= window.innerWidth - 12 || e.clientY >= window.innerHeight - 12;
+      const nearEdge = clientX <= 12 || clientY <= 12
+        || clientX >= window.innerWidth - 12 || clientY >= window.innerHeight - 12;
       setInside(box.classList.contains("on")
-        && (nearEdge || (e.clientX >= r.left && e.clientX <= r.right
-          && e.clientY >= r.top && e.clientY <= r.bottom)));
-    });
+        && (nearEdge || (clientX >= r.left && clientX <= r.right
+          && clientY >= r.top && clientY <= r.bottom)));
+    }
+    window.addEventListener("mousemove", (e) => markPointInside(e.clientX, e.clientY));
+    window.addEventListener("pointerenter", () => { if (box.classList.contains("on")) setInside(true); });
+    box.addEventListener("mouseenter", () => { if (box.classList.contains("on")) setInside(true); });
+    window.addEventListener("wheel", () => { if (box.classList.contains("on")) setInside(true); }, { passive: true });
     window.addEventListener("mouseleave", () => setInside(false));
     function button(label, cls, onClick, tip) {
       const b = document.createElement("button");
@@ -2381,6 +2392,7 @@
       box.classList.remove("talking");
       requestAnimationFrame(() => {
         box.classList.add("on");
+        if (box.matches && box.matches(":hover")) setInside(true);
         // Tell main how tall the card really is, so long labels are never clipped.
         api.nudgeAct("size", String(Math.ceil(box.getBoundingClientRect().height + 20)));
       });
