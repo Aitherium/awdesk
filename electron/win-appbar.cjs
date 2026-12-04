@@ -91,6 +91,67 @@ public static class AitherAppBar {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder sb, int max);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder sb, int max);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TOOLWINDOW = 0x00000080;
+
+    private static string EscJson(string s) {
+        if (s == null) return "";
+        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ");
+    }
+
+    public static string ListWindows(System.Collections.Generic.HashSet<long> skipHwnds) {
+        IntPtr fg = GetForegroundWindow();
+        var items = new System.Collections.Generic.List<string>();
+        EnumWindows((h, l) => {
+            if (!IsWindowVisible(h)) return true;
+            long hv = h.ToInt64();
+            if (skipHwnds != null && skipHwnds.Contains(hv)) return true;
+            int ex = GetWindowLong(h, GWL_EXSTYLE);
+            if ((ex & WS_EX_TOOLWINDOW) != 0) return true;
+            var tsb = new System.Text.StringBuilder(256);
+            int len = GetWindowText(h, tsb, 256);
+            if (len <= 0) return true;
+            string title = tsb.ToString().Trim();
+            if (title.Length == 0) return true;
+            if (title == "Program Manager" || title.StartsWith("AitherOS Shell") || title.StartsWith("AitherOS Top") || title.StartsWith("AitherOS Window") || title.StartsWith("AitherOS 2D MMO") || title.StartsWith("Aither spirit") || title.StartsWith("Aither swarm") || title.StartsWith("Aither Speech")) return true;
+            var csb = new System.Text.StringBuilder(128);
+            GetClassName(h, csb, 128);
+            string cls = csb.ToString();
+            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow" || cls == "ApplicationFrameWindow" && title == "Settings") return true;
+            RECT r;
+            if (!GetWindowRect(h, out r)) return true;
+            if (!IsIconic(h) && ((r.right - r.left) < 140 || (r.bottom - r.top) < 80)) return true;
+            bool act = (h == fg);
+            items.Add("{\"hwnd\":\"" + hv + "\",\"title\":\"" + EscJson(title) + "\",\"active\":" + (act ? "true" : "false") + "}");
+            return items.Count < 16;
+        }, IntPtr.Zero);
+        return "[" + string.Join(",", items.ToArray()) + "]";
+    }
+
+    public static void FocusWindow(long hwndVal) {
+        IntPtr h = new IntPtr(hwndVal);
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        SetForegroundWindow(h);
+    }
+
     public static void InitDpi() {
         try {
             // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4
@@ -218,6 +279,12 @@ try {
                 $h = [long]$parts[1]
                 [AitherAppBar]::Unregister($h)
                 [void]$registered.Remove($h)
+                [Console]::Out.WriteLine("OK")
+            } elseif ($cmd -eq "LISTWIN") {
+                $js = [AitherAppBar]::ListWindows($registered)
+                [Console]::Out.WriteLine("OK $js")
+            } elseif ($cmd -eq "FOCUS" -and $parts.Length -ge 2) {
+                [AitherAppBar]::FocusWindow([long]$parts[1])
                 [Console]::Out.WriteLine("OK")
             } elseif ($cmd -eq "PIN") {
                 [AitherAppBar]::PinAll()
@@ -357,6 +424,18 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     } catch { /* ignore */ }
   }
 
+  async function listWindows() {
+    if (platform !== "win32") return [];
+    const res = await send("LISTWIN");
+    if (!res.ok) return [];
+    try { return JSON.parse(res.raw.slice(3)); } catch { return []; }
+  }
+
+  async function focusWindow(hwnd) {
+    if (platform !== "win32" || !hwnd) return { ok: false };
+    return send(`FOCUS ${String(hwnd).replace(/[^0-9]/g, "")}`);
+  }
+
   async function pinAll() {
     if (platform !== "win32") return { ok: false, reason: "unsupported" };
     return send("PIN");
@@ -376,6 +455,8 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     registerWindow,
     unregisterWindow,
     unregisterAll,
+    listWindows,
+    focusWindow,
     pinAll,
     refitWindows,
     isSupported: () => platform === "win32",

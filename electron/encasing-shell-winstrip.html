@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>AitherOS Window Strip</title>
+<link rel="stylesheet" href="./darkglass-theme.css" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #06080D; color: #CBD5E1; user-select: none;
+    font: 11px/1 "Inter", "Segoe UI Variable Text", system-ui, sans-serif;
+  }
+  .strip {
+    height: 100%; width: 100%; display: flex; align-items: center; gap: 5px;
+    padding: 3px 8px; overflow-x: auto; overflow-y: hidden;
+    background: #06080D; border-bottom: 1px solid #182030;
+  }
+  .strip::-webkit-scrollbar { height: 0; }
+  .win-btn {
+    all: unset; box-sizing: border-box; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 24px; max-width: 220px; min-width: 90px; flex: 0 1 190px;
+    padding: 0 9px; border-radius: 6px;
+    background: #0D111B; border: 1px solid #1C2436; color: #94A3B8;
+    font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    transition: background 80ms ease, border-color 80ms ease, color 80ms ease;
+  }
+  .win-btn:hover { background: #141B2B; color: #E2E8F0; border-color: #2C3A57; }
+  .win-btn.active {
+    background: rgba(0, 229, 255, 0.14);
+    border-color: rgba(0, 229, 255, 0.72);
+    color: #E8F9FF; font-weight: 600;
+    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.18);
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: #475569; }
+  .win-btn.active .dot { background: #00E5FF; box-shadow: 0 0 6px #00E5FF; }
+  .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { color: #64748B; font-size: 11px; padding-left: 4px; }
+</style>
+</head>
+<body>
+<div class="strip" id="strip"><span class="empty">AitherOS · scanning open windows…</span></div>
+<script>
+(() => {
+  const api = window.aitherShell || {};
+  const strip = document.getElementById("strip");
+  let lastKey = "";
+
+  function render(wins) {
+    const arr = Array.isArray(wins) ? wins : [];
+    const key = arr.map((w) => `${w.hwnd}:${w.active ? 1 : 0}:${w.title}`).join("|");
+    if (key === lastKey) return;
+    lastKey = key;
+    strip.innerHTML = "";
+    if (!arr.length) {
+      strip.innerHTML = `<span class="empty">Desktop clear — open an app from the left rail or hotbar</span>`;
+      return;
+    }
+    for (const w of arr.slice(0, 14)) {
+      const b = document.createElement("button");
+      b.className = "win-btn" + (w.active ? " active" : "");
+      b.title = w.title;
+      b.innerHTML = `<span class="dot"></span><span class="lbl"></span>`;
+      b.querySelector(".lbl").textContent = w.title;
+      b.addEventListener("click", () => api.focusWindow?.(w.hwnd));
+      strip.appendChild(b);
+    }
+  }
+
+  async function poll() {
+    try {
+      const wins = await api.listWindows?.();
+      render(wins);
+    } catch {}
+  }
+  poll();
+  setInterval(poll, 1200);
+})();
+</script>
+</body>
+</html>

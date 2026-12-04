@@ -251,6 +251,8 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   rootDir: path.join(__dirname, ".."),
   runCommand: (id) => runCommand(id, undefined, { surface: "shortcut" }),
   getNeedsYou: () => (Array.isArray(needsYou) ? needsYou : []),
+  getInputState: () => ensureDesktopRightHook().getInputBindings(),
+  cycleMouseMode: () => { ensureDesktopRightHook().cycleHandMode(); if (tray) refreshTrayMenu(); },
   speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
   openUrl: (url) => {
     try { void browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url }); }
@@ -10362,7 +10364,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           voiceAsk.cancel("answered elsewhere");
           try {
             if (orbWindow.nudgeCard && orbWindow.nudgeCard()?.id === goneId) {
-              orbWindow.endNudge("answered", { stay: true });
+              orbWindow.endNudge("answered");
             }
           } catch { /* best-effort */ }
         }

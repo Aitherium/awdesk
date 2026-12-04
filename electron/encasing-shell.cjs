@@ -21,9 +21,11 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-const { createWinAppBar, ABE_LEFT, ABE_RIGHT, ABE_BOTTOM } = require("./win-appbar.cjs");
+const { createWinAppBar, ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM } = require("./win-appbar.cjs");
 const { createInputController } = require("./win-input-bridge.cjs");
 
+const TOPBAR_HEIGHT = 30;
+const WINSTRIP_HEIGHT = 30;
 const LEFT_WIDTH = 236;
 const LEFT_MINI_WIDTH = 8;
 const RIGHT_WIDTH = 328;
@@ -172,6 +174,8 @@ function createEncasingShell({
   rootDir = path.join(__dirname, ".."),
   runCommand = () => {},
   getNeedsYou = () => [],
+  getInputState = () => ({ mouse_mode: "browse" }),
+  cycleMouseMode = () => {},
   speakAloud = () => {},
   openUrl = () => {},
   onStateChange = () => {},
@@ -180,6 +184,8 @@ function createEncasingShell({
   const { BrowserWindow, ipcMain, screen, shell, clipboard } = electron || {};
   const appBar = createWinAppBar();
 
+  let topWin = null;
+  let winStripWin = null;
   let leftWin = null;
   let rightWin = null;
   let radialWin = null;
@@ -225,6 +231,8 @@ function createEncasingShell({
   function getState() {
     return {
       active: Boolean(active || (leftWin && !leftWin.isDestroyed())),
+      topBarOpen: Boolean(topWin && !topWin.isDestroyed()),
+      winStripOpen: Boolean(winStripWin && !winStripWin.isDestroyed()),
       leftOpen: Boolean(leftWin && !leftWin.isDestroyed()),
       rightOpen: Boolean(rightWin && !rightWin.isDestroyed()),
       hotbarOpen: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
@@ -277,6 +285,7 @@ function createEncasingShell({
     if (cmd === "shell.minimize-left") { void toggleMinimizeLeft(); return; }
     if (cmd === "shell.autohide-left") { void toggleAutoHideLeft(); return; }
     if (cmd === "shell.autohide-right") { void toggleAutoHideRight(); return; }
+    if (cmd === "shell.mouse-cycle") { try { cycleMouseMode(); } catch { /* ignore */ } return; }
     if (cmd === "shell.hotbar") { void toggleHotbar(); return; }
     if (cmd === "gargbot.open") { openGargbot(); return; }
     if (cmd === "gargbot.hide") { hideGargbot(); return; }
@@ -338,6 +347,9 @@ function createEncasingShell({
 
     ipcMain.handle("aither-shell:telemetry", () => readHostTelemetry());
     ipcMain.handle("aither-shell:pulse", () => fetchJson("https://pulse.aitherium.com/status", 3500));
+    ipcMain.handle("aither-shell:input-state", () => { try { return getInputState(); } catch { return { mouse_mode: "browse" }; } });
+    ipcMain.handle("aither-shell:list-windows", () => appBar.listWindows());
+    ipcMain.handle("aither-shell:focus-window", (_e, hwnd) => appBar.focusWindow(hwnd));
     ipcMain.handle("aither-shell:inbox", () => {
       try {
         const items = getNeedsYou() || [];
@@ -527,14 +539,95 @@ function createEncasingShell({
     }
   }
 
+  async function openTopBar() {
+    if (topWin && !topWin.isDestroyed()) { topWin.show(); return; }
+    wireIpc();
+    const disp = screen.getPrimaryDisplay();
+    const dipRect = { x: disp.bounds.x, y: disp.bounds.y, width: disp.bounds.width, height: TOPBAR_HEIGHT };
+    topWin = new BrowserWindow({
+      ...dipRect,
+      frame: false,
+      resizable: false,
+      movable: false,
+      focusable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      backgroundColor: "#07080B",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    topWin.setAlwaysOnTop(true, "screen-saver");
+    topWin.loadFile(path.join(__dirname, "encasing-shell-topbar.html"));
+    topWin.on("moved", () => { if (appBar.isSupported()) setTimeout(() => { void appBar.pinAll(); }, 30); });
+    topWin.on("closed", () => { topWin = null; });
+    if (appBar.isSupported()) {
+      const phys = toPhysicalRect(topWin, dipRect, disp);
+      await appBar.registerWindow(topWin, { edge: ABE_TOP, ...phys });
+    }
+  }
+
+  async function openWinStrip() {
+    if (winStripWin && !winStripWin.isDestroyed()) { winStripWin.show(); return; }
+    wireIpc();
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const dipRect = { x: wa.x, y: wa.y, width: Math.max(400, wa.width), height: WINSTRIP_HEIGHT };
+    winStripWin = new BrowserWindow({
+      ...dipRect,
+      frame: false,
+      resizable: false,
+      movable: false,
+      focusable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      backgroundColor: "#06080D",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    winStripWin.setAlwaysOnTop(true, "screen-saver");
+    winStripWin.loadFile(path.join(__dirname, "encasing-shell-winstrip.html"));
+    winStripWin.on("moved", () => { if (appBar.isSupported()) setTimeout(() => { void appBar.pinAll(); }, 30); });
+    winStripWin.on("closed", () => { winStripWin = null; });
+    if (appBar.isSupported()) {
+      const phys = toPhysicalRect(winStripWin, dipRect, disp);
+      await appBar.registerWindow(winStripWin, { edge: ABE_TOP, ...phys });
+    }
+  }
+
+  async function closeTopBars() {
+    if (winStripWin && !winStripWin.isDestroyed()) {
+      await appBar.unregisterWindow(winStripWin);
+      winStripWin.close();
+      winStripWin = null;
+    }
+    if (topWin && !topWin.isDestroyed()) {
+      await appBar.unregisterWindow(topWin);
+      topWin.close();
+      topWin = null;
+    }
+  }
+
   async function openShell({ withRight = false } = {}) {
     if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; notifyState(); return getState(); }
     active = true;
-    // Dock Bottom MMO Hotbar FIRST so Windows workArea shrinks cleanly from the bottom,
-    // then dock Left Rail above it (x=0, height = remaining workArea) with ZERO overlap!
+    // Exact 1:1 awnix0 4-layer order:
+    //   1. Top Status Bar (0, 0, fullW, 30)
+    //   2. Bottom 2D MMO Hotbar (0, bottom-52, fullW, 52)
+    //   3. Left Rail (0, 30, 236, remainingH)
+    //   4. Top Open-Window Strip (236, 30, fullW-236, 30)
+    await openTopBar();
+    await new Promise((r) => setTimeout(r, 70));
     await openHotbar({ dockBottom: true });
-    await new Promise((r) => setTimeout(r, 90));
+    await new Promise((r) => setTimeout(r, 70));
     await openLeft({ reserveBottom: 0 });
+    await new Promise((r) => setTimeout(r, 70));
+    await openWinStrip();
     if (withRight) await openRight("connect");
     if (appBar.isSupported()) {
       await new Promise((r) => setTimeout(r, 150));
@@ -548,6 +641,7 @@ function createEncasingShell({
   async function closeShell() {
     if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; notifyState(); return getState(); }
     active = false;
+    await closeTopBars();
     if (leftWin && !leftWin.isDestroyed()) {
       await appBar.unregisterWindow(leftWin);
       leftWin.close();

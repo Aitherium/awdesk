@@ -4955,8 +4955,10 @@ function ensureNudge() {
     ...size,
     show: false, frame: false, transparent: true, resizable: true, movable: true,
     minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true,
-    // focusable:false -- the whisper NEVER takes the keyboard from what the owner is doing.
-    alwaysOnTop: true, hasShadow: false, focusable: false, title: "Aither nudge",
+    // focusable:true + showInactive() never steals focus on appear, while letting the owner
+    // click buttons, X, and inputs reliably on Windows 11 (focusable:false / WS_EX_NOACTIVATE
+    // dropped clicks on cards, owner 2026-12-04).
+    alwaysOnTop: true, hasShadow: false, focusable: true, title: "Aither nudge",
     backgroundColor: "#00000000",
     webPreferences: {
       preload: path.join(__dirname, "orb-preload.cjs"),
@@ -4981,6 +4983,15 @@ function ensureNudge() {
     const b = nudgeWindow.getBounds();
     state = { ...state, card: cardStay.normalizeCard({ ...state.card, width: b.width, height: b.height, fit: false }) };
     saveState();
+  });
+  nudgeWindow.webContents.on("did-finish-load", () => {
+    if (nudging && alive(nudgeWindow)) {
+      try {
+        nudgeWindow.setIgnoreMouseEvents(false);
+        nudgeWindow.setAlwaysOnTop(true, "screen-saver");
+        nudgeWindow.moveTop();
+      } catch { /* gone */ }
+    }
   });
   void nudgeWindow.loadFile(path.join(__dirname, "orb.html"), { query: { view: "nudge" } });
   return nudgeWindow;
@@ -5016,14 +5027,14 @@ function showWhisper() {
   // window is sized to the card, so there is no wide margin left to protect;
   // dismissing the card (nudgeOutcome) puts click-through back.
   try { win.setIgnoreMouseEvents(false); } catch { /* gone */ }
-  // Re-assert topmost z-order EVERY time a card opens so Windows/Wayland never
-  // leaves a reused nudge window hidden behind foreground apps (owner 2026-12-04).
   try { win.setAlwaysOnTop(true, "screen-saver"); } catch { /* gone */ }
   if (!win.isVisible()) win.showInactive();
-  try { win.moveTop(); } catch { /* gone */ }
+  // Re-assert non-click-through AFTER showInactive() so Win32 clears WS_EX_TRANSPARENT cleanly.
+  try { win.setIgnoreMouseEvents(false); } catch { /* gone */ }
   if (alive(orbWindow)) {
     try { orbWindow.setAlwaysOnTop(true, "screen-saver"); orbWindow.moveTop(); } catch { /* gone */ }
   }
+  try { win.moveTop(); } catch { /* gone */ }
   if (nudging.pendingFlash) {
     sendNudge("orb:nudge-flash", nudging.pendingFlash);
   }
@@ -5218,8 +5229,35 @@ function endNudge(outcome = "timeout", { stay = false } = {}) {
   send("orb:nudge", { level: 0 });
   sendPanel();
   sendFairy();
-  if (n.anchor && !stay && !quitting) void returnFromNudge();
+  if (!stay && !quitting) void returnFromNudge();
+  else if (!quitting) scheduleStrandedReclaim(3500);
   return { ok: true, ended: true, outcome };
+}
+
+let strandedTimer = null;
+function scheduleStrandedReclaim(delayMs = 3500) {
+  if (strandedTimer) clearTimeout(strandedTimer);
+  strandedTimer = setTimeout(() => {
+    strandedTimer = null;
+    reclaimStrandedFairy();
+  }, delayMs);
+  if (strandedTimer.unref) strandedTimer.unref();
+}
+
+/** Self-heal any fairy left stranded mid-screen after a cancelled/stayed nudge. */
+function reclaimStrandedFairy() {
+  if (nudging || flight || dragging || attach || quitting || !alive(orbWindow)) return false;
+  if (menuState || (alive(menuWindow) && menuWindow.isVisible())) return false;
+  const area = restoreWorkArea();
+  const rest = state.x != null && state.y != null
+    ? orbCore.clampToWorkArea({ x: state.x, y: state.y }, ORB_SIZE, area)
+    : orbCore.defaultOrbPosition(area, ORB_SIZE);
+  const [cx, cy] = orbWindow.getPosition();
+  if (Math.hypot(cx - rest.x, cy - rest.y) > 90) {
+    void flyHome(520);
+    return true;
+  }
+  return false;
 }
 
 /** Close the whisper after a short confirmation line the owner can read. */
@@ -5352,7 +5390,7 @@ async function nudgeAct(action, key) {
     try { electron().clipboard.writeText(text); } catch { /* best-effort */ }
     const opened = hookValue("openTerminal", card);
     if (opened === false) return { ok: false, error: "terminal unavailable" };
-    if (nudging === n) endNudge("seen", { stay: true });
+    if (nudging === n) endNudge("seen");
     return { ok: true, copied: true };
   }
   if (what === "answer") {
@@ -6184,7 +6222,7 @@ function setCardMem(id, mem) {
 }
 
 function endNudgeFor(cardId, outcome) {
-  if (nudging && nudging.decision.card.id === cardId) endNudge(outcome, { stay: true });
+  if (nudging && nudging.decision.card.id === cardId) endNudge(outcome);
 }
 
 /** A pick from the menu. Every id is checked against the items the menu SHOWED. */
