@@ -354,15 +354,32 @@ function displayForOrb() {
  * judged against THAT monitor: clamping it to the primary first moved every
  * remembered secondary spot onto the primary at launch.
  */
+/** On Linux XWayland, Electron's workArea omits Wayland layer-shell bottom docks/taskbars
+ *  (workArea.height === bounds.height), trapping fairies behind the 56px taskbar. Reserve a
+ *  safe bottom inset whenever the WM reports none. */
+function safeWorkArea(display) {
+  if (!display || !display.workArea) return null;
+  const wa = display.workArea;
+  const b = display.bounds;
+  if (process.platform === "linux" && b && wa.height >= b.height - 4) {
+    const inset = Math.max(0, Number(process.env.AITHER_DESK_BOTTOM_INSET) || 68);
+    if (wa.height > inset + 200) {
+      return { x: wa.x, y: wa.y, width: wa.width, height: wa.height - inset };
+    }
+  }
+  return wa;
+}
+
 function restoreWorkArea() {
   const { screen } = electron();
   if (state.x != null && state.y != null) {
     try {
       const display = screen.getDisplayNearestPoint({ x: state.x, y: state.y });
-      if (display && display.workArea) return fairyArea(display.workArea);
+      const wa = safeWorkArea(display);
+      if (wa) return fairyArea(wa);
     } catch { /* fall through to the primary */ }
   }
-  try { return fairyArea(screen.getPrimaryDisplay().workArea); } catch { return { x: 0, y: 0, width: 1920, height: 1080 }; }
+  try { return fairyArea(safeWorkArea(screen.getPrimaryDisplay())); } catch { return { x: 0, y: 0, width: 1920, height: 1080 }; }
 }
 
 // ── A box the fairy never rests in (the tenant site's own companion) ────────
@@ -5986,7 +6003,7 @@ function cursorPoint() {
 }
 
 function workAreaAt(point) {
-  try { return fairyArea(electron().screen.getDisplayNearestPoint(point).workArea); } catch { return null; }
+  try { return fairyArea(safeWorkArea(electron().screen.getDisplayNearestPoint(point))); } catch { return null; }
 }
 
 /** Where a MENU may go: the display's whole work area at the click. Never the fairy's
@@ -5994,7 +6011,7 @@ function workAreaAt(point) {
  *  click on the goblin opened its menu far away beside the fairies, because the area
  *  minus the goblin's box was the left of the screen. A menu anchors to the click. */
 function menuAreaAt(point) {
-  try { return electron().screen.getDisplayNearestPoint(point).workArea; } catch { return null; }
+  try { return safeWorkArea(electron().screen.getDisplayNearestPoint(point)); } catch { return null; }
 }
 
 /** Send to a page now, or once it has loaded (a window made a moment ago). */

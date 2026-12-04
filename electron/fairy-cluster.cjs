@@ -158,6 +158,9 @@ function sessionEntries(rows) {
   });
 }
 
+/** Internal transport/capture daemons (e.g. `discord:capture`) that are not user-facing spirits unless they hold an active card. */
+const NOISE_AGENT_RE = /^(?:discord:|slack:|telegram:|irc:|webhook:|cron:|capture:|relay:)|:(?:capture|ingest|bridge|daemon|worker|cron)$/;
+
 /** Platform agents (Atlas presence) — active workers first, plus optional idle/core crew. */
 function agentEntries(presence, { includeIdle = false, coreCrew = [] } = {}) {
   const out = [];
@@ -167,6 +170,7 @@ function agentEntries(presence, { includeIdle = false, coreCrew = [] } = {}) {
     if (!row || row.agent.startsWith("session-") || seen.has(row.agent)) continue;
     const active = row.state === "working" || row.state === "waiting";
     if (!active && !includeIdle) continue;
+    if (!active && NOISE_AGENT_RE.test(row.agent)) continue;
     seen.add(row.agent);
     const f = agentFairy.crewFairy(row.agent);
     out.push({
