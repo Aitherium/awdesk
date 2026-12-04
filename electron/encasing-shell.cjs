@@ -22,12 +22,19 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const { createWinAppBar, ABE_LEFT, ABE_RIGHT } = require("./win-appbar.cjs");
+const { createInputController } = require("./win-input-bridge.cjs");
 
 const LEFT_WIDTH = 236;
 const LEFT_MINI_WIDTH = 8;
 const RIGHT_WIDTH = 328;
-const HOTBAR_WIDTH = 790;
-const HOTBAR_HEIGHT = 50;
+const HOTBAR_WIDTH = 860;
+const HOTBAR_HEIGHT = 52;
+const DICTATE_WIDTH = 560;
+const DICTATE_HEIGHT = 44;
+const QWERTY_WIDTH = 820;
+const QWERTY_HEIGHT = 248;
+const BUBBLE_WIDTH = 380;
+const BUBBLE_HEIGHT = 148;
 
 function runCmdAsync(file, args, timeout = 2500) {
   return new Promise((resolve) => {
@@ -168,7 +175,7 @@ function createEncasingShell({
   speakAloud = () => {},
   openUrl = () => {},
 } = {}) {
-  const { BrowserWindow, ipcMain, screen, shell } = electron || {};
+  const { BrowserWindow, ipcMain, screen, shell, clipboard } = electron || {};
   const appBar = createWinAppBar();
 
   let leftWin = null;
@@ -176,9 +183,16 @@ function createEncasingShell({
   let radialWin = null;
   let hotbarWin = null;
   let gargbotWin = null;
+  let dictateWin = null;
+  let qwertyWin = null;
+  let bubbleWin = null;
   let leftMinimized = false;
   let active = false;
   let ipcWired = false;
+  const inputCtrl = createInputController({
+    clipboard,
+    speakBubble: (text, durationMs) => showBubble(text, durationMs),
+  });
   const notesPath = path.join(os.homedir(), ".aither", "notes.md");
   const themePath = path.join(os.homedir(), ".aither", "darkglass-theme.json");
 
@@ -205,7 +219,7 @@ function createEncasingShell({
     shell?.openExternal?.(url);
   }
 
-  function dispatchAction(cmd) {
+  function dispatchAction(cmd, arg) {
     if (!cmd) return;
     if (cmd === "radial.open") { toggleRadial(); return; }
     if (cmd === "shell.toggle") { void toggleShell(); return; }
@@ -219,11 +233,21 @@ function createEncasingShell({
     if (cmd === "shell.spirits") { void openRight("spirits"); return; }
     if (cmd === "shell.system") { void openRight("system"); return; }
     if (cmd === "app.aitherone") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone"); return; }
+    if (cmd === "app.mail") { openExternalUrl("https://mail.aitherium.com/"); return; }
+    if (cmd === "app.relay") { openExternalUrl("https://relay.aitherium.com/"); return; }
     if (cmd === "app.artcraft") { openExternalUrl("https://getartcraft.com/"); return; }
     if (cmd === "app.pulse") { openExternalUrl("https://pulse.aitherium.com/"); return; }
     if (cmd === "app.mediaforge") { openExternalUrl("https://forge.aitherium.com/"); return; }
     if (cmd === "app.eusyra") { openExternalUrl("https://app.aitherium.com/solo?app=eusyra"); return; }
     if (cmd === "app.gargbot") { openExternalUrl("https://garg.aitherium.com/"); return; }
+    if (cmd === "input.dictate") { void openDictate("once"); return; }
+    if (cmd === "input.dictate-loop") { void openDictate("continuous"); return; }
+    if (cmd === "input.dictate-close") { closeDictate(); return; }
+    if (cmd === "input.qwerty") { void toggleQwerty(); return; }
+    if (cmd === "bubble.close") { closeBubble(); return; }
+    if (cmd === "input.type" && typeof arg === "string") { void inputCtrl.injectText(arg); return; }
+    if (cmd.startsWith("input.key.")) { void inputCtrl.sendKey(cmd.slice("input.key.".length)); return; }
+    if (cmd.startsWith("input.layer.")) { void openHotbarOnLayer(cmd.slice("input.layer.".length)); return; }
     const spiritMap = {
       "spirit.aither": "https://app.aitherium.com/embed/chat?embed=1",
       "spirit.atlas": "https://app.aitherium.com/solo?app=atlas",
@@ -242,12 +266,23 @@ function createEncasingShell({
     if (ipcWired || !ipcMain) return;
     ipcWired = true;
 
-    ipcMain.on("aither-shell:run", (_e, { cmd } = {}) => dispatchAction(cmd));
+    ipcMain.on("aither-shell:run", (_e, { cmd, arg } = {}) => dispatchAction(cmd, arg));
     ipcMain.on("aither-radial:run", (_e, cmd) => {
       closeRadial();
       dispatchAction(cmd);
     });
     ipcMain.on("aither-radial:close", () => closeRadial());
+
+    ipcMain.handle("aither-shell:dictate-submit", async (_e, { wavB64, aiPolish = true } = {}) => {
+      try {
+        const wavBuf = Buffer.from(String(wavB64 || ""), "base64");
+        const raw = await inputCtrl.transcribeWavBuffer(wavBuf);
+        if (!raw) return { ok: false, error: "No speech detected" };
+        return await inputCtrl.executeDictationTranscript(raw, { aiPolish });
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
 
     ipcMain.handle("aither-shell:telemetry", () => readHostTelemetry());
     ipcMain.handle("aither-shell:pulse", () => fetchJson("https://pulse.aitherium.com/status", 3500));
@@ -292,7 +327,7 @@ function createEncasingShell({
           const data = await postJson(ep.url, {
             model: ep.model,
             messages: [
-              { role: "system", content: "You are Aither in awconnect. Be concise, direct, and sharp (2-4 sentences)." },
+              { role: "system", content: "You are Aither in AitherOS awcopilot. Be concise, direct, and sharp (2-4 sentences)." },
               { role: "user", content: prompt },
             ],
             max_tokens: 220,
@@ -306,7 +341,9 @@ function createEncasingShell({
       }
       if (!reply) reply = "Local model endpoint offline — open AitherShell or check inference lane.";
       if (speak && reply && !reply.startsWith("Local model")) {
-        try { speakAloud(reply.slice(0, 320)); } catch { /* ignore */ }
+        const spoken = reply.slice(0, 320);
+        try { speakAloud(spoken); } catch { /* ignore */ }
+        try { showBubble(spoken); } catch { /* ignore */ }
       }
       return reply;
     });
@@ -527,7 +564,7 @@ function createEncasingShell({
     }
     const disp = screen.getPrimaryDisplay();
     const wa = disp.workArea;
-    const w = Math.min(HOTBAR_WIDTH, Math.max(420, wa.width - 40));
+    const w = Math.min(HOTBAR_WIDTH, Math.max(460, wa.width - 40));
     const x = wa.x + Math.round((wa.width - w) / 2);
     const y = wa.y + wa.height - HOTBAR_HEIGHT - 8;
     hotbarWin = new BrowserWindow({
@@ -539,6 +576,7 @@ function createEncasingShell({
       transparent: true,
       resizable: false,
       movable: true,
+      focusable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
       hasShadow: false,
@@ -549,8 +587,157 @@ function createEncasingShell({
         nodeIntegration: false,
       },
     });
+    hotbarWin.setAlwaysOnTop(true, "screen-saver");
     hotbarWin.loadFile(path.join(__dirname, "encasing-shell-hotbar.html"));
     hotbarWin.on("closed", () => { hotbarWin = null; });
+  }
+
+  async function openHotbarOnLayer(layerName = "input") {
+    if (!hotbarWin || hotbarWin.isDestroyed()) {
+      await toggleHotbar();
+    }
+    const send = () => {
+      try { hotbarWin?.webContents.send("aither-shell:hotbar-layer", layerName); } catch { /* ignore */ }
+    };
+    if (hotbarWin?.webContents.isLoading()) hotbarWin.webContents.once("did-finish-load", send);
+    else send();
+  }
+
+  function closeDictate() {
+    if (dictateWin && !dictateWin.isDestroyed()) {
+      dictateWin.close();
+      dictateWin = null;
+    }
+  }
+
+  async function openDictate(mode = "once") {
+    if (linuxDelegate("awnix-dictate", [mode === "continuous" ? "continuous" : "toggle"])) return;
+    wireIpc();
+    if (dictateWin && !dictateWin.isDestroyed()) {
+      if (mode === "once") {
+        closeDictate();
+        return;
+      }
+      dictateWin.webContents.send("aither-shell:dictate-mode", mode);
+      return;
+    }
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const w = Math.min(DICTATE_WIDTH, Math.max(360, wa.width - 40));
+    const x = wa.x + Math.round((wa.width - w) / 2);
+    const y = wa.y + 18; // Top-center: NEVER overlaps bottom hotbar or chat input!
+    dictateWin = new BrowserWindow({
+      x,
+      y,
+      width: w,
+      height: DICTATE_HEIGHT,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: true,
+      focusable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    dictateWin.setAlwaysOnTop(true, "screen-saver");
+    dictateWin.loadFile(path.join(__dirname, "encasing-shell-dictate.html"));
+    dictateWin.webContents.once("did-finish-load", () => {
+      dictateWin?.webContents.send("aither-shell:dictate-mode", mode);
+    });
+    dictateWin.on("closed", () => { dictateWin = null; });
+  }
+
+  async function toggleQwerty() {
+    if (linuxDelegate("awnix-touch-keys", ["full"])) return;
+    wireIpc();
+    if (qwertyWin && !qwertyWin.isDestroyed()) {
+      qwertyWin.close();
+      qwertyWin = null;
+      return;
+    }
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const w = Math.min(QWERTY_WIDTH, Math.max(540, wa.width - 40));
+    const x = wa.x + Math.round((wa.width - w) / 2);
+    const y = wa.y + wa.height - HOTBAR_HEIGHT - QWERTY_HEIGHT - 16;
+    qwertyWin = new BrowserWindow({
+      x,
+      y,
+      width: w,
+      height: QWERTY_HEIGHT,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: true,
+      focusable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    qwertyWin.setAlwaysOnTop(true, "screen-saver");
+    qwertyWin.loadFile(path.join(__dirname, "encasing-shell-qwerty.html"));
+    qwertyWin.on("closed", () => { qwertyWin = null; });
+  }
+
+  function closeBubble() {
+    if (bubbleWin && !bubbleWin.isDestroyed()) {
+      bubbleWin.close();
+      bubbleWin = null;
+    }
+  }
+
+  function showBubble(text, durationMs = 0) {
+    if (!text || !BrowserWindow || !screen) return;
+    wireIpc();
+    const payload = { text: String(text), durationMs: Number(durationMs) || 0 };
+    if (bubbleWin && !bubbleWin.isDestroyed()) {
+      bubbleWin.showInactive?.();
+      bubbleWin.webContents.send("aither-shell:bubble", payload);
+      return;
+    }
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const x = wa.x + wa.width - BUBBLE_WIDTH - 20;
+    const y = wa.y + 18;
+    bubbleWin = new BrowserWindow({
+      x,
+      y,
+      width: BUBBLE_WIDTH,
+      height: BUBBLE_HEIGHT,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: true,
+      focusable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    bubbleWin.setAlwaysOnTop(true, "screen-saver");
+    bubbleWin.loadFile(path.join(__dirname, "encasing-shell-bubble.html"));
+    bubbleWin.webContents.once("did-finish-load", () => {
+      bubbleWin?.webContents.send("aither-shell:bubble", payload);
+    });
+    bubbleWin.on("closed", () => { bubbleWin = null; });
   }
 
   function openGargbot() {
@@ -602,6 +789,12 @@ function createEncasingShell({
       radialWin.close();
       radialWin = null;
     }
+    closeDictate();
+    closeBubble();
+    if (qwertyWin && !qwertyWin.isDestroyed()) {
+      qwertyWin.close();
+      qwertyWin = null;
+    }
     await appBar.unregisterAll();
   }
 
@@ -611,6 +804,12 @@ function createEncasingShell({
     toggleShell,
     toggleMinimizeLeft,
     toggleHotbar,
+    openHotbarOnLayer,
+    openDictate,
+    closeDictate,
+    toggleQwerty,
+    showBubble,
+    closeBubble,
     openGargbot,
     hideGargbot,
     openRight,

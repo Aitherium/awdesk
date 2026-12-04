@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
-<title>awconnect Sidecar</title>
+<title>AitherOS awcopilot</title>
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -80,26 +80,27 @@
 <body>
 <div class="side">
   <div class="hdr">
-    <div class="hdr-title">✦ awconnect <span id="hostBadge">● live</span></div>
-    <button class="icon-btn" id="closeBtn" title="Hide Sidecar">✕</button>
+    <div class="hdr-title">✦ awcopilot <span id="hostBadge">● AitherOS</span></div>
+    <button class="icon-btn" id="closeBtn" title="Hide awcopilot">✕</button>
   </div>
 
   <div class="tabs">
-    <button class="tab active" data-tab="connect">Connect</button>
+    <button class="tab active" data-tab="connect">Copilot</button>
     <button class="tab" data-tab="spirits">Spirits</button>
     <button class="tab" data-tab="system">System</button>
     <button class="tab" data-tab="inbox">Inbox</button>
     <button class="tab" data-tab="notes">Notes</button>
   </div>
 
-  <!-- TAB 1: AWCONNECT -->
+  <!-- TAB 1: AWCOPILOT -->
   <div class="pane on" id="pane-connect">
     <div class="row">
-      <button class="action-btn" data-cmd="desktop.overlay.toggle">↗ Living OS Overlay</button>
+      <button class="action-btn" data-cmd="input.dictate">🎙 Dictate</button>
+      <button class="action-btn" data-cmd="desktop.overlay.toggle">↗ Living OS</button>
       <button class="action-btn" data-cmd="terminal.open">&gt;_ awsh</button>
     </div>
     <div class="thread" id="thread">
-      <div class="msg sys">✦ awconnect bridge active. Ask Aither anything below, or click Living OS Overlay for the full web workspace.</div>
+      <div class="msg sys">✦ AitherOS awcopilot active. Ask Aither below, click 🎙 Dictate to speak into any Windows app with real-time awzeal AI cleanup, or open Living OS.</div>
     </div>
     <label class="chk"><input type="checkbox" id="speakChk" /> Speak replies (Chatterbox-Turbo)</label>
     <div class="composer">

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline';" />
-<title>Aither MMO Hotbar</title>
+<title>AitherOS 2D MMO Hotbar</title>
 <link rel="stylesheet" href="./darkglass-theme.css" />
 <style>
   * { box-sizing: border-box; }
@@ -26,19 +26,22 @@
   }
   .pager {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 2px; height: 42px; min-width: 78px; padding: 0 6px;
+    gap: 3px; height: 42px; min-width: 110px; padding: 0 7px;
     border-radius: 7px; background: var(--bg-surface); border: 1px solid var(--border-subtle);
   }
   .pager-row { display: flex; align-items: center; gap: 5px; }
   .pager-lbl {
     font: 700 9.5px/1 var(--font-mono);
-    letter-spacing: 0.7px; color: var(--accent-primary);
+    letter-spacing: 0.6px; color: var(--accent-primary);
+    min-width: 68px; text-align: center;
   }
+  .pager-lbl.input { color: #FB7185; }
   .arr { color: var(--text-muted); font-size: 9px; padding: 1px 3px; }
   .arr:hover { color: var(--accent-primary); }
-  .dots { display: flex; gap: 4px; }
-  .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--border-default); }
-  .dot.on { background: var(--accent-primary); box-shadow: 0 0 6px var(--dg-accent-border); }
+  .dots { display: flex; gap: 3px; align-items: center; }
+  .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--border-default); cursor: pointer; }
+  .dot.on { width: 12px; border-radius: 999px; background: var(--accent-primary); box-shadow: 0 0 6px var(--dg-accent-border); }
+  .dot.input.on { background: #FB7185; box-shadow: 0 0 6px rgba(251, 113, 133, 0.7); }
   .slots { display: flex; flex: 1; gap: 4px; overflow: hidden; }
   .slot {
     flex: 1; min-width: 0; height: 42px; padding: 3px 5px;
@@ -47,11 +50,13 @@
   }
   .slot:hover { background: var(--bg-elevated); border-color: var(--dg-accent-border); }
   .slot.hi { border-color: rgba(250, 204, 21, 0.55); }
+  .slot.mic { border-color: rgba(251, 113, 133, 0.55); background: rgba(251, 113, 133, 0.08); }
   .slot .k {
     position: absolute; top: 3px; left: 5px;
     font: 700 8.5px/1 var(--font-mono); color: #FACC15;
   }
   .slot .ic { font-size: 13px; color: var(--accent-primary); margin-top: 2px; }
+  .slot.mic .ic { color: #FB7185; }
   .slot .lb { font-size: 10px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
   .close-btn {
     width: 24px; height: 42px; border-radius: 7px;
@@ -62,17 +67,13 @@
 </head>
 <body>
 <div class="bar" id="bar">
-  <div class="pager" title="Scroll wheel or click arrows to cycle hotbar rows (1: APPS · 2: SPIRITS · 3: MEDIA)">
+  <div class="pager" title="Vertical scroll = Page · Horizontal swipe / Shift+Scroll = Category (APPS · INPUT · SKILLS · SPIRITS)">
     <div class="pager-row">
-      <button class="arr" id="prev">◄</button>
-      <span class="pager-lbl" id="rowLbl">1 APPS</span>
-      <button class="arr" id="next">►</button>
+      <button class="arr" id="prev" title="Previous level">◄</button>
+      <span class="pager-lbl" id="rowLbl">APPS 1/2</span>
+      <button class="arr" id="next" title="Next level">►</button>
     </div>
-    <div class="dots">
-      <span class="dot on" data-d="0"></span>
-      <span class="dot" data-d="1"></span>
-      <span class="dot" data-d="2"></span>
-    </div>
+    <div class="dots" id="dots"></div>
   </div>
   <div class="slots" id="slots"></div>
   <button class="close-btn" id="hideBtn" title="Hide Hotbar">×</button>
@@ -80,24 +81,97 @@
 <script>
 (() => {
   const api = window.aitherShell || {};
+  // 2D Category x Page hotbar — exact parity with awnix-mmo-hotbar (INPUT/NAV folded inside!)
+  const CATEGORIES = [
+    { id: "apps",    levels: [0, 1] },
+    { id: "input",   levels: [2, 3] },
+    { id: "skills",  levels: [4] },
+    { id: "spirits", levels: [5] },
+  ];
   const ROWS = [
     {
-      label: "1 APPS",
+      cat: "apps",
+      label: "APPS 1/2",
       items: [
         { k: "F1", ic: ">_", lb: "Term", cmd: "terminal.open", hi: true },
         { k: "F2", ic: "✦", lb: "awsh", cmd: "terminal.open" },
-        { k: "F3", ic: "◎", lb: "Web", cmd: "console.open" },
-        { k: "F4", ic: "▤", lb: "Files", cmd: "files.open" },
-        { k: "F5", ic: "◉", lb: "Chat", cmd: "spirit.aither" },
+        { k: "F3", ic: "◎", lb: "Browser", cmd: "console.open" },
+        { k: "F4", ic: "▤", lb: "Strata", cmd: "files.open" },
+        { k: "F5", ic: "◉", lb: "AitherChat", cmd: "spirit.aither" },
         { k: "F6", ic: "✧", lb: "Iris", cmd: "spirit.iris" },
-        { k: "F7", ic: "◆", lb: "One", cmd: "app.aitherone" },
+        { k: "F7", ic: "◆", lb: "AitherOne", cmd: "app.aitherone" },
         { k: "F8", ic: "◈", lb: "Draw", cmd: "app.artcraft" },
-        { k: "F9", ic: "✂", lb: "Snip", cmd: "snip.region" },
+        { k: "F9", ic: "✂", lb: "Snip/Vis", cmd: "snip.region" },
         { k: "F10", ic: "✦", lb: "Radial", cmd: "radial.open" },
       ],
     },
     {
-      label: "2 SPIRITS",
+      cat: "apps",
+      label: "APPS 2/2",
+      items: [
+        { k: "F1", ic: "✉", lb: "AitherMail", cmd: "app.mail", hi: true },
+        { k: "F2", ic: "◈", lb: "AitherRelay", cmd: "app.relay" },
+        { k: "F3", ic: "◎", lb: "Eusyra", cmd: "app.eusyra" },
+        { k: "F4", ic: "✧", lb: "MediaForge", cmd: "app.mediaforge" },
+        { k: "F5", ic: "♥", lb: "Pulse", cmd: "app.pulse" },
+        { k: "F6", ic: "✦", lb: "GargBot", cmd: "app.gargbot" },
+        { k: "F7", ic: "♪", lb: "Audio", cmd: "audio.settings" },
+        { k: "F8", ic: "✎", lb: "Notes", cmd: "note.new" },
+        { k: "F9", ic: "▦", lb: "HUD", cmd: "shell.system" },
+        { k: "F10", ic: "⇄", lb: "Windows", cmd: "shell.off" },
+      ],
+    },
+    {
+      cat: "input",
+      label: "INPUT 1/2",
+      items: [
+        { k: "F1", ic: "🎙", lb: "Dictate", cmd: "input.dictate", mic: true, hi: true },
+        { k: "F2", ic: "∞", lb: "LoopMic", cmd: "input.dictate-loop", mic: true },
+        { k: "F3", ic: "⏎", lb: "Enter", cmd: "input.key.enter" },
+        { k: "F4", ic: "⌫", lb: "Back", cmd: "input.key.backspace" },
+        { k: "F5", ic: "⎋", lb: "Esc", cmd: "input.key.escape" },
+        { k: "F6", ic: "⇥", lb: "Tab", cmd: "input.key.tab" },
+        { k: "F7", ic: "⧉", lb: "Ctrl+C", cmd: "input.key.copy" },
+        { k: "F8", ic: "📋", lb: "Paste", cmd: "input.key.paste" },
+        { k: "F9", ic: "↶", lb: "Undo", cmd: "input.key.undo" },
+        { k: "F10", ic: "⌨", lb: "QWERTY", cmd: "input.qwerty" },
+      ],
+    },
+    {
+      cat: "input",
+      label: "NAV 2/2",
+      items: [
+        { k: "F1", ic: "←", lb: "Left", cmd: "input.key.left" },
+        { k: "F2", ic: "↑", lb: "Up", cmd: "input.key.up" },
+        { k: "F3", ic: "↓", lb: "Down", cmd: "input.key.down" },
+        { k: "F4", ic: "→", lb: "Right", cmd: "input.key.right" },
+        { k: "F5", ic: "␣", lb: "Space", cmd: "input.key.space" },
+        { k: "F6", ic: "▣", lb: "SelAll", cmd: "input.key.select_all" },
+        { k: "F7", ic: "✂", lb: "Cut", cmd: "input.key.cut" },
+        { k: "F8", ic: "⇤", lb: "Home", cmd: "input.key.home" },
+        { k: "F9", ic: "⇥", lb: "End", cmd: "input.key.end" },
+        { k: "F10", ic: "🎙", lb: "Dictate", cmd: "input.dictate", mic: true },
+      ],
+    },
+    {
+      cat: "skills",
+      label: "SKILLS 1/1",
+      items: [
+        { k: "F1", ic: "🎙", lb: "Dictate", cmd: "input.dictate", mic: true, hi: true },
+        { k: "F2", ic: "◉", lb: "Talk", cmd: "talk.toggle" },
+        { k: "F3", ic: "✂", lb: "Vision", cmd: "snip.region" },
+        { k: "F4", ic: "✉", lb: "Mail", cmd: "app.mail" },
+        { k: "F5", ic: "◈", lb: "Relay", cmd: "app.relay" },
+        { k: "F6", ic: "♥", lb: "Pulse", cmd: "app.pulse" },
+        { k: "F7", ic: "▦", lb: "HUD", cmd: "shell.system" },
+        { k: "F8", ic: "✎", lb: "Notes", cmd: "note.new" },
+        { k: "F9", ic: "✧", lb: "Overlay", cmd: "desktop.overlay.toggle" },
+        { k: "F10", ic: "◨", lb: "Copilot", cmd: "shell.sidecar" },
+      ],
+    },
+    {
+      cat: "spirits",
+      label: "SPIRITS 1/1",
       items: [
         { k: "F1", ic: "✦", lb: "Aither", cmd: "spirit.aither", hi: true },
         { k: "F2", ic: "◈", lb: "Atlas", cmd: "spirit.atlas" },
@@ -108,56 +182,85 @@
         { k: "F7", ic: "✎", lb: "Saga", cmd: "spirit.saga" },
         { k: "F8", ic: "◉", lb: "Hera", cmd: "spirit.hera" },
         { k: "F9", ic: "♥", lb: "Pulse", cmd: "app.pulse" },
-        { k: "F10", ic: "◨", lb: "Connect", cmd: "shell.sidecar" },
-      ],
-    },
-    {
-      label: "3 MEDIA",
-      items: [
-        { k: "F1", ic: "◈", lb: "Forge", cmd: "app.mediaforge", hi: true },
-        { k: "F2", ic: "◎", lb: "Eusyra", cmd: "app.eusyra" },
-        { k: "F3", ic: "✦", lb: "GargBot", cmd: "app.gargbot" },
-        { k: "F4", ic: "◈", lb: "ArtCraft", cmd: "app.artcraft" },
-        { k: "F5", ic: "◉", lb: "Talk", cmd: "talk.toggle" },
-        { k: "F6", ic: "♪", lb: "Audio", cmd: "audio.settings" },
-        { k: "F7", ic: "✎", lb: "Note", cmd: "note.new" },
-        { k: "F8", ic: "▦", lb: "HUD", cmd: "shell.system" },
-        { k: "F9", ic: "✧", lb: "Overlay", cmd: "desktop.overlay.toggle" },
-        { k: "F10", ic: "⇄", lb: "Desktop", cmd: "shell.off" },
+        { k: "F10", ic: "◨", lb: "Copilot", cmd: "shell.sidecar" },
       ],
     },
   ];
-  let idx = Number(localStorage.getItem("awdesk-hotbar-row") || "0") || 0;
+
+  let idx = Number(localStorage.getItem("aitheros-hotbar-row") || "0") || 0;
   idx = ((idx % ROWS.length) + ROWS.length) % ROWS.length;
+
+  function setIdx(nextIdx) {
+    idx = ((nextIdx % ROWS.length) + ROWS.length) % ROWS.length;
+    try { localStorage.setItem("aitheros-hotbar-row", String(idx)); } catch {}
+    render();
+  }
+
+  function stepCategory(delta) {
+    const curCat = ROWS[idx].cat;
+    const ci = CATEGORIES.findIndex((c) => c.id === curCat);
+    const nextCat = CATEGORIES[(ci + delta + CATEGORIES.length) % CATEGORIES.length];
+    setIdx(nextCat.levels[0]);
+  }
 
   function render() {
     const row = ROWS[idx];
-    document.getElementById("rowLbl").textContent = row.label;
-    document.querySelectorAll(".dot").forEach((d, i) => d.classList.toggle("on", i === idx));
+    const lbl = document.getElementById("rowLbl");
+    lbl.textContent = row.label;
+    lbl.className = "pager-lbl" + (row.cat === "input" ? " input" : "");
+
+    const dots = document.getElementById("dots");
+    dots.innerHTML = "";
+    ROWS.forEach((r, i) => {
+      const d = document.createElement("span");
+      d.className = "dot" + (r.cat === "input" ? " input" : "") + (i === idx ? " on" : "");
+      d.title = r.label;
+      d.addEventListener("click", () => setIdx(i));
+      dots.appendChild(d);
+    });
+
     const el = document.getElementById("slots");
     el.innerHTML = "";
     row.items.forEach((it) => {
       const b = document.createElement("button");
-      b.className = "slot" + (it.hi ? " hi" : "");
+      b.className = "slot" + (it.hi ? " hi" : "") + (it.mic ? " mic" : "");
       b.title = `${it.k} · ${it.lb}`;
       b.innerHTML = `<span class="k">${it.k}</span><span class="ic">${it.ic}</span><span class="lb">${it.lb}</span>`;
       b.addEventListener("click", () => api.run?.(it.cmd));
       el.appendChild(b);
     });
   }
-  function step(delta) {
-    idx = (idx + delta + ROWS.length) % ROWS.length;
-    try { localStorage.setItem("awdesk-hotbar-row", String(idx)); } catch {}
-    render();
-  }
-  document.getElementById("prev").addEventListener("click", () => step(-1));
-  document.getElementById("next").addEventListener("click", () => step(1));
+
+  document.getElementById("prev").addEventListener("click", () => setIdx(idx - 1));
+  document.getElementById("next").addEventListener("click", () => setIdx(idx + 1));
   document.getElementById("hideBtn").addEventListener("click", () => api.run?.("shell.hotbar"));
+
+  let wheelLock = 0;
   document.getElementById("bar").addEventListener("wheel", (e) => {
-    if (Math.abs(e.deltaY) < 4) return;
+    const now = Date.now();
+    if (now - wheelLock < 110) return;
+    const ax = Math.abs(e.deltaX);
+    const ay = Math.abs(e.deltaY);
+    if (ax < 6 && ay < 6) return;
     e.preventDefault();
-    step(e.deltaY > 0 ? 1 : -1);
+    wheelLock = now;
+    if (ax > ay || e.shiftKey) {
+      const dir = (ax > ay ? e.deltaX : e.deltaY) > 0 ? 1 : -1;
+      stepCategory(dir);
+    } else {
+      setIdx(idx + (e.deltaY > 0 ? 1 : -1));
+    }
   }, { passive: false });
+
+  api.onHotbarLayer?.((name) => {
+    const n = String(name || "").toLowerCase();
+    if (n === "input") setIdx(2);
+    else if (n === "nav") setIdx(3);
+    else if (n === "apps") setIdx(0);
+    else if (n === "skills") setIdx(4);
+    else if (n === "spirits") setIdx(5);
+  });
+
   function applyPalette(p) {
     if (!p || typeof p !== "object") return;
     const r = document.documentElement.style;
