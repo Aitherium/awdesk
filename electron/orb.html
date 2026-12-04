@@ -2057,16 +2057,20 @@
       inside = next;
       api.nudgeAct("hover", next);
     }
-    window.addEventListener("mousemove", (e) => {
+    function markPointInside(clientX, clientY) {
       const r = box.getBoundingClientRect();
       // Near the window edge is still "on it": that is the band Windows uses to
       // resize the card, and it must not be click-through.
-      const nearEdge = e.clientX <= 12 || e.clientY <= 12
-        || e.clientX >= window.innerWidth - 12 || e.clientY >= window.innerHeight - 12;
+      const nearEdge = clientX <= 12 || clientY <= 12
+        || clientX >= window.innerWidth - 12 || clientY >= window.innerHeight - 12;
       setInside(box.classList.contains("on")
-        && (nearEdge || (e.clientX >= r.left && e.clientX <= r.right
-          && e.clientY >= r.top && e.clientY <= r.bottom)));
-    });
+        && (nearEdge || (clientX >= r.left && clientX <= r.right
+          && clientY >= r.top && clientY <= r.bottom)));
+    }
+    window.addEventListener("mousemove", (e) => markPointInside(e.clientX, e.clientY));
+    window.addEventListener("pointerenter", () => { if (box.classList.contains("on")) setInside(true); });
+    box.addEventListener("mouseenter", () => { if (box.classList.contains("on")) setInside(true); });
+    window.addEventListener("wheel", () => { if (box.classList.contains("on")) setInside(true); }, { passive: true });
     window.addEventListener("mouseleave", () => setInside(false));
     function button(label, cls, onClick, tip) {
       const b = document.createElement("button");
@@ -2275,6 +2279,7 @@
       box.classList.remove("talking");
       requestAnimationFrame(() => {
         box.classList.add("on");
+        if (box.matches && box.matches(":hover")) setInside(true);
         // Tell main how tall the card really is, so long labels are never clipped.
         api.nudgeAct("size", String(Math.ceil(box.getBoundingClientRect().height + 20)));
       });

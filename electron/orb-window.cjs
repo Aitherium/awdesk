@@ -4685,6 +4685,39 @@ function setNeurons(next) {
  * where it rests. A PEEK, not a nudge: it neither climbs nor resets the ladder,
  * and a real nudge in flight keeps its card.
  */
+/** True when `pt` sits inside `b` (expanded by `pad` px). */
+function pointInBounds(pt, b, pad = 0) {
+  if (!pt || !b || !(b.width > 0) || !(b.height > 0)) return false;
+  return pt.x >= b.x - pad && pt.x <= b.x + b.width + pad
+    && pt.y >= b.y - pad && pt.y <= b.y + b.height + pad;
+}
+
+/** True whenever the owner's pointer is on the whisper card (or dragging it).
+ *  Checks both the renderer's hover IPC flag AND live OS cursor coordinates
+ *  against `nudgeWindow.getBounds()`, because frameless transparent / XWayland
+ *  windows drop mousemove/mouseleave while the owner is reading. On Linux
+ *  XWayland, XQueryPointer can freeze at the exit pixel when crossing into a
+ *  native Wayland window, so a matching `leftAtCursor` coordinate after an
+ *  explicit `hover:false` is honored as left. */
+function isNudgeHovered(n = nudging) {
+  if (!n) return false;
+  if (n.hovered || nudgeDrag) return true;
+  if (!n.shown || !alive(nudgeWindow) || !nudgeWindow.isVisible()) return false;
+  try {
+    const pt = electron().screen.getCursorScreenPoint();
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
+    const b = nudgeWindow.getBounds();
+    if (!pointInBounds(pt, b, 12)) return false;
+    if (process.platform === "linux" && n.leftAtCursor
+      && pt.x === n.leftAtCursor.x && pt.y === n.leftAtCursor.y) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function peekCard(id, { explicit = false } = {}) {
   const card = attentionCards.find((c) => c && c.id === String(id || ""));
   if (!card) return { ok: false, reason: "no such card" };
@@ -4703,7 +4736,7 @@ function peekCard(id, { explicit = false } = {}) {
   // on the way from the orb to the card's buttons the pointer crosses the companion
   // fairies, and each hover swapped the card out (owner 2026-11-10: "I click but I
   // can't get to the card because it changes when I hover over a different fairy").
-  if (nudging && !explicit && (nudging.explicit || nudging.hovered)) {
+  if (nudging && !explicit && (nudging.explicit || isNudgeHovered(nudging))) {
     return { ok: false, reason: "the owner opened this one" };
   }
   // A click outranks a running nudge; "preempted" teaches the ladder nothing.
@@ -5026,7 +5059,8 @@ function startNudge(decision, { peek = false } = {}) {
   view.agent = agentFairy.crewFairy(decision.card.agent);
   nudging = {
     decision, view, peek, startedAt: nowMs, until: nowMs + (decision.showMs || 9000),
-    anchor: null, whisperAt: null, side: "right", hovered: false, shown: false, timer: null, flutter: null,
+    anchor: null, whisperAt: null, side: "right", hovered: false, leftAtCursor: null,
+    shown: false, timer: null, flutter: null,
   };
   const n = nudging;
   ensureNudge();
@@ -5073,8 +5107,9 @@ function startNudge(decision, { peek = false } = {}) {
   n.timer = setInterval(() => {
     if (nudging !== n) return;
     const now = Date.now();
-    // A whisper the owner is reading (pointer on it) stays while they read.
-    if (n.hovered) n.until = Math.max(n.until, now + 2500);
+    // A whisper the owner is reading (pointer on the card or dragging it) stays
+    // open indefinitely until they move the cursor off, never timing out mid-read.
+    if (isNudgeHovered(n)) n.until = Math.max(n.until, now + 2500);
     if (now >= n.until) endNudge("timeout");
   }, NUDGE_STEP_MS);
   if (n.timer.unref) n.timer.unref();
@@ -5187,7 +5222,17 @@ async function nudgeAct(action, key) {
   }
   if (what === "hover") {
     // Hover is informational now: a shown card is always clickable (showWhisper).
-    n.hovered = key === true || key === "true";
+    const on = key === true || key === "true";
+    n.hovered = on;
+    if (on) {
+      n.leftAtCursor = null;
+      n.until = Math.max(n.until, Date.now() + 2500);
+    } else {
+      try {
+        const pt = electron().screen.getCursorScreenPoint();
+        n.leftAtCursor = pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) ? { x: pt.x, y: pt.y } : null;
+      } catch { n.leftAtCursor = null; }
+    }
     return { ok: true };
   }
   if (what === "drag-start") {
@@ -6930,7 +6975,7 @@ module.exports = {
   ORB_SIZE, BUBBLE_SIZE, TICK_MS, REGION_WAIT_MS,
   startOrb, stopOrb, run, hoverGuard: () => hoverGuardImpl, ensureIpc, showOrb, summonFairies, hideOrb, toggleOrb, openBubble, setAttention,
   // attention: the fairy carries the cards (fairy-attention.cjs)
-  NUDGE_SIZE, setAttentionCards, attentionTick, ownsAttention, carriesCards, nudgeAct, endNudge,
+  NUDGE_SIZE, setAttentionCards, attentionTick, ownsAttention, carriesCards, nudgeAct, endNudge, isNudgeHovered,
   nudgeCard, chatAboutCard, setSounds,
   // the agent fairy (agent-fairy.cjs): whose colours, which companions
   setSpeaker, peekCard, openFairyCard, fairyMenuFor, orbMenu, menuPick, showTip, hideTip,

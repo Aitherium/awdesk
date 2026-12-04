@@ -3155,3 +3155,24 @@ test("the menu page renders the radial fan, not a column: hub, nodes and number 
   assert.match(html, /ArrowRight/, "arrows walk the ring");
   assert.match(html, /#m-ring/, "the ring is drawn");
 });
+
+test("a whisper card stays open while the OS cursor is on it even if renderer mousemove drops", async () => {
+  startAttention();
+  const now = Math.floor(Date.now() / 1000);
+  orbWindow.setAttentionCards([
+    blockedCard({ id: "d-hold1", agent: "atlas", createdAt: now }),
+    blockedCard({ id: "d-hold2", agent: "lyra", createdAt: now }),
+  ]);
+  assert.equal(orbWindow.peekCard("d-hold1").ok, true);
+  const nw = nudgeWin();
+  const b = nw.getBounds();
+  cursor = { x: b.x + Math.floor(b.width / 2), y: b.y + Math.floor(b.height / 2) };
+  assert.equal(orbWindow.isNudgeHovered(), true, "OS cursor inside card holds it open without renderer IPC");
+  assert.equal(orbWindow.peekCard("d-hold2").ok, false, "another fairy hover cannot yank a card the cursor is on");
+  cursor = { x: 10, y: 10 };
+  assert.equal(orbWindow.isNudgeHovered(), false, "moving cursor off releases the hover hold");
+  const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
+  assert.match(html, /pointerenter/, "orb.html wires pointerenter on nudge view");
+  assert.match(html, /box\.matches\(":hover"\)/, "orb.html checks :hover on initial render");
+  orbWindow.endNudge("seen", { stay: true });
+});
