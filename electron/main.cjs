@@ -4098,11 +4098,21 @@ async function handleVoiceHeard(text, provenance) {
   }
   try {
     void speakAloud("On it, asking now.", undefined, undefined, "slot0", "service:awdesk-voice");
+    // Attach currently visible card context (if any) so follow-ups like "what ticket?"
+    // or "why did that fail?" after a spoken bubble carry full context into the real chat loop.
+    let contextualSaid = said;
+    try {
+      const activeCard = orbWindow.nudgeCard();
+      if (activeCard && activeCard.id) {
+        const { cardChatContext } = require("./voice-card.cjs");
+        contextualSaid = `${cardChatContext(activeCard)}\nOwner replied aloud: ${said}`;
+      }
+    } catch { /* no active card */ }
     // The Aither Browser has focus: the words are about the page on screen, so the
     // browser's agent answers with the page as context (shown in its panel too).
     const result = browserWindow.hasVoiceFocus()
-      ? await browserWindow.voiceAsk(said)
-      : await commandAction(said, { source: "voice" });
+      ? await browserWindow.voiceAsk(contextualSaid)
+      : await commandAction(contextualSaid, { source: "voice" });
     const spoken = String((result && (result.reply || (result.result && result.result.reply) || result.text || result.summary)) || "").trim();
     if (spoken) {
       void speakAloud(spoken.slice(0, 800), undefined, undefined, "slot0", "service:awdesk-voice-answer");
@@ -4183,8 +4193,8 @@ const voiceAsk = require("./voice-ask.cjs").createVoiceAsk({
  * option's words answers it, anything else steers the raising session. A card
  * answered by click while the question was out is left alone.
  */
-async function answerCardByVoice(card, { promptOverride = null, depth = 0 } = {}) {
-  const { cardPrompt, cardDetails, matchReply } = require("./voice-card.cjs");
+async function answerCardByVoice(card, { promptOverride = null, history = [] } = {}) {
+  const { cardPrompt, cardChatContext, matchReply } = require("./voice-card.cjs");
   let res;
   try {
     res = await voiceAsk.ask(promptOverride || cardPrompt(card), { timeoutMs: 90000 });
@@ -4200,11 +4210,6 @@ async function answerCardByVoice(card, { promptOverride = null, depth = 0 } = {}
   }
   const heard = String(res.answer || "").trim();
   const reply = matchReply(card, heard);
-  if (reply.kind === "info" && depth < 2) {
-    const details = cardDetails(card);
-    try { orbWindow.flashNudge(`Heard "${heard.slice(0, 40)}" — reading ticket details…`); } catch { /* cosmetic */ }
-    return answerCardByVoice(card, { promptOverride: details, depth: depth + 1 });
-  }
   if (reply.kind === "answer") {
     // The ONE desk answer path: a destructive card still goes to the signed window.
     let verdict = await answerDeckCard(card.id, reply.key, null, "answered by voice");
@@ -4222,6 +4227,37 @@ async function answerCardByVoice(card, { promptOverride = null, depth = 0 } = {}
     return { ok: true, kind: "later", heard };
   }
   if (reply.kind === "steer") {
+    // Instead of hardcoding phrase lists or dead-ending into a silent steer file,
+    // hand the card context + conversation history to the real live agent chat loop
+    // (commandAction -> room thread) so the owner can have a genuine multi-turn
+    // back-and-forth, seamlessly continue in full Chat, and still pick an option at any turn.
+    try { orbWindow.flashNudge(`Heard: "${heard.slice(0, 60)}" — thinking…`, { keep: true }); } catch { /* cosmetic */ }
+    const prior = history.slice(-6).map((h) => `Owner: ${h.q}\nAither: ${h.a}`).join("\n");
+    const chatPrompt = [
+      cardChatContext(card),
+      prior ? `Recent voice exchange:\n${prior}` : "",
+      `Owner said: ${heard}`,
+      `Reply concisely for voice (1–3 sentences) directly answering the owner with exact ticket/card details, and invite their next reply or option pick.`,
+    ].filter(Boolean).join("\n\n");
+    try {
+      const result = await commandAction(chatPrompt, { source: "voice" });
+      const spoken = String((result && (result.reply || (result.result && result.result.reply) || result.text || result.summary)) || "").trim();
+      if (spoken) {
+        const nextHistory = [...history, { q: heard, a: spoken }].slice(-8);
+        try { orbWindow.deliverVoiceExchange({ q: heard, a: spoken }); } catch { /* cosmetic */ }
+        // Keep the live back-and-forth open (up to 8 conversational turns) — the spoken
+        // answer goes straight into voiceAsk so the owner can keep conversing or pick an option,
+        // and the full exchange is already persisted in the Chat room thread.
+        if (nextHistory.length < 8 && openDecisions.some((c) => c && c.id === card.id)) {
+          return answerCardByVoice(card, { promptOverride: spoken.slice(0, 800), history: nextHistory });
+        }
+        void speakAloud(spoken.slice(0, 800), undefined, undefined, "slot0", "service:awdesk-voice-answer");
+        return { ok: true, kind: "chat", reply: spoken, heard };
+      }
+    } catch (error) {
+      debugLog("voice card chat fallback failed", error && error.message);
+    }
+    // Fallback if agent chat is unreachable: still deliver as a session steer.
     const ok = decisionCards.steerCard(card.id, reply.text);
     void speakAloud(ok ? "Sent that to the session." : "I could not send that.", undefined, undefined, "slot0", "service:awdesk-voice");
     return ok ? { ok: true, kind: "steer", heard } : { ok: false, kind: "steer", error: "the steer did not go through", heard };
