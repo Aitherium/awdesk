@@ -1077,7 +1077,36 @@ function stripEnabled() {
 }
 /** Who owns the browser's taskbar right now (browser-taskbar.cjs stripOwner). */
 function currentStripOwner() {
-  return taskbar.stripOwner({ overlayUp: overlayOnDesktop(), tabOverlay: Boolean(getPrefs().overlay) });
+  const encasingUp = Boolean(typeof internalConfig.isEncasingShellActive === "function" && internalConfig.isEncasingShellActive());
+  return taskbar.stripOwner({
+    overlayUp: overlayOnDesktop() || encasingUp,
+    tabOverlay: Boolean(getPrefs().overlay),
+  });
+}
+
+/** Called when the OS-level Encasing Shell toggles: drop duplicate inner taskbar & refit into AppBar workArea. */
+function syncEncasingShell(shellActive) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    if (shellActive) {
+      const { screen } = electron();
+      const wa = screen.getDisplayMatching(win.getBounds()).workArea;
+      if (win.isMaximized()) {
+        win.unmaximize();
+        win.setBounds(wa);
+        win.maximize();
+      } else {
+        const b = win.getBounds();
+        const nx = Math.max(wa.x, Math.min(b.x, wa.x + Math.max(0, wa.width - 720)));
+        const ny = Math.max(wa.y, Math.min(b.y, wa.y + Math.max(0, wa.height - 480)));
+        const nw = Math.min(b.width, wa.width);
+        const nh = Math.min(b.height, wa.height);
+        win.setBounds({ x: nx, y: ny, width: nw, height: nh });
+      }
+    }
+  } catch { /* display metrics optional in headless tests */ }
+  layout();
+  pushState();
 }
 /** The strip is on screen: enabled, and no desktop overlay owns the taskbar. */
 function stripShown() {
@@ -6646,6 +6675,7 @@ module.exports = {
   classify,
   closeInternalTabOf,
   configureInternal,
+  syncEncasingShell,
   openInternal,
   openInternalUrl,
   sendToInternalTabs,

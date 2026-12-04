@@ -21,7 +21,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-const { createWinAppBar, ABE_LEFT, ABE_RIGHT } = require("./win-appbar.cjs");
+const { createWinAppBar, ABE_LEFT, ABE_RIGHT, ABE_BOTTOM } = require("./win-appbar.cjs");
 const { createInputController } = require("./win-input-bridge.cjs");
 
 const LEFT_WIDTH = 236;
@@ -174,6 +174,8 @@ function createEncasingShell({
   getNeedsYou = () => [],
   speakAloud = () => {},
   openUrl = () => {},
+  onStateChange = () => {},
+  statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
 } = {}) {
   const { BrowserWindow, ipcMain, screen, shell, clipboard } = electron || {};
   const appBar = createWinAppBar();
@@ -189,6 +191,43 @@ function createEncasingShell({
   let leftMinimized = false;
   let active = false;
   let ipcWired = false;
+
+  function loadSavedShellState() {
+    try {
+      if (fs.existsSync(statePath)) {
+        const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch { /* ignore */ }
+    return { active: false, rightOpen: false, hotbarOpen: false };
+  }
+
+  function saveShellState() {
+    try {
+      fs.mkdirSync(path.dirname(statePath), { recursive: true });
+      fs.writeFileSync(statePath, JSON.stringify({
+        active: Boolean(active),
+        rightOpen: Boolean(rightWin && !rightWin.isDestroyed()),
+        hotbarOpen: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
+      }, null, 2), "utf8");
+    } catch { /* ignore */ }
+  }
+
+  function getState() {
+    return {
+      active: Boolean(active || (leftWin && !leftWin.isDestroyed())),
+      leftOpen: Boolean(leftWin && !leftWin.isDestroyed()),
+      rightOpen: Boolean(rightWin && !rightWin.isDestroyed()),
+      hotbarOpen: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
+      platform: process.platform,
+      appBarSupported: Boolean(appBar.isSupported()),
+    };
+  }
+
+  function notifyState() {
+    saveShellState();
+    try { onStateChange(getState()); } catch { /* ignore */ }
+  }
   const inputCtrl = createInputController({
     clipboard,
     speakBubble: (text, durationMs) => showBubble(text, durationMs),
@@ -446,28 +485,46 @@ function createEncasingShell({
     }
   }
 
-  async function openShell() {
-    if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; return; }
+  async function openShell({ withRight = false } = {}) {
+    if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; notifyState(); return getState(); }
     active = true;
     await openLeft();
-    await openRight("connect");
+    await openHotbar({ dockBottom: true });
+    if (withRight) await openRight("connect");
+    notifyState();
+    return getState();
   }
 
   async function closeShell() {
-    if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; return; }
+    if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; notifyState(); return getState(); }
     active = false;
     if (leftWin && !leftWin.isDestroyed()) {
       await appBar.unregisterWindow(leftWin);
       leftWin.close();
       leftWin = null;
     }
+    await closeHotbar();
     await closeRight();
+    notifyState();
+    return getState();
+  }
+
+  async function restoreSavedState() {
+    if (process.platform !== "win32") return getState();
+    const saved = loadSavedShellState();
+    if (saved.active) {
+      await openShell({ withRight: Boolean(saved.rightOpen) });
+    } else if (saved.hotbarOpen) {
+      await openHotbar({ dockBottom: true });
+      notifyState();
+    }
+    return getState();
   }
 
   async function toggleShell() {
-    if (linuxDelegate("awnix-shell-mode", ["toggle"])) { active = !active; return; }
-    if (active || (leftWin && !leftWin.isDestroyed())) await closeShell();
-    else await openShell();
+    if (linuxDelegate("awnix-shell-mode", ["toggle"])) { active = !active; notifyState(); return getState(); }
+    if (active || (leftWin && !leftWin.isDestroyed())) return closeShell();
+    return openShell();
   }
 
   async function toggleRight(tab = "connect") {
@@ -555,32 +612,41 @@ function createEncasingShell({
     }
   }
 
-  async function toggleHotbar() {
-    wireIpc();
+  async function closeHotbar() {
     if (hotbarWin && !hotbarWin.isDestroyed()) {
+      await appBar.unregisterWindow(hotbarWin);
       hotbarWin.close();
       hotbarWin = null;
+    }
+  }
+
+  async function openHotbar({ dockBottom = true } = {}) {
+    wireIpc();
+    if (hotbarWin && !hotbarWin.isDestroyed()) {
+      hotbarWin.show();
       return;
     }
     const disp = screen.getPrimaryDisplay();
     const wa = disp.workArea;
-    const w = Math.min(HOTBAR_WIDTH, Math.max(460, wa.width - 40));
-    const x = wa.x + Math.round((wa.width - w) / 2);
-    const y = wa.y + wa.height - HOTBAR_HEIGHT - 8;
+    const sf = disp.scaleFactor || 1;
+    const docked = Boolean(dockBottom && appBar.isSupported());
+    const w = docked ? wa.width : Math.min(HOTBAR_WIDTH, Math.max(460, wa.width - 40));
+    const x = docked ? wa.x : wa.x + Math.round((wa.width - w) / 2);
+    const y = docked ? (wa.y + wa.height - HOTBAR_HEIGHT) : (wa.y + wa.height - HOTBAR_HEIGHT - 8);
     hotbarWin = new BrowserWindow({
       x,
       y,
       width: w,
       height: HOTBAR_HEIGHT,
       frame: false,
-      transparent: true,
+      transparent: !docked,
       resizable: false,
-      movable: true,
+      movable: !docked,
       focusable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
       hasShadow: false,
-      backgroundColor: "#00000000",
+      backgroundColor: docked ? "#07080B" : "#00000000",
       webPreferences: {
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
         contextIsolation: true,
@@ -590,6 +656,26 @@ function createEncasingShell({
     hotbarWin.setAlwaysOnTop(true, "screen-saver");
     hotbarWin.loadFile(path.join(__dirname, "encasing-shell-hotbar.html"));
     hotbarWin.on("closed", () => { hotbarWin = null; });
+    if (docked) {
+      await appBar.registerWindow(hotbarWin, {
+        edge: ABE_BOTTOM,
+        left: Math.round(wa.x * sf),
+        top: Math.round((wa.y + wa.height - HOTBAR_HEIGHT) * sf),
+        right: Math.round((wa.x + wa.width) * sf),
+        bottom: Math.round((wa.y + wa.height) * sf),
+      });
+    }
+  }
+
+  async function toggleHotbar() {
+    wireIpc();
+    if (hotbarWin && !hotbarWin.isDestroyed()) {
+      await closeHotbar();
+      notifyState();
+      return;
+    }
+    await openHotbar({ dockBottom: true });
+    notifyState();
   }
 
   async function openHotbarOnLayer(layerName = "input") {
@@ -802,7 +888,11 @@ function createEncasingShell({
     openShell,
     closeShell,
     toggleShell,
+    restoreSavedState,
+    getState,
     toggleMinimizeLeft,
+    openHotbar,
+    closeHotbar,
     toggleHotbar,
     openHotbarOnLayer,
     openDictate,

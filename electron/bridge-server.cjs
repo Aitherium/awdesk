@@ -287,6 +287,9 @@ function createBridgeServer({
   // The two desktop surfaces: POST /desktop/overlay | /desktop/app raise a
   // window (no bearer — same class as /fleet/open); GET /desktop/status reads.
   desktopHandler = null,
+  // Switchable Encasing OS Shell (Win32 SHAppBarMessage / Wayland layer-shell):
+  // GET /shell/status, POST /shell/on | /shell/off | /shell/toggle.
+  shellHandler = null,
   // POST /speak {text, voice?}: the avatar says it through AitherVoice.
   speakHandler = null,
   // The agent swarm (agent-swarm-host.cjs). GET /swarm = the live roster + forms;
@@ -524,6 +527,43 @@ function createBridgeServer({
       }
       Promise.resolve()
         .then(() => desktopHandler(mode))
+        .then((result) => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify(result ?? { ok: true }));
+        })
+        .catch((error) => {
+          if (response.headersSent) return;
+          response.writeHead(500, { "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+        });
+      return;
+    }
+
+    if (request.url === "/shell/status" || request.url.startsWith("/shell/")) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      if (shellHandler == null) {
+        response.writeHead(404);
+        response.end();
+        return;
+      }
+      const action = request.url.slice("/shell/".length).split("?")[0];
+      const isStatus = action === "status";
+      if ((isStatus && request.method !== "GET") || (!isStatus && request.method !== "POST")) {
+        response.writeHead(405, { allow: isStatus ? "GET" : "POST" });
+        response.end();
+        return;
+      }
+      if (!isStatus && action !== "on" && action !== "off" && action !== "toggle") {
+        response.writeHead(404, { "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: `unknown shell action "${action}" (on | off | toggle)` }));
+        return;
+      }
+      Promise.resolve()
+        .then(() => shellHandler(action))
         .then((result) => {
           response.writeHead(200, { "content-type": "application/json" });
           response.end(JSON.stringify(result ?? { ok: true }));

@@ -256,6 +256,10 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
     try { void browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url }); }
     catch { try { shell.openExternal(url); } catch { /* ignore */ } }
   },
+  onStateChange: (st) => {
+    try { browserWindow.syncEncasingShell?.(Boolean(st && st.active)); } catch { /* ignore */ }
+    try { if (tray) refreshTrayMenu(); } catch { /* ignore */ }
+  },
 });
 
 // The empty-desktop right-click arrives from the native WH_MOUSE_LL helper
@@ -7420,6 +7424,7 @@ browserWindow.configureInternal({
   hostedPrepare: ensureDesktopSession,
   // The rail's Inbox and Fleet rows (space-home.cjs): null = the pane, as before.
   homeFor: (paneId) => spaceHomeTarget(paneId),
+  isEncasingShellActive: () => encasingShell.isActive(),
 });
 
 // The Fleet page's "Open in Space" (fleet-window.cjs hands the raw link; we re-build it).
@@ -9974,6 +9979,12 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         } else if (mode === "app") showDesktopApp();
         return { ok: true, opened: mode === "status" ? null : mode, ...desktopStatus() };
       },
+      shellHandler: async (action) => {
+        if (action === "on") return { ok: true, ...(await encasingShell.openShell()) };
+        if (action === "off") return { ok: true, ...(await encasingShell.closeShell()) };
+        if (action === "toggle") return { ok: true, ...(await encasingShell.toggleShell()) };
+        return { ok: true, ...encasingShell.getState() };
+      },
       commandHandler: (req) => {
         if (req.action === "history") {
           return getCommandAgent(getFleetControl()).history(req.limit);
@@ -10046,6 +10057,10 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     if (process.argv.includes("--fleet")) createFleetWindow();
     if (process.argv.includes("--gargbot")) encasingShell.openGargbot();
     if (process.argv.includes("--hotbar")) void encasingShell.toggleHotbar();
+    if (process.argv.includes("--encase")) void encasingShell.openShell();
+    else if (process.platform === "win32" && !smokeIsRequested && !deskPostureState.customer) {
+      void encasingShell.restoreSavedState();
+    }
     if (process.argv.includes("--inference")) runCommand("inference.open");
     if (process.argv.includes("--setup")) runCommand("setup.open");
     // Not set up yet? Open "Set up Aither" by itself -- only when awnix is already
