@@ -303,6 +303,14 @@ function ensureDesktopRightHook() {
         runCommand("snip.region", undefined, { surface: "shortcut" });
       }
     },
+    onKeyCombo: (ev) => {
+      const action = String(ev && ev.action || "");
+      if (action === "radial") {
+        void encasingShell.toggleRadial();
+      } else if (action === "palette") {
+        try { require("./search-window.cjs").toggleLauncher(); } catch { /* ignore */ }
+      }
+    },
     log: (line) => console.warn(`[desk] ${line}`),
   });
   return desktopRightHook;
@@ -350,7 +358,15 @@ function copilotKey() {
   if (!copilotKeyInstance) {
     copilotKeyInstance = require("./copilot-key.cjs").createCopilotKey({
       onPress: () => launcher.press(),
-      log: (line) => console.warn(`[desk] ${line}`),
+      onKeyCombo: (ev) => {
+      const action = String(ev && ev.action || "");
+      if (action === "radial") {
+        void encasingShell.toggleRadial();
+      } else if (action === "palette") {
+        try { require("./search-window.cjs").toggleLauncher(); } catch { /* ignore */ }
+      }
+    },
+    log: (line) => console.warn(`[desk] ${line}`),
     });
   }
   return copilotKeyInstance;
@@ -5247,6 +5263,20 @@ function trayTemplateNow() {
       label: "◨ Toggle awconnect Sidecar (Ctrl+Alt+Shift+C)",
       click: () => void encasingShell.toggleRight("connect"),
     },
+    ...(process.platform === "win32" ? [
+      {
+        label: encasingShell.getState().autoHideLeft
+          ? "📌 Left Rail: Auto-Hide ON (click to Pin)"
+          : "📌 Left Rail: Pinned (click for Auto-Hide)",
+        click: () => void encasingShell.toggleAutoHideLeft().then(() => refreshTrayMenu()),
+      },
+      {
+        label: encasingShell.getState().autoHideRight
+          ? "📌 awcopilot Sidecar: Auto-Hide ON (click to Pin)"
+          : "📌 awcopilot Sidecar: Pinned (click for Auto-Hide)",
+        click: () => void encasingShell.toggleAutoHideRight().then(() => refreshTrayMenu()),
+      },
+    ] : []),
     ...(process.platform === "win32" ? [{
       label: `✋ Mouse Mode: ${(desktopRightHook?.handMode?.() || "browse").toUpperCase()} (M4+M5 cycles)`,
       click: () => {
@@ -8292,6 +8322,12 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     deadAccels.clear();
     for (const k of Object.keys(liveAccels)) delete liveAccels[k];
     for (const { id, accel, electron: key, fallback } of commandRegistry.shortcuts(loadHotkeyOverrides())) {
+      // On Windows, native DeskMouseHook owns Alt+Space -> Radial (awnix0 parity) when enabled,
+      // so skip Electron's globalShortcut for Alt+Space to avoid stealing it from the hook.
+      if (process.platform === "win32" && String(key || "").toLowerCase() === "alt+space") {
+        const b = ensureDesktopRightHook().getInputBindings();
+        if (b && b.alt_space && b.alt_space !== "off") continue;
+      }
       // A desk hotkey while Ctrl+Alt is held is a CHORD, not hold-to-draw (ink-hold.cjs).
       const onPress = () => {
         try { require("./ink-window.cjs").noteHotkey(); } catch { /* ink not loaded */ }
@@ -10019,7 +10055,14 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         } else if (mode === "app") showDesktopApp();
         return { ok: true, opened: mode === "status" ? null : mode, ...desktopStatus() };
       },
-      shellHandler: async (action) => {
+      shellHandler: async (action, body) => {
+        if (action === "input-get") return { ok: true, ...ensureDesktopRightHook().getInputBindings() };
+        if (action === "input-set") {
+          const res = ensureDesktopRightHook().setInputBindings(body || {});
+          applyHotkeys();
+          if (tray) refreshTrayMenu();
+          return res;
+        }
         if (action === "on") return { ok: true, ...(await encasingShell.openShell()) };
         if (action === "off") return { ok: true, ...(await encasingShell.closeShell()) };
         if (action === "toggle") return { ok: true, ...(await encasingShell.toggleShell()) };

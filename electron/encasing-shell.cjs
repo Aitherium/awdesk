@@ -189,6 +189,13 @@ function createEncasingShell({
   let qwertyWin = null;
   let bubbleWin = null;
   let leftMinimized = false;
+  let autoHideLeft = false;
+  let autoHideRight = false;
+  let leftHovered = false;
+  let rightHovered = false;
+  let leftHideAt = 0;
+  let rightHideAt = 0;
+  let hoverTimer = null;
   let active = false;
   let ipcWired = false;
 
@@ -199,7 +206,7 @@ function createEncasingShell({
         if (parsed && typeof parsed === "object") return parsed;
       }
     } catch { /* ignore */ }
-    return { active: false, rightOpen: false, hotbarOpen: false };
+    return { active: false, rightOpen: false, hotbarOpen: false, autoHideLeft: false, autoHideRight: false };
   }
 
   function saveShellState() {
@@ -209,6 +216,8 @@ function createEncasingShell({
         active: Boolean(active),
         rightOpen: Boolean(rightWin && !rightWin.isDestroyed()),
         hotbarOpen: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
+        autoHideLeft: Boolean(autoHideLeft),
+        autoHideRight: Boolean(autoHideRight),
       }, null, 2), "utf8");
     } catch { /* ignore */ }
   }
@@ -219,6 +228,8 @@ function createEncasingShell({
       leftOpen: Boolean(leftWin && !leftWin.isDestroyed()),
       rightOpen: Boolean(rightWin && !rightWin.isDestroyed()),
       hotbarOpen: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
+      autoHideLeft: Boolean(autoHideLeft),
+      autoHideRight: Boolean(autoHideRight),
       platform: process.platform,
       appBarSupported: Boolean(appBar.isSupported()),
     };
@@ -264,6 +275,8 @@ function createEncasingShell({
     if (cmd === "shell.toggle") { void toggleShell(); return; }
     if (cmd === "shell.off") { void closeShell(); return; }
     if (cmd === "shell.minimize-left") { void toggleMinimizeLeft(); return; }
+    if (cmd === "shell.autohide-left") { void toggleAutoHideLeft(); return; }
+    if (cmd === "shell.autohide-right") { void toggleAutoHideRight(); return; }
     if (cmd === "shell.hotbar") { void toggleHotbar(); return; }
     if (cmd === "gargbot.open") { openGargbot(); return; }
     if (cmd === "gargbot.hide") { hideGargbot(); return; }
@@ -546,11 +559,143 @@ function createEncasingShell({
     return getState();
   }
 
+  function ensureHoverWatcher() {
+    if (hoverTimer || !screen) return;
+    hoverTimer = setInterval(() => {
+      if (!autoHideLeft && !autoHideRight) return;
+      let pt;
+      try { pt = screen.getCursorScreenPoint(); } catch { return; }
+      const disp = screen.getPrimaryDisplay();
+      const b = disp.bounds;
+      const wa = disp.workArea;
+      const now = Date.now();
+      if (autoHideLeft && leftWin && !leftWin.isDestroyed()) {
+        if (pt.x <= b.x + 8) {
+          leftHideAt = 0;
+          if (!leftHovered) {
+            leftHovered = true;
+            leftWin.setBounds({ x: b.x, y: wa.y, width: LEFT_WIDTH, height: wa.height });
+            leftWin.setAlwaysOnTop(true, "screen-saver");
+            leftWin.webContents.send("aither-shell:tab", "__left_max");
+          }
+        } else if (leftHovered && pt.x > b.x + LEFT_WIDTH + 20) {
+          if (!leftHideAt) leftHideAt = now + 350;
+          if (now >= leftHideAt) {
+            leftHovered = false;
+            leftHideAt = 0;
+            leftWin.setBounds({ x: b.x, y: wa.y, width: LEFT_MINI_WIDTH, height: wa.height });
+            leftWin.webContents.send("aither-shell:tab", "__left_min");
+          }
+        } else {
+          leftHideAt = 0;
+        }
+      }
+      if (autoHideRight && rightWin && !rightWin.isDestroyed()) {
+        const rightEdge = b.x + b.width;
+        if (pt.x >= rightEdge - 8) {
+          rightHideAt = 0;
+          if (!rightHovered) {
+            rightHovered = true;
+            rightWin.setBounds({ x: rightEdge - RIGHT_WIDTH, y: wa.y, width: RIGHT_WIDTH, height: wa.height });
+            rightWin.setAlwaysOnTop(true, "screen-saver");
+            rightWin.webContents.send("aither-shell:tab", "__right_max");
+          }
+        } else if (rightHovered && pt.x < rightEdge - RIGHT_WIDTH - 20) {
+          if (!rightHideAt) rightHideAt = now + 350;
+          if (now >= rightHideAt) {
+            rightHovered = false;
+            rightHideAt = 0;
+            rightWin.setBounds({ x: rightEdge - LEFT_MINI_WIDTH, y: wa.y, width: LEFT_MINI_WIDTH, height: wa.height });
+            rightWin.webContents.send("aither-shell:tab", "__right_min");
+          }
+        } else {
+          rightHideAt = 0;
+        }
+      }
+    }, 110);
+    if (hoverTimer.unref) hoverTimer.unref();
+  }
+
+  async function setAutoHideLeft(enabled) {
+    autoHideLeft = Boolean(enabled);
+    leftHovered = false;
+    leftHideAt = 0;
+    if (leftWin && !leftWin.isDestroyed()) {
+      const disp = screen.getPrimaryDisplay();
+      const wa = disp.workArea;
+      if (autoHideLeft) {
+        if (appBar.isSupported()) {
+          await appBar.unregisterWindow(leftWin);
+          await appBar.refitWindows();
+        }
+        leftWin.setBounds({ x: disp.bounds.x, y: wa.y, width: LEFT_MINI_WIDTH, height: wa.height });
+        leftWin.webContents.send("aither-shell:tab", "__left_min");
+        ensureHoverWatcher();
+      } else {
+        const dipRect = { x: disp.bounds.x, y: wa.y, width: LEFT_WIDTH, height: wa.height };
+        leftWin.setBounds(dipRect);
+        leftWin.webContents.send("aither-shell:tab", "__left_max");
+        if (appBar.isSupported()) {
+          const phys = toPhysicalRect(leftWin, dipRect, disp);
+          await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
+          await appBar.refitWindows();
+          schedulePinSettle();
+        }
+      }
+    }
+    notifyState();
+    return getState();
+  }
+
+  async function toggleAutoHideLeft() {
+    return setAutoHideLeft(!autoHideLeft);
+  }
+
+  async function setAutoHideRight(enabled) {
+    autoHideRight = Boolean(enabled);
+    rightHovered = false;
+    rightHideAt = 0;
+    if (rightWin && !rightWin.isDestroyed()) {
+      const disp = screen.getPrimaryDisplay();
+      const wa = disp.workArea;
+      const rightEdge = disp.bounds.x + disp.bounds.width;
+      if (autoHideRight) {
+        if (appBar.isSupported()) {
+          await appBar.unregisterWindow(rightWin);
+          await appBar.refitWindows();
+        }
+        rightWin.setBounds({ x: rightEdge - LEFT_MINI_WIDTH, y: wa.y, width: LEFT_MINI_WIDTH, height: wa.height });
+        rightWin.webContents.send("aither-shell:tab", "__right_min");
+        ensureHoverWatcher();
+      } else {
+        const dipRect = { x: rightEdge - RIGHT_WIDTH, y: wa.y, width: RIGHT_WIDTH, height: wa.height };
+        rightWin.setBounds(dipRect);
+        rightWin.webContents.send("aither-shell:tab", "__right_max");
+        if (appBar.isSupported()) {
+          const phys = toPhysicalRect(rightWin, dipRect, disp);
+          await appBar.registerWindow(rightWin, { edge: ABE_RIGHT, ...phys });
+          await appBar.refitWindows();
+          schedulePinSettle();
+        }
+      }
+    }
+    notifyState();
+    return getState();
+  }
+
+  async function toggleAutoHideRight() {
+    return setAutoHideRight(!autoHideRight);
+  }
+
   async function restoreSavedState() {
     if (process.platform !== "win32") return getState();
     const saved = loadSavedShellState();
+    autoHideLeft = Boolean(saved.autoHideLeft);
+    autoHideRight = Boolean(saved.autoHideRight);
     if (saved.active) {
       await openShell({ withRight: Boolean(saved.rightOpen) });
+      if (autoHideLeft) await setAutoHideLeft(true);
+      if (autoHideRight && saved.rightOpen) await setAutoHideRight(true);
     } else if (saved.hotbarOpen) {
       await openHotbar({ dockBottom: true });
       notifyState();
@@ -922,6 +1067,10 @@ function createEncasingShell({
     restoreSavedState,
     getState,
     toggleMinimizeLeft,
+    setAutoHideLeft,
+    toggleAutoHideLeft,
+    setAutoHideRight,
+    toggleAutoHideRight,
     openHotbar,
     closeHotbar,
     toggleHotbar,

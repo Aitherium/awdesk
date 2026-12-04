@@ -552,18 +552,22 @@ function createBridgeServer({
       }
       const action = request.url.slice("/shell/".length).split("?")[0];
       const isStatus = action === "status";
-      if ((isStatus && request.method !== "GET") || (!isStatus && request.method !== "POST")) {
-        response.writeHead(405, { allow: isStatus ? "GET" : "POST" });
+      const isInput = action === "input";
+      if ((isStatus && request.method !== "GET") || (!isStatus && !isInput && request.method !== "POST")
+        || (isInput && request.method !== "GET" && request.method !== "POST")) {
+        response.writeHead(405, { allow: isInput ? "GET, POST" : (isStatus ? "GET" : "POST") });
         response.end();
         return;
       }
-      if (!isStatus && action !== "on" && action !== "off" && action !== "toggle") {
+      if (!isStatus && !isInput && action !== "on" && action !== "off" && action !== "toggle") {
         response.writeHead(404, { "content-type": "application/json" });
-        response.end(JSON.stringify({ ok: false, error: `unknown shell action "${action}" (on | off | toggle)` }));
+        response.end(JSON.stringify({ ok: false, error: `unknown shell action "${action}" (on | off | toggle | input)` }));
         return;
       }
-      Promise.resolve()
-        .then(() => shellHandler(action))
+      const run = isInput && request.method === "POST"
+        ? readJsonBody(request).then((body) => shellHandler("input-set", body))
+        : Promise.resolve().then(() => shellHandler(isInput ? "input-get" : action));
+      run
         .then((result) => {
           response.writeHead(200, { "content-type": "application/json" });
           response.end(JSON.stringify(result ?? { ok: true }));

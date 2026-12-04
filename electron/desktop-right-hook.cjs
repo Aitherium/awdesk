@@ -23,7 +23,26 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const os = require("node:os");
 const { spawn, execFileSync } = require("node:child_process");
+
+const DEFAULT_INPUT_BINDINGS = Object.freeze({
+  super_key: "palette",      // palette | radial | disabled | windows
+  super_space: "palette",    // palette | radial | off (awnix0 SUPER+Space parity)
+  alt_space: "radial",       // radial | palette | off (awnix0 ALT+Space parity)
+  mouse_mode: "browse",      // browse | touchpad | off
+});
+
+function sanitizeInputBindings(raw = {}) {
+  const b = { ...DEFAULT_INPUT_BINDINGS };
+  if (raw && typeof raw === "object") {
+    if (["palette", "radial", "disabled", "windows"].includes(raw.super_key)) b.super_key = raw.super_key;
+    if (["palette", "radial", "off"].includes(raw.super_space)) b.super_space = raw.super_space;
+    if (["radial", "palette", "off"].includes(raw.alt_space)) b.alt_space = raw.alt_space;
+    if (["browse", "touchpad", "off"].includes(raw.mouse_mode)) b.mouse_mode = raw.mouse_mode;
+  }
+  return b;
+}
 
 /** The .NET Framework C# compiler that ships with Windows (no VS required). */
 function cscPath(env = process.env, fsImpl = fs) {
@@ -52,6 +71,8 @@ function createDesktopRightHook({
   root = path.join(__dirname, ".."),
   onRight = () => {},
   onHandGesture = () => {},
+  onKeyCombo = () => {},
+  bindingsPath = path.join(os.homedir(), ".aither", "input-bindings.json"),
   log = () => {},
   spawnImpl = spawn,
   execImpl = execFileSync,
@@ -74,10 +95,39 @@ function createDesktopRightHook({
 
   let child = null;
   let ready = false;
-  let handMode = "browse"; // "browse" | "touchpad" | "off"
+  let bindings = loadBindings();
+  let handMode = bindings.mouse_mode; // "browse" | "touchpad" | "off"
   let scrollAxis = "vertical";
   let buffer = "";
   let pendingStats = null;
+
+  function loadBindings() {
+    try {
+      if (bindingsPath && fsImpl.existsSync(bindingsPath)) {
+        const parsed = JSON.parse(fsImpl.readFileSync(bindingsPath, "utf8"));
+        return sanitizeInputBindings(parsed);
+      }
+    } catch { /* defaults */ }
+    return { ...DEFAULT_INPUT_BINDINGS };
+  }
+
+  function saveBindings(next) {
+    try {
+      if (!bindingsPath) return;
+      fsImpl.mkdirSync(path.dirname(bindingsPath), { recursive: true });
+      fsImpl.writeFileSync(bindingsPath, JSON.stringify(next, null, 2), "utf8");
+    } catch { /* ignore */ }
+  }
+
+  function pushBindingsToChild() {
+    if (!child || !child.stdin) return;
+    try {
+      child.stdin.write(`mode ${handMode}\n`);
+      child.stdin.write(`super ${bindings.super_key}\n`);
+      child.stdin.write(`super_space ${bindings.super_space}\n`);
+      child.stdin.write(`alt_space ${bindings.alt_space}\n`);
+    } catch { /* ignore */ }
+  }
 
   /** Compile when the EXE is missing or older than its source. Returns a verdict. */
   function compile() {
@@ -104,7 +154,7 @@ function createDesktopRightHook({
     let msg;
     try { msg = JSON.parse(String(line || "").trim()); } catch { return false; }
     if (!msg || typeof msg !== "object") return false;
-    if (msg.type === "ready") { ready = true; return true; }
+    if (msg.type === "ready") { ready = true; pushBindingsToChild(); return true; }
     if (msg.type === "stats") {
       const settle = pendingStats;
       pendingStats = null;
@@ -116,6 +166,10 @@ function createDesktopRightHook({
       const y = Number(msg.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
       try { onRight({ x: Math.round(x), y: Math.round(y) }); } catch { /* caller */ }
+      return true;
+    }
+    if (msg.type === "key") {
+      try { onKeyCombo(msg); } catch { /* caller */ }
       return true;
     }
     if (msg.type === "hand") {
@@ -217,11 +271,26 @@ function createDesktopRightHook({
       ? next
       : (next ? "browse" : "off");
     handMode = norm;
+    bindings = { ...bindings, mouse_mode: handMode };
+    saveBindings(bindings);
     if (handMode !== "touchpad") scrollAxis = "vertical";
     if (child && child.stdin) {
       try { child.stdin.write(`mode ${handMode}\n`); } catch { /* ignore */ }
     }
-    return { ok: true, mode: handMode, handEnabled: handMode !== "off", scrollAxis };
+    return { ok: true, mode: handMode, handEnabled: handMode !== "off", scrollAxis, bindings };
+  }
+
+  function setInputBindings(partial = {}) {
+    bindings = sanitizeInputBindings({ ...bindings, ...(partial && typeof partial === "object" ? partial : {}) });
+    handMode = bindings.mouse_mode;
+    if (handMode !== "touchpad") scrollAxis = "vertical";
+    saveBindings(bindings);
+    pushBindingsToChild();
+    return { ok: true, bindings, mode: handMode, scrollAxis };
+  }
+
+  function getInputBindings() {
+    return { ...bindings, mouse_mode: handMode, scrollAxis, running: Boolean(child) };
   }
 
   function cycleHandMode() {
@@ -236,6 +305,7 @@ function createDesktopRightHook({
   return {
     start, stop, stats, handleLine, compile,
     setHandMode, cycleHandMode, toggleHandMode,
+    setInputBindings, getInputBindings,
     handMode: () => handMode,
     isHandEnabled: () => handMode !== "off",
     scrollAxis: () => scrollAxis,

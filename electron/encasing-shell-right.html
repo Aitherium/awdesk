@@ -75,12 +75,21 @@
   .muted { color: #8A94B0; font-size: 11px; }
   .sec { color: #6B7694; font: 700 10px/1.2 "JetBrains Mono", monospace; letter-spacing: 0.7px; margin-top: 4px; }
   textarea#notesBox { flex: 1; resize: none; line-height: 1.5; }
+  .mini-handle {
+    display: none; width: 100%; height: 100%; cursor: pointer;
+    background: linear-gradient(180deg, rgba(0,229,255,0.16), rgba(0,229,255,0.48), rgba(0,229,255,0.16));
+    border-left: 2px solid #00E5FF;
+  }
+  body.minimized .side { display: none; }
+  body.minimized .mini-handle { display: block; }
 </style>
 </head>
 <body>
+<div class="mini-handle" id="miniHandle" title="Hover or click to expand awcopilot"></div>
 <div class="side">
   <div class="hdr">
     <div class="hdr-title">✦ awcopilot <span id="hostBadge">● AitherOS</span></div>
+    <button class="icon-btn" id="autoHideBtn" title="Toggle Auto-Hide (hover right edge to slide out)">◨ Auto-Hide</button>
     <button class="icon-btn" id="closeBtn" title="Hide awcopilot">✕</button>
   </div>
 
@@ -152,9 +161,15 @@
     document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === `pane-${id}`));
   }
   document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.tab)));
-  api.onTab?.((t) => { if (t) selectTab(t); });
+  api.onTab?.((t) => {
+    if (t === "__right_min") { document.body.classList.add("minimized"); return; }
+    if (t === "__right_max") { document.body.classList.remove("minimized"); return; }
+    if (t) selectTab(t);
+  });
 
   document.getElementById("closeBtn").addEventListener("click", () => api.run?.("shell.sidecar-close"));
+  document.getElementById("autoHideBtn")?.addEventListener("click", () => api.run?.("shell.autohide-right"));
+  document.getElementById("miniHandle")?.addEventListener("click", () => api.run?.("shell.autohide-right"));
   document.querySelectorAll("[data-cmd]").forEach((el) => {
     el.addEventListener("click", () => api.run?.(el.getAttribute("data-cmd")));
   });
