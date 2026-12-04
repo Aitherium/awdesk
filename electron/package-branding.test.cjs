@@ -52,27 +52,26 @@ test("customer-facing metadata names Aitherium, not the upstream fork", () => {
   assert.match(pkg.build.copyright, /Aitherium/);
 });
 
-test("install identity is unchanged so existing installs upgrade in place", () => {
+test("install identity keeps appId so existing installs upgrade in place, while binaries & metadata name AitherOS", () => {
   assert.equal(pkg.build.appId, "com.xikhar.awdesk");
-  assert.equal(pkg.name, "awdesk");
-  // Files on disk keep the internal name, so an upgrade lands on the same paths.
-  assert.equal(pkg.build.win.executableName, "Desk");
-  assert.equal(pkg.build.mac.executableName, "Desk");
-  assert.equal(pkg.build.linux.executableName, "desk");
-  assert.equal(pkg.desktopName, "desk.desktop");
+  assert.equal(pkg.name, "aitheros");
+  assert.equal(pkg.build.win.executableName, "AitherOS");
+  assert.equal(pkg.build.mac.executableName, "AitherOS");
+  assert.equal(pkg.build.linux.executableName, "aitheros");
+  assert.equal(pkg.desktopName, "aitheros.desktop");
   const mainSrc = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
   assert.ok(mainSrc.includes(`"${pkg.build.appId}"`), "main.cjs AppUserModelId must match build.appId");
 });
 
-test("the product is called Aither everywhere a customer looks", () => {
-  assert.equal(pkg.build.productName, "Aither");
-  assert.equal(pkg.build.nsis.shortcutName, "Aither");
-  assert.equal(pkg.build.nsis.uninstallDisplayName, "Aither");
-  assert.match(pkg.description, /^Aither:/);
+test("the product is called AitherOS everywhere a customer looks", () => {
+  assert.equal(pkg.build.productName, "AitherOS");
+  assert.equal(pkg.build.nsis.shortcutName, "AitherOS");
+  assert.equal(pkg.build.nsis.uninstallDisplayName, "AitherOS");
+  assert.match(pkg.description, /^AitherOS:/);
 });
 
-test("release asset names are unchanged (3268, desk-update.cjs and adk match Desk-<ver>-...)", () => {
-  assert.equal(pkg.build.win.artifactName, "Desk-${version}-windows-${arch}-setup.${ext}");
-  assert.equal(pkg.build.mac.artifactName, "Desk-${version}-macos-${arch}.${ext}");
-  assert.equal(pkg.build.linux.artifactName, "Desk-${version}-linux-${arch}.${ext}");
+test("release asset names carry the AitherOS brand (desk-update.cjs and adk match AitherOS-<ver>-... and legacy Desk-<ver>-...)", () => {
+  assert.equal(pkg.build.win.artifactName, "AitherOS-${version}-windows-${arch}-setup.${ext}");
+  assert.equal(pkg.build.mac.artifactName, "AitherOS-${version}-macos-${arch}.${ext}");
+  assert.equal(pkg.build.linux.artifactName, "AitherOS-${version}-linux-${arch}.${ext}");
 });

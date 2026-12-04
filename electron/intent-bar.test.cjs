@@ -298,7 +298,7 @@ test("createIntentBar.intent dryRun returns the plan and runs nothing", async ()
     chat: async () => ({ ok: true, text: JSON.stringify({ steps: [{ tool: "board.new" }, { tool: "desk.restart" }] }) }) });
   const dry = await b.intent("restart and give me a board", { dryRun: true });
   assert.deepEqual(dry.plan.auto, ["New whiteboard"]);
-  assert.deepEqual(dry.plan.confirm, ["Restart Aither"]);
+  assert.deepEqual(dry.plan.confirm, ["Restart AitherOS"]);
   assert.deepEqual(ran, []);
   const live = await b.intent("restart and give me a board");
   assert.deepEqual(ran, ["board.new"]);

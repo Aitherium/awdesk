@@ -127,7 +127,7 @@ function items({
   }
   if (doors !== "tray") {
     out.push({ sep: true });
-    out.push({ id: "quit", label: "Quit Aither", hint: "Close the desk app" });
+    out.push({ id: "quit", label: "Quit AitherOS", hint: "Close the desktop app" });
   }
   return out;
 }

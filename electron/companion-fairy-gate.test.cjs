@@ -37,6 +37,7 @@ function harness(saved) {
   const orb = { standDownForAvatar() { calls.stoodDown++; return { ok: true }; } };
   const body = `
     const COMPANION_FILE = ${JSON.stringify(file)};
+    const deskPostureState = { customer: false };
     let avatarGrowing = false;
     const ensureAvatarOnScreen = () => {};
     const avatarDock = { isDocked: () => false };

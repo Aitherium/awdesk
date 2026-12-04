@@ -1,13 +1,13 @@
 {
-  "name": "awdesk",
-  "version": "0.1.44",
-  "description": "Aither: your Aitherium agent, browser and workspace on the desktop.",
+  "name": "aitheros",
+  "version": "0.1.45",
+  "description": "AitherOS: your Aitherium agent, browser and workspace on the desktop.",
   "author": {
     "name": "Aitherium",
     "email": "hello@aitherium.com",
     "url": "https://aitherium.com"
   },
-  "desktopName": "desk.desktop",
+  "desktopName": "aitheros.desktop",
   "private": true,
   "license": "MIT",
   "homepage": "https://github.com/Aitherium/awdesk#readme",
@@ -124,7 +124,7 @@
   },
   "build": {
     "appId": "com.xikhar.awdesk",
-    "productName": "Aither",
+    "productName": "AitherOS",
     "copyright": "Copyright © Aitherium",
     "asar": true,
     "electronDownload": {
@@ -145,8 +145,9 @@
     },
     "protocols": [
       {
-        "name": "Aither",
+        "name": "AitherOS",
         "schemes": [
+          "aitheros",
           "desk"
         ]
       }
@@ -162,21 +163,21 @@
     ],
     "linux": {
       "category": "Utility",
-      "executableName": "desk",
+      "executableName": "aitheros",
       "icon": "build/icon.png",
       "syncDesktopName": true,
-      "artifactName": "Desk-${version}-linux-${arch}.${ext}",
+      "artifactName": "AitherOS-${version}-linux-${arch}.${ext}",
       "target": [
         "AppImage",
         "deb"
       ]
     },
     "win": {
-      "executableName": "Desk",
+      "executableName": "AitherOS",
       "target": [
         "nsis"
       ],
-      "artifactName": "Desk-${version}-windows-${arch}-setup.${ext}",
+      "artifactName": "AitherOS-${version}-windows-${arch}-setup.${ext}",
       "icon": "build/icon.png",
       "requestedExecutionLevel": "asInvoker",
       "signExts": [
@@ -208,16 +209,16 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Aither",
-      "uninstallDisplayName": "Aither"
+      "shortcutName": "AitherOS",
+      "uninstallDisplayName": "AitherOS"
     },
     "mac": {
-      "executableName": "Desk",
+      "executableName": "AitherOS",
       "target": [
         "dmg",
         "zip"
       ],
-      "artifactName": "Desk-${version}-macos-${arch}.${ext}",
+      "artifactName": "AitherOS-${version}-macos-${arch}.${ext}",
       "category": "public.app-category.utilities",
       "icon": "build/icon.png",
       "minimumSystemVersion": "14.2.0",

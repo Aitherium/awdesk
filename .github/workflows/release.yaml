@@ -91,22 +91,20 @@ jobs:
         run: |
           set -e
           sudo dpkg -i release/*.deb || sudo apt-get -y -f install
-          test -x /opt/Aither/desk
-          xvfb-run -a /opt/Aither/desk --no-sandbox --disable-gpu --smoke
+          test -x /opt/AitherOS/aitheros
+          xvfb-run -a /opt/AitherOS/aitheros --no-sandbox --disable-gpu --smoke
       - name: Smoke test the installed app
         if: matrix.platform == 'windows'
         timeout-minutes: 10
         shell: pwsh
         run: |
-          $setup = (Get-ChildItem release/Desk-*-setup.exe | Select-Object -First 1).FullName
+          $setup = (Get-ChildItem release/AitherOS-*-setup.exe | Select-Object -First 1).FullName
           if (-not $setup) { throw "no installer found in release/" }
           Start-Process -FilePath $setup -ArgumentList '/S' -Wait
-          # The installer is perMachine (package.json nsis.perMachine): a silent install lands
-          # in Program Files. The per-user path is kept for an older per-user build. Looking
-          # only under LOCALAPPDATA failed v0.1.29 (run 42660520000: "installed exe not
-          # found" right after a successful install).
           $candidates = @(
+            (Join-Path $env:ProgramFiles 'AitherOS\AitherOS.exe'),
             (Join-Path $env:ProgramFiles 'Desk\Desk.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\AitherOS\AitherOS.exe'),
             (Join-Path $env:LOCALAPPDATA 'Programs\Desk\Desk.exe')
           )
           $exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -121,7 +119,7 @@ jobs:
           mkdir -p /tmp/desk-smoke
           dmg=$(ls release/*.dmg | head -1)
           hdiutil attach "$dmg" -nobrowse -readonly -mountpoint /tmp/desk-smoke
-          /tmp/desk-smoke/Desk.app/Contents/MacOS/Desk --disable-gpu --smoke
+          /tmp/desk-smoke/AitherOS.app/Contents/MacOS/AitherOS --disable-gpu --smoke
           hdiutil detach /tmp/desk-smoke
       - name: Upload installers
         uses: actions/upload-artifact@v7
@@ -170,4 +168,4 @@ jobs:
           test -n "$(ls -A release-artifacts)" || { echo "no artifacts to release"; exit 1; }
           extra=""
           case "${GITHUB_REF_NAME}" in *-*) extra="--prerelease" ;; esac
-          gh release create "${GITHUB_REF_NAME}" release-artifacts/* --repo "${GITHUB_REPOSITORY}" --title "Aither ${GITHUB_REF_NAME}" --generate-notes ${extra}
+          gh release create "${GITHUB_REF_NAME}" release-artifacts/* --repo "${GITHUB_REPOSITORY}" --title "AitherOS ${GITHUB_REF_NAME}" --generate-notes ${extra}

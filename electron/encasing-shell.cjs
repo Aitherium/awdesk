@@ -133,7 +133,7 @@ async function readHostTelemetry() {
       snap.procs = (Array.isArray(arr) ? arr : [arr]).filter(Boolean).map((p) => ({
         pid: p.Id, mb: p.MB, name: p.ProcessName,
       }));
-    } catch {}
+    } catch { /* ignore */ }
   } else {
     const psOut = await runCmdAsync("ps", ["-eo", "pid,rss,comm", "--sort=-rss"], 1500);
     snap.procs = psOut.split("\n").slice(1, 13).map((l) => {
@@ -155,7 +155,7 @@ function findAvatarPortrait(rootDir) {
   for (const c of candidates) {
     try {
       if (fs.existsSync(c)) return pathToFileURL(c).href;
-    } catch {}
+    } catch { /* ignore */ }
   }
   return "";
 }
@@ -188,19 +188,19 @@ function createEncasingShell({
         const parsed = JSON.parse(fs.readFileSync(themePath, "utf8"));
         if (parsed && typeof parsed === "object") return parsed;
       }
-    } catch {}
+    } catch { /* ignore */ }
     return { bg_base: "#090b10", bg_surface: "#0e1118", accent_primary: "#00E5FF", accent_secondary: "#8B5CF6" };
   }
 
   function broadcastTheme(palette) {
     for (const w of [leftWin, rightWin, hotbarWin, gargbotWin]) {
-      try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:theme", palette); } catch {}
+      try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:theme", palette); } catch { /* ignore */ }
     }
   }
 
   function openExternalUrl(url) {
     if (typeof openUrl === "function") {
-      try { openUrl(url); return; } catch {}
+      try { openUrl(url); return; } catch { /* ignore */ }
     }
     shell?.openExternal?.(url);
   }
@@ -235,7 +235,7 @@ function createEncasingShell({
       "spirit.hera": "https://app.aitherium.com/solo?app=hera",
     };
     if (spiritMap[cmd]) { openExternalUrl(spiritMap[cmd]); return; }
-    try { runCommand(cmd); } catch {}
+    try { runCommand(cmd); } catch { /* ignore */ }
   }
 
   function wireIpc() {
@@ -266,7 +266,7 @@ function createEncasingShell({
       try {
         fs.mkdirSync(path.dirname(themePath), { recursive: true });
         fs.writeFileSync(themePath, JSON.stringify(merged, null, 2), "utf8");
-      } catch {}
+      } catch { /* ignore */ }
       broadcastTheme(merged);
       return merged;
     });
@@ -302,11 +302,11 @@ function createEncasingShell({
           }, { "X-Priority": "critical", "X-Caller-Priority": "0" }, 16000);
           const msg = data?.choices?.[0]?.message?.content;
           if (msg) { reply = String(msg).trim(); break; }
-        } catch {}
+        } catch { /* ignore */ }
       }
       if (!reply) reply = "Local model endpoint offline — open AitherShell or check inference lane.";
       if (speak && reply && !reply.startsWith("Local model")) {
-        try { speakAloud(reply.slice(0, 320)); } catch {}
+        try { speakAloud(reply.slice(0, 320)); } catch { /* ignore */ }
       }
       return reply;
     });

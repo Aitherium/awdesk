@@ -193,7 +193,7 @@ const COMMANDS = Object.freeze([
   }),
   // Owner, 2026-10-05: closing the Desk left no way back but a terminal. One tap.
   Object.freeze({
-    id: "desk.restart", label: "Restart Aither", group: "desktop", surfaces: ["tray", "palette"],
+    id: "desk.restart", label: "Restart AitherOS", group: "desktop", surfaces: ["tray", "palette"],
   }),
   // The shells mirror Veil's SHELL_REGISTRY (components/os/shell-registry.tsx). An
   // id Veil does not know falls back to the Living OS server-side, so a stale row
@@ -1693,11 +1693,11 @@ const COMMANDS = Object.freeze([
   // BETTER WAY TO DO THIS" -- after being handed a python script and a terminal
   // password prompt). setup-window.cjs; also the Start-menu shortcut (`--setup`).
   Object.freeze({
-    id: "setup.open", label: "Set up Aither…", group: "app",
+    id: "setup.open", label: "Set up AitherOS…", group: "app",
     surfaces: ["palette", "jumplist"],
   }),
   Object.freeze({
-    id: "about", label: "About Aither", group: "app",
+    id: "about", label: "About AitherOS", group: "app",
     surfaces: ["palette"],
     whySingle: "Lives on the Stage page / console now (owner, 2026-10-03: too many menus); the palette (Ctrl+K) is its keyboard path.",
   }),
@@ -1707,7 +1707,7 @@ const COMMANDS = Object.freeze([
     // the tray alone was not enough: Windows 11 hides tray icons under the overflow
     // arrow, and a customer (Garg, 2026-10-16) ended Desk from Task Manager. The jump
     // list row launches `--quit` (main.cjs), which also ends a Desk that is not answering.
-    id: "quit", label: "Quit Aither", group: "app", surfaces: ["tray", "jumplist"],
+    id: "quit", label: "Quit AitherOS", group: "app", surfaces: ["tray", "jumplist"],
   }),
 ]);
 

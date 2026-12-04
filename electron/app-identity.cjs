@@ -3,7 +3,7 @@
 /**
  * app-identity -- the two names this app carries, kept apart on purpose.
  *
- *   PRODUCT_NAME       "Aither": what a customer sees. Window titles, the tray tooltip,
+ *   PRODUCT_NAME       "AitherOS": what a customer sees. Window titles, the tray tooltip,
  *                      notifications, About, the Start-menu shortcut, the installer and
  *                      the uninstall entry (package.json build.productName / nsis.*).
  *   INTERNAL_APP_NAME  "Desk": the code name, and the name on DISK. It is what
@@ -16,14 +16,14 @@
  *                      and package.json win/mac.executableName keeps Desk.exe, the
  *                      Programs\Desk install dir, "Uninstall Desk.exe" and Desk.app.
  *
- * Renaming the product (2026-10-15, Desk -> Aither) changed only PRODUCT_NAME. Changing
- * INTERNAL_APP_NAME would start every existing install on an EMPTY userData dir (signed
- * out, tenant forgotten) -- app-identity.test.cjs pins it.
+ * Renaming the product (2026-10-15 Desk -> Aither, 2026-12-04 Aither -> AitherOS)
+ * changed only PRODUCT_NAME. Changing INTERNAL_APP_NAME would start every existing
+ * install on an EMPTY userData dir (signed out, tenant forgotten) -- app-identity.test.cjs pins it.
  */
 
 const path = require("node:path");
 
-const PRODUCT_NAME = "Aither";
+const PRODUCT_NAME = "AitherOS";
 const INTERNAL_APP_NAME = "Desk";
 
 /** The userData dir under Electron's appData dir. Pure; main.cjs pins it with

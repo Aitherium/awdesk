@@ -224,7 +224,7 @@ test("the AitherOS Online overlay is reachable BY HAND, from every menu", () => 
 test("Quit Aither is on the tray AND the taskbar jump list", () => {
   const quit = byId("quit");
   assert.ok(quit);
-  assert.equal(quit.label, "Quit Aither");
+  assert.equal(quit.label, "Quit AitherOS");
   assert.ok(quit.surfaces.includes("tray"));
   assert.ok(quit.surfaces.includes("jumplist"));
   assert.ok(!quit.surfaces.includes("avatar-menu") && !quit.surfaces.includes("palette"), "still not a misclick on a body");

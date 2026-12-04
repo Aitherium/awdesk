@@ -103,9 +103,10 @@ function assetSuffix(kind, arch = process.arch) {
 /** The installable asset + sums URL of a release body, or null. Pure. */
 function pickAsset(release, suffix = ASSET_SUFFIX) {
   const assets = Array.isArray(release && release.assets) ? release.assets : [];
-  const app = suffix
-    ? assets.find((a) => /^Desk-/.test(String(a.name || "")) && String(a.name).endsWith(suffix))
-    : null;
+  const matches = (re) => (suffix
+    ? assets.find((a) => re.test(String(a.name || "")) && String(a.name).endsWith(suffix))
+    : null);
+  const app = matches(/^AitherOS-/) || matches(/^Desk-/);
   const sums = assets.find((a) => a.name === "SHA256SUMS.txt");
   if (!app || !sums) return null;
   return { tag: String(release.tag_name || ""), name: app.name, url: app.browser_download_url,
@@ -125,7 +126,7 @@ function expectedHash(sumsText, name) {
  *  name (install.sh's ~/Applications/Desk.AppImage) is replaced in place. Pure. */
 function targetPath(current, assetName) {
   const base = path.basename(current);
-  return /^Desk-\d+\.\d+\.\d+-linux/.test(base) ? path.join(path.dirname(current), assetName) : current;
+  return /^(?:AitherOS|Desk)-\d+\.\d+\.\d+-linux/.test(base) ? path.join(path.dirname(current), assetName) : current;
 }
 
 /** The NSIS arguments: silent always; relaunch only when the owner asked to restart.
@@ -323,7 +324,7 @@ class DeskUpdater {
     fs.mkdirSync(this.downloadDir, { recursive: true });
     // One installer at a time: an older one already ran, or this one supersedes it.
     for (const old of fs.readdirSync(this.downloadDir)) {
-      if (old.startsWith("Desk-") && old !== name) {
+      if ((old.startsWith("AitherOS-") || old.startsWith("Desk-")) && old !== name) {
         try { fs.rmSync(path.join(this.downloadDir, old), { force: true }); } catch { /* in use; next time */ }
       }
     }
@@ -364,8 +365,9 @@ class DeskUpdater {
     const dir = path.join(path.dirname(bundle), `.desk-update-${asset.tag}`);
     fs.mkdirSync(dir, { recursive: true });
     await this.unzip(file, dir);
-    const staged = path.join(dir, path.basename(bundle));
-    if (!fs.existsSync(path.join(staged, "Contents", "MacOS"))) {
+    const candidates = [path.join(dir, path.basename(bundle)), path.join(dir, "AitherOS.app"), path.join(dir, "Desk.app")];
+    const staged = candidates.find((p) => fs.existsSync(path.join(p, "Contents", "MacOS"))) || "";
+    if (!staged) {
       fs.rmSync(dir, { recursive: true, force: true });
       return { updated: false, tag: asset.tag, reason: `the zip holds no ${path.basename(bundle)}` };
     }

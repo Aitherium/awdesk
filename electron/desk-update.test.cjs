@@ -52,7 +52,23 @@ test("expectedHash reads both SHA256SUMS spellings, and only the named file", ()
 test("a versioned AppImage moves to the new name; a stable name is replaced in place", () => {
   assert.equal(du.targetPath("/home/deck/Downloads/Desk-0.1.9-linux-x86_64.AppImage", NAME),
     path.join("/home/deck/Downloads", NAME));
+  assert.equal(du.targetPath("/home/deck/Downloads/AitherOS-0.1.45-linux-x86_64.AppImage", "AitherOS-0.1.46-linux-x86_64.AppImage"),
+    path.join("/home/deck/Downloads", "AitherOS-0.1.46-linux-x86_64.AppImage"));
   assert.equal(du.targetPath("/home/deck/Applications/Desk.AppImage", NAME), "/home/deck/Applications/Desk.AppImage");
+});
+
+test("pickAsset prefers AitherOS-* release assets and falls back to legacy Desk-* assets", () => {
+  const rel = {
+    tag_name: "v0.1.45",
+    html_url: "https://github.com/Aitherium/awdesk/releases/tag/v0.1.45",
+    assets: [
+      { name: "Desk-0.1.45-windows-x64-setup.exe", browser_download_url: "https://dl/old" },
+      { name: "AitherOS-0.1.45-windows-x64-setup.exe", browser_download_url: "https://dl/new" },
+      { name: "SHA256SUMS.txt", browser_download_url: "https://dl/SHA256SUMS.txt" },
+    ],
+  };
+  const picked = du.pickAsset(rel, du.assetSuffix("nsis", "x64"));
+  assert.equal(picked.name, "AitherOS-0.1.45-windows-x64-setup.exe");
 });
 
 test("check: newer release -> verified, swapped in, executable, relaunched", async () => {

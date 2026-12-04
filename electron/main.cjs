@@ -251,10 +251,10 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   rootDir: path.join(__dirname, ".."),
   runCommand: (id) => runCommand(id, undefined, { surface: "shortcut" }),
   getNeedsYou: () => (Array.isArray(needsYou) ? needsYou : []),
-  speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch {} },
+  speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
   openUrl: (url) => {
     try { void browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url }); }
-    catch { try { shell.openExternal(url); } catch {} }
+    catch { try { shell.openExternal(url); } catch { /* ignore */ } }
   },
 });
 
@@ -8172,15 +8172,14 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       }
     }
     // Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell), awconnect Sidecar & Multi-Ring Fairy Radial
-    globalShortcut.register("CommandOrControl+Alt+Shift+A", () => {
-      void encasingShell.toggleShell().then(() => refreshTrayMenu());
-    });
-    globalShortcut.register("CommandOrControl+Alt+Shift+C", () => {
-      void encasingShell.toggleRight("connect");
-    });
-    globalShortcut.register("CommandOrControl+Alt+R", () => {
-      void encasingShell.toggleRadial();
-    });
+    const encasingShortcuts = [
+      ["CommandOrControl+Alt+Shift+A", () => { void encasingShell.toggleShell().then(() => refreshTrayMenu()); }],
+      ["CommandOrControl+Alt+Shift+C", () => { void encasingShell.toggleRight("connect"); }],
+      ["CommandOrControl+Alt+R", () => { void encasingShell.toggleRadial(); }],
+    ];
+    for (const [chord, handler] of encasingShortcuts) {
+      globalShortcut.register(chord, handler);
+    }
     if (deadAccels.size) refreshTrayMenu();
     return { ok: true, dead: [...deadAccels] };
   }

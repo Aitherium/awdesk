@@ -407,7 +407,7 @@ test("the door is everywhere: Start menu, tray, palette, jump list, --setup", ()
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
   assert.equal(pkg.build.nsis.include, "build/installer.nsh");
   const nsh = fs.readFileSync(path.join(__dirname, "..", "build", "installer.nsh"), "utf8");
-  assert.ok(nsh.includes('"$SMPROGRAMS\\Set up Aither.lnk" "$INSTDIR\\${APP_EXECUTABLE_FILENAME}" "--setup"'),
+  assert.ok(nsh.includes('"$SMPROGRAMS\\Set up AitherOS.lnk" "$INSTDIR\\${APP_EXECUTABLE_FILENAME}" "--setup"'),
     "the Start-menu shortcut must launch the desk with --setup");
   assert.ok(pkg.build.win.extraResources.some((r) => r.to === "aither-setup/aither-setup.py"));
 });

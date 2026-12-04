@@ -63,13 +63,20 @@
 !macroend
 
 !macro customInstall
-  CreateShortCut "$SMPROGRAMS\Set up Aither.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "--setup" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 SW_SHOWNORMAL "" "Set up this machine for AitherOS"
-  CreateShortCut "$SMPROGRAMS\Quit Aither.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "--quit" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 SW_SHOWMINIMIZED "" "Quit Aither, even if it is not responding"
+  CreateShortCut "$SMPROGRAMS\Set up AitherOS.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "--setup" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 SW_SHOWNORMAL "" "Set up this machine for AitherOS"
+  CreateShortCut "$SMPROGRAMS\Quit AitherOS.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "--quit" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 SW_SHOWMINIMIZED "" "Quit AitherOS, even if it is not responding"
+  Delete "$SMPROGRAMS\Desk.lnk"
+  Delete "$SMPROGRAMS\Aither.lnk"
+  Delete "$SMPROGRAMS\Set up Aither.lnk"
+  Delete "$SMPROGRAMS\Quit Aither.lnk"
+  Delete "$DESKTOP\Desk.lnk"
+  Delete "$DESKTOP\Aither.lnk"
   SetShellVarContext current
   IfFileExists "$LOCALAPPDATA\Programs\Desk\Desk.exe" 0 aither_no_per_user_copy
     Delete "$SMPROGRAMS\Desk.lnk"
     Delete "$SMPROGRAMS\Aither.lnk"
     Delete "$SMPROGRAMS\Set up Aither.lnk"
+    Delete "$SMPROGRAMS\Quit Aither.lnk"
     Delete "$DESKTOP\Desk.lnk"
     Delete "$DESKTOP\Aither.lnk"
   aither_no_per_user_copy:
@@ -77,6 +84,8 @@
 !macroend
 
 !macro customUnInstall
+  Delete "$SMPROGRAMS\Set up AitherOS.lnk"
+  Delete "$SMPROGRAMS\Quit AitherOS.lnk"
   Delete "$SMPROGRAMS\Set up Aither.lnk"
   Delete "$SMPROGRAMS\Quit Aither.lnk"
 !macroend

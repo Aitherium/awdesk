@@ -138,10 +138,10 @@ test("the Windows commands name only this user's processes of this image", () =>
   assert.deepEqual(q.taskkillArgs([10, 11]), ["/F", "/T", "/PID", "10", "/PID", "11"]);
 });
 
-test("the installer puts Quit Aither in the Start menu, launching --quit", () => {
+test("the installer puts Quit AitherOS in the Start menu, launching --quit", () => {
   const nsh = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "build", "installer.nsh"), "utf8");
-  assert.ok(nsh.includes('"$SMPROGRAMS\\Quit Aither.lnk" "$INSTDIR\\${APP_EXECUTABLE_FILENAME}" "--quit"'));
-  assert.ok(nsh.includes('Delete "$SMPROGRAMS\\Quit Aither.lnk"'), "the uninstaller removes it");
+  assert.ok(nsh.includes('"$SMPROGRAMS\\Quit AitherOS.lnk" "$INSTDIR\\${APP_EXECUTABLE_FILENAME}" "--quit"'));
+  assert.ok(nsh.includes('Delete "$SMPROGRAMS\\Quit AitherOS.lnk"'), "the uninstaller removes it");
 });
 
 test("upgrading a per-user Desk removes only ITS shortcuts, in the user's own context, then returns to all-users", () => {

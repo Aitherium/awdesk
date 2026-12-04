@@ -35,15 +35,15 @@ test("cast-config's out-of-Electron fallback agrees with the pinned dir", () => 
   assert.match(src, /require\("\.\/app-identity\.cjs"\)\.INTERNAL_APP_NAME/);
 });
 
-test("customers see Aither: product name, tray tooltip, window titles, About, notices", () => {
-  assert.equal(PRODUCT_NAME, "Aither");
-  assert.equal(badgeTooltip(0, 0), "Aither");
-  assert.match(badgeTooltip(1, 1), /^Aither — /);
+test("customers see AitherOS: product name, tray tooltip, window titles, About, notices", () => {
+  assert.equal(PRODUCT_NAME, "AitherOS");
+  assert.equal(badgeTooltip(0, 0), "AitherOS");
+  assert.match(badgeTooltip(1, 1), /^AitherOS — /);
   // Inside a tenant workspace the tenant brand decorates the title (desk-tenant.cjs).
-  assert.equal(deskTenant.decorateTitle(PRODUCT_NAME, { name: "GARG" }), "Aither · GARG");
+  assert.equal(deskTenant.decorateTitle(PRODUCT_NAME, { name: "GARG" }), "AitherOS · GARG");
   assert.ok(!/title: "Desk"/.test(mainSrc), "a window title still says Desk");
   assert.ok(!/About Desk/.test(mainSrc), "About still says Desk");
   assert.ok(!/`Desk \$\{/.test(mainSrc), "an update notice still says Desk");
   const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
-  assert.match(html, /<title>Aither<\/title>/);
+  assert.match(html, /<title>AitherOS<\/title>/);
 });
