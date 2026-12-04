@@ -4183,11 +4183,11 @@ const voiceAsk = require("./voice-ask.cjs").createVoiceAsk({
  * option's words answers it, anything else steers the raising session. A card
  * answered by click while the question was out is left alone.
  */
-async function answerCardByVoice(card) {
-  const { cardPrompt, matchReply } = require("./voice-card.cjs");
+async function answerCardByVoice(card, { promptOverride = null, depth = 0 } = {}) {
+  const { cardPrompt, cardDetails, matchReply } = require("./voice-card.cjs");
   let res;
   try {
-    res = await voiceAsk.ask(cardPrompt(card), { timeoutMs: 90000 });
+    res = await voiceAsk.ask(promptOverride || cardPrompt(card), { timeoutMs: 90000 });
   } catch (error) {
     debugLog("voice card ask failed", error && error.message);
     return { ok: false, error: String((error && error.message) || error) };
@@ -4200,6 +4200,11 @@ async function answerCardByVoice(card) {
   }
   const heard = String(res.answer || "").trim();
   const reply = matchReply(card, heard);
+  if (reply.kind === "info" && depth < 2) {
+    const details = cardDetails(card);
+    try { orbWindow.flashNudge(`Heard "${heard.slice(0, 40)}" — reading ticket details…`); } catch { /* cosmetic */ }
+    return answerCardByVoice(card, { promptOverride: details, depth: depth + 1 });
+  }
   if (reply.kind === "answer") {
     // The ONE desk answer path: a destructive card still goes to the signed window.
     let verdict = await answerDeckCard(card.id, reply.key, null, "answered by voice");

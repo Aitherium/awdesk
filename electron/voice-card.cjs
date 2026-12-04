@@ -40,6 +40,31 @@ function norm(text) {
 /** A short reply that means "not now". */
 const LATER = /^(?:(?:ok(?:ay)?|no|not now|maybe) )?(?:later|not now|ask me later|remind me later|not right now|snooze(?: it)?)(?: please| thanks)?$/;
 
+/** A clarifying question ("what ticket?", "which one?", "read details") — read the card's ticket/facts aloud and keep listening instead of blindly steering. */
+const INFO_QUERY = /^(?:(?:wait|uh|um|hey|aither) )*(?:(?:what|which)(?: is| s| was)? (?:the |this |that )?(?:ticket|issue|card|one|task|pr|run|it)(?: is (?:this|that))?(?: again)?|tell me more|more (?:details|info|context)|read (?:it|the details|that|the card)(?: again| to me)?|what (?:are )?the (?:details|facts|options)|explain(?: (?:it|that|this))?)$/;
+
+function cardDetails(card) {
+  const id = String((card && card.id) || "").trim();
+  const title = String((card && card.title) || "an open decision").slice(0, 160);
+  const agent = String((card && card.agent) || "").trim();
+  const facts = (card && Array.isArray(card.facts) ? card.facts : [])
+    .map((f) => String(f || "").replace(/https?:\/\/\S+/g, "").trim())
+    .filter(Boolean)
+    .slice(0, 2);
+  const options = (card && Array.isArray(card.options) ? card.options : []).slice(0, MAX_OPTIONS);
+  const parts = [];
+  parts.push(agent ? `This is from ${agent}: ${title}.` : `This card is: ${title}.`);
+  if (id) parts.push(`Card ${id}.`);
+  if (facts.length) parts.push(facts.join(". ").slice(0, 180) + ".");
+  if (options.length) {
+    const listed = options
+      .map((o, i) => `${SPOKEN[i]}, ${String(o.label || o.key).slice(0, 60)}${o.recommended ? ", recommended" : ""}`)
+      .join("; ");
+    parts.push(`Options: ${listed}. Say Aither and a number, or later.`);
+  }
+  return parts.join(" ");
+}
+
 function cardPrompt(card) {
   const title = String((card && card.title) || "a decision").slice(0, 160);
   const options = (card && Array.isArray(card.options) ? card.options : []).slice(0, MAX_OPTIONS);
@@ -99,7 +124,8 @@ function matchReply(card, transcript) {
   // the session. Checked AFTER the options, so a card whose own option says "Later"
   // still gets that option.
   if (LATER.test(said)) return { kind: "later" };
+  if (INFO_QUERY.test(said)) return { kind: "info" };
   return { kind: "steer", text: String(transcript).trim() };
 }
 
-module.exports = { cardPrompt, matchReply, norm };
+module.exports = { cardPrompt, cardDetails, matchReply, norm };
