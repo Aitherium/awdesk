@@ -437,13 +437,22 @@ function createEncasingShell({
     };
   }
 
+  function railVerticalBand(disp) {
+    const b = disp.bounds;
+    const wa = disp.workArea;
+    const top = Math.max(wa.y, b.y + TOPBAR_HEIGHT);
+    const bottom = Math.min(wa.y + wa.height, b.y + b.height - 30 - HOTBAR_HEIGHT);
+    const height = Math.max(400, (bottom > top + 300 ? bottom : (wa.y + wa.height)) - top);
+    return { top, height };
+  }
+
   async function openLeft({ reserveBottom = 0 } = {}) {
     if (leftWin && !leftWin.isDestroyed()) { leftWin.show(); return; }
     wireIpc();
     const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea;
-    const h = Math.max(400, wa.height - (Number(reserveBottom) || 0));
-    const dipRect = { x: disp.bounds.x, y: wa.y, width: LEFT_WIDTH, height: h };
+    const band = railVerticalBand(disp);
+    const h = Math.max(400, band.height - (Number(reserveBottom) || 0));
+    const dipRect = { x: disp.bounds.x, y: band.top, width: LEFT_WIDTH, height: h };
     leftWin = new BrowserWindow({
       ...dipRect,
       frame: false,
@@ -666,11 +675,12 @@ function createEncasingShell({
       const wa = disp.workArea;
       const now = Date.now();
       if (autoHideLeft && leftWin && !leftWin.isDestroyed()) {
-        if (pt.x <= b.x + 8) {
+        const band = railVerticalBand(disp);
+        if (pt.x <= b.x + 8 && pt.y >= band.top) {
           leftHideAt = 0;
           if (!leftHovered) {
             leftHovered = true;
-            leftWin.setBounds({ x: b.x, y: wa.y, width: LEFT_WIDTH, height: wa.height });
+            leftWin.setBounds({ x: b.x, y: band.top, width: LEFT_WIDTH, height: band.height });
             leftWin.setAlwaysOnTop(true, "screen-saver");
             leftWin.webContents.send("aither-shell:tab", "__left_max");
           }
@@ -679,7 +689,7 @@ function createEncasingShell({
           if (now >= leftHideAt) {
             leftHovered = false;
             leftHideAt = 0;
-            leftWin.setBounds({ x: b.x, y: wa.y, width: LEFT_MINI_WIDTH, height: wa.height });
+            leftWin.setBounds({ x: b.x, y: band.top, width: LEFT_MINI_WIDTH, height: band.height });
             leftWin.webContents.send("aither-shell:tab", "__left_min");
           }
         } else {
@@ -718,22 +728,36 @@ function createEncasingShell({
     leftHideAt = 0;
     if (leftWin && !leftWin.isDestroyed()) {
       const disp = screen.getPrimaryDisplay();
-      const wa = disp.workArea;
+      const band = railVerticalBand(disp);
       if (autoHideLeft) {
         if (appBar.isSupported()) {
           await appBar.unregisterWindow(leftWin);
           await appBar.refitWindows();
         }
-        leftWin.setBounds({ x: disp.bounds.x, y: wa.y, width: LEFT_MINI_WIDTH, height: wa.height });
+        leftWin.setBounds({ x: disp.bounds.x, y: band.top, width: LEFT_MINI_WIDTH, height: band.height });
         leftWin.webContents.send("aither-shell:tab", "__left_min");
+        if (winStripWin && !winStripWin.isDestroyed()) {
+          const sr = { x: disp.bounds.x + LEFT_MINI_WIDTH, y: disp.bounds.y + TOPBAR_HEIGHT, width: disp.bounds.width - LEFT_MINI_WIDTH, height: WINSTRIP_HEIGHT };
+          winStripWin.setBounds(sr);
+          if (appBar.isSupported()) {
+            await appBar.unregisterWindow(winStripWin);
+            await appBar.registerWindow(winStripWin, { edge: ABE_TOP, ...toPhysicalRect(winStripWin, sr, disp) });
+            await appBar.refitWindows();
+          }
+        }
         ensureHoverWatcher();
       } else {
-        const dipRect = { x: disp.bounds.x, y: wa.y, width: LEFT_WIDTH, height: wa.height };
+        const dipRect = { x: disp.bounds.x, y: band.top, width: LEFT_WIDTH, height: band.height };
         leftWin.setBounds(dipRect);
         leftWin.webContents.send("aither-shell:tab", "__left_max");
         if (appBar.isSupported()) {
           const phys = toPhysicalRect(leftWin, dipRect, disp);
           await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
+          if (winStripWin && !winStripWin.isDestroyed()) {
+            const sr = { x: disp.bounds.x + LEFT_WIDTH, y: disp.bounds.y + TOPBAR_HEIGHT, width: disp.bounds.width - LEFT_WIDTH, height: WINSTRIP_HEIGHT };
+            await appBar.unregisterWindow(winStripWin);
+            await appBar.registerWindow(winStripWin, { edge: ABE_TOP, ...toPhysicalRect(winStripWin, sr, disp) });
+          }
           await appBar.refitWindows();
           schedulePinSettle();
         }

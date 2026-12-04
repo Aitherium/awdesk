@@ -13,6 +13,9 @@
  */
 
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const readline = require("node:readline");
 
 const ABE_LEFT = 0;
@@ -241,7 +244,7 @@ public static class AitherAppBar {
             if (IsZoomed(h)) {
                 SetWindowPos(h, IntPtr.Zero, wa.left, wa.top, waW, waH, SWP_NOZORDER | SWP_NOACTIVATE);
                 moved++;
-            } else if (r.left < wa.left || r.bottom > wa.bottom || r.right > wa.right) {
+            } else if (r.left < wa.left || r.top < wa.top || r.bottom > wa.bottom || r.right > wa.right) {
                 int nx = Math.Max(wa.left, r.left);
                 int ny = Math.Max(wa.top, r.top);
                 int nw = Math.Min(rw, waW);
@@ -333,10 +336,11 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     if (readyPromise) return readyPromise;
     readyPromise = new Promise((resolve) => {
       try {
-        const b64 = Buffer.from(PS_APPBAR_HELPER, "utf16le").toString("base64");
+        const scriptPath = path.join(os.tmpdir(), "aither-win-appbar.ps1");
+        fs.writeFileSync(scriptPath, PS_APPBAR_HELPER, "utf8");
         child = spawnImpl(
           "powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", b64],
+          ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", scriptPath],
           { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
         );
         const rl = readline.createInterface({ input: child.stdout });
