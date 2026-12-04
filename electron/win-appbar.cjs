@@ -114,11 +114,14 @@ public static class AitherAppBar {
 
     private static string EscJson(string s) {
         if (s == null) return "";
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ");
+        string bs = ((char)92).ToString();
+        string qt = ((char)34).ToString();
+        return s.Replace(bs, bs + bs).Replace(qt, bs + qt).Replace(((char)13).ToString(), " ").Replace(((char)10).ToString(), " ");
     }
 
     public static string ListWindows(System.Collections.Generic.HashSet<long> skipHwnds) {
         IntPtr fg = GetForegroundWindow();
+        string q = ((char)34).ToString();
         var items = new System.Collections.Generic.List<string>();
         EnumWindows((h, l) => {
             if (!IsWindowVisible(h)) return true;
@@ -135,12 +138,12 @@ public static class AitherAppBar {
             var csb = new System.Text.StringBuilder(128);
             GetClassName(h, csb, 128);
             string cls = csb.ToString();
-            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow" || cls == "ApplicationFrameWindow" && title == "Settings") return true;
+            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow" || (cls == "ApplicationFrameWindow" && title == "Settings")) return true;
             RECT r;
             if (!GetWindowRect(h, out r)) return true;
             if (!IsIconic(h) && ((r.right - r.left) < 140 || (r.bottom - r.top) < 80)) return true;
             bool act = (h == fg);
-            items.Add("{\"hwnd\":\"" + hv + "\",\"title\":\"" + EscJson(title) + "\",\"active\":" + (act ? "true" : "false") + "}");
+            items.Add("{" + q + "hwnd" + q + ":" + q + hv + q + "," + q + "title" + q + ":" + q + EscJson(title) + q + "," + q + "active" + q + ":" + (act ? "true" : "false") + "}");
             return items.Count < 16;
         }, IntPtr.Zero);
         return "[" + string.Join(",", items.ToArray()) + "]";

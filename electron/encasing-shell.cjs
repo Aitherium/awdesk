@@ -573,8 +573,10 @@ function createEncasingShell({
     if (winStripWin && !winStripWin.isDestroyed()) { winStripWin.show(); return; }
     wireIpc();
     const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea;
-    const dipRect = { x: wa.x, y: wa.y, width: Math.max(400, wa.width), height: WINSTRIP_HEIGHT };
+    const x = disp.bounds.x + LEFT_WIDTH;
+    const y = disp.bounds.y + TOPBAR_HEIGHT;
+    const w = Math.max(400, disp.bounds.width - LEFT_WIDTH);
+    const dipRect = { x, y, width: w, height: WINSTRIP_HEIGHT };
     winStripWin = new BrowserWindow({
       ...dipRect,
       frame: false,
