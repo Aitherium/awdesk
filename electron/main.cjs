@@ -4188,6 +4188,12 @@ const voiceAsk = require("./voice-ask.cjs").createVoiceAsk({
   },
 });
 
+// Track which decision card voiceAsk is currently waiting on so if the owner
+// answers that card on another device (Windows PC <-> awnix0), the remote Desk
+// immediately cancels the 90s voice wait and dismisses the whisper card instead
+// of timing out with "I did not get that (no answer within 90s)".
+let voiceAskCardId = null;
+
 /**
  * Ask a decision card aloud and apply the spoken reply: a number or an
  * option's words answers it, anything else steers the raising session. A card
@@ -4195,19 +4201,26 @@ const voiceAsk = require("./voice-ask.cjs").createVoiceAsk({
  */
 async function answerCardByVoice(card, { promptOverride = null, history = [] } = {}) {
   const { cardPrompt, cardChatContext, matchReply } = require("./voice-card.cjs");
+  voiceAskCardId = card && card.id ? card.id : null;
   let res;
   try {
     res = await voiceAsk.ask(promptOverride || cardPrompt(card), { timeoutMs: 90000 });
   } catch (error) {
     debugLog("voice card ask failed", error && error.message);
     return { ok: false, error: String((error && error.message) || error) };
+  } finally {
+    if (voiceAskCardId === (card && card.id)) voiceAskCardId = null;
+  }
+  // If the card disappeared from openDecisions while we were waiting (answered on
+  // another machine or via UI click), exit silently — never show a 90s timeout error.
+  if (!openDecisions.some((c) => c && c.id === card.id)) {
+    if (res && res.ok) {
+      void speakAloud("That one was already answered.", undefined, undefined, "slot0", "service:awdesk-voice");
+    }
+    return { ok: true, kind: "answered_elsewhere" };
   }
   // unanswered: the popup and the inbox still have it
   if (!res || !res.ok) return { ok: false, kind: "none", error: (res && res.error) || "no answer" };
-  if (!openDecisions.some((c) => c && c.id === card.id)) {
-    void speakAloud("That one was already answered.", undefined, undefined, "slot0", "service:awdesk-voice");
-    return { ok: false, kind: "none", error: "already answered" };
-  }
   const heard = String(res.answer || "").trim();
   const reply = matchReply(card, heard);
   if (reply.kind === "answer") {
@@ -5155,11 +5168,39 @@ function trayTemplateNow() {
   const waitingCount = Array.isArray(needsYou) ? needsYou.length : 0;
   const quitRow = trayTemplate.find((r) => typeof r.label === "string" && r.label.startsWith("Quit "));
   const restRows = trayTemplate.filter((r) => r !== quitRow);
+  const linuxLayoutRow = (() => {
+    if (process.platform !== "linux") return null;
+    const cfgPath = path.join(os.homedir(), ".config", "awnix", "desktop.json");
+    let isMinimal = false;
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const mods = (JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {}).modules || {};
+        isMinimal = !mods.left_rail && !mods.bottom_dock && !mods.mmo_hotbar;
+      }
+    } catch { /* ignore */ }
+    return {
+      label: isMinimal
+        ? "⇄ Exit Minimal Mode → Full Desktop (Super+Shift+A)"
+        : "⇄ Switch to Minimal Mode (Super+Shift+A)",
+      click: () => {
+        const localBin = path.join(os.homedir(), ".local", "bin", "aither-desktop");
+        const bin = fs.existsSync(localBin) ? localBin : "aither-desktop";
+        try {
+          const child = spawn(bin, ["toggle-layout"], { detached: true, stdio: "ignore" });
+          child.unref();
+          setTimeout(() => refreshTrayMenu(), 1200);
+        } catch (err) {
+          debugLog("aither-desktop toggle-layout failed", err && err.message);
+        }
+      },
+    };
+  })();
   const compact = [
     {
       label: "✦ Radial Constellation (Ctrl+Alt+R)",
       click: () => void encasingShell.toggleRadial(),
     },
+    ...(linuxLayoutRow ? [linuxLayoutRow] : []),
     {
       label: encasingShell.isActive()
         ? "◫ Switch to Standard Desktop (Ctrl+Alt+Shift+A)"
@@ -10214,6 +10255,19 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     decisionWatchStop = decisionCards.watch({
       onChange: (cards) => {
         openDecisions = cards;
+        // If a card currently holding the voice listener or fairy whisper was answered
+        // on another machine (Windows PC <-> awnix0), cancel the 90s voice wait now so
+        // this device dismisses cleanly instead of timing out with "no answer within 90s".
+        if (voiceAsk.waiting && voiceAskCardId && !cards.some((c) => c && c.id === voiceAskCardId)) {
+          const goneId = voiceAskCardId;
+          voiceAskCardId = null;
+          voiceAsk.cancel("answered elsewhere");
+          try {
+            if (orbWindow.nudgeCard && orbWindow.nudgeCard()?.id === goneId) {
+              orbWindow.endNudge("answered", { stay: true });
+            }
+          } catch { /* best-effort */ }
+        }
         sweepEndedSessionCards(cards);
         sweepAnsweredAsks(cards);
         needsYou = computeNeedsYou(cards);

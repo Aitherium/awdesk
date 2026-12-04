@@ -732,8 +732,9 @@ function answerCardText(id, text, { note = "", spawnFn = spawn, dir = storeDir()
 // ── off-PC: the same store through the gateway (see the module header) ─────
 
 /** How often a gateway-backed watcher re-reads: no fs.watch event exists for a
- *  card raised on another machine, so this is the only freshness it has. */
-const REMOTE_POLL_MS = 15_000;
+ *  card raised or answered on another machine, so keep this snappy (5 s) so cards
+ *  answered on Windows PC dismiss cleanly on awnix0 without a 90 s voice timeout. */
+const REMOTE_POLL_MS = 5_000;
 // decisions_list defaults to 50; the PC queue has held 90+ open cards.
 const REMOTE_LIST_LIMIT = 500;
 
