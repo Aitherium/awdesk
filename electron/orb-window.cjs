@@ -5846,41 +5846,14 @@ async function endDrag() {
         // A body is not a window: the fairy orbits it, as it always has.
         await attachTo(target, { dropPoint });
         attached = publicAttach();
-      } else if (target) {
-        if (verdict.dock) {
-          // "Home" is where the fairy rested BEFORE this drop, never the drop point:
-          // when the window later closes, detach must fly it back there.
-          if (!home && restBefore.x != null && restBefore.y != null) {
-            home = { x: restBefore.x + ORB_SIZE.width / 2, y: restBefore.y + ORB_SIZE.height / 2 };
-          }
-          await attachTo(target, { dropPoint, quiet: true });
-          attached = publicAttach();
-          if (verdict.returnAfterMs != null) scheduleReturnAfter(verdict.returnAfterMs, restBefore);
-        } else {
-          // "Return immediately": today's behaviour, kept as an option. It goes back
-          // to where it rested BEFORE the drop, not to where it was let go.
-          attach = null;
-          hideVeil();
-          if (restBefore.x != null && restBefore.y != null) {
-            state.x = restBefore.x;
-            state.y = restBefore.y;
-            saveState();
-          }
-          void flyHome(520);
-        }
       } else {
-        // No window under the drop: pin keeps it here, "return" goes home.
+        // Owner 2026-12-04: "stop making fairies pin themselves to corner just let them
+        // stop wherever I drop them". Never snap to a window corner or fly back on drop:
+        // keep the exact dropped (state.x, state.y) as the fairy's new resting home.
+        attach = null;
+        home = null;
+        if (strandedTimer) { clearTimeout(strandedTimer); strandedTimer = null; }
         hideVeil();
-        if (verdict.dock) {
-          scheduleReturnAfter(verdict.returnAfterMs, restBefore);
-        } else {
-          if (restBefore.x != null && restBefore.y != null) {
-            state.x = restBefore.x;
-            state.y = restBefore.y;
-            saveState();
-          }
-          void flyHome(520);
-        }
       }
     } finally {
       resolvingDrop = false;
