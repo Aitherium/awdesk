@@ -29,10 +29,9 @@ const MODES = Object.freeze(["avatar", "fairy", "both", "swarm"]);
 /** What every existing install already shows: the fairy cluster. Never change this
  *  default without a migration -- it is the "ships today" in the owner's ask. */
 const DEFAULT_MODE = "fairy";
-/** Past six the cluster collapses into a counted bead (fairy-cluster CAP), so a
- *  swarm wider than that would only re-count the same fairies. */
-const SWARM_MAX = 6;
-const DEFAULT_SWARM = 4;
+/** Match fairy-cluster CAP (12) so the full core spirit swarm is visible around the avatar. */
+const SWARM_MAX = 12;
+const DEFAULT_SWARM = 10;
 /** The orb slot a swarm fairy is drawn in (fairy-control's pinned-fairy size). */
 const ORB_SIZE = Object.freeze({ width: 44, height: 44 });
 const GAP = 12;
