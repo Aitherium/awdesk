@@ -202,8 +202,8 @@ function swarmSlots(mode, n, scale) {
   while (left > 0) {
     const cap = spread ? 4 + ring * 3 : 6 + ring * 4;
     const on = Math.min(cap, left);
-    const base = spread ? 70 + ring * 46 : 44 + ring * 18;
-    for (let i = 0; i < on; i += 1) slots.push({ ring, radius: base * sc, index: i, of: on, size, hit, squash: spread ? 0.92 : 0.82 });
+    const base = spread ? 74 + ring * 48 : 56 + ring * 24;
+    for (let i = 0; i < on; i += 1) slots.push({ ring, radius: base * sc, index: i, of: on, size, hit, squash: spread ? 0.92 : 0.90 });
     left -= on;
     ring += 1;
   }

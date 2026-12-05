@@ -4991,7 +4991,9 @@ function formatCardClipboard(card) {
 function cardWindowSize(area = null) {
   const card = cardStay.normalizeCard(state.card);
   const cap = cardStay.heightCap(area || displayForOrb().workArea);
-  const height = Math.min(card.fit ? (nudgeContentH || card.height) : card.height, cap);
+  // Always prefer live measured content height so action buttons are never clipped mid-card.
+  const wantH = nudgeContentH > 0 ? Math.max(NUDGE_MIN_H, nudgeContentH) : Math.max(360, card.height);
+  const height = Math.min(wantH, cap);
   return { width: card.width, height: Math.max(NUDGE_MIN_H, height) };
 }
 
@@ -5029,7 +5031,8 @@ function ensureNudge() {
   nudgeWindow.on("resize", () => {
     if (nudgeSettingBounds || !alive(nudgeWindow)) return;
     const b = nudgeWindow.getBounds();
-    state = { ...state, card: cardStay.normalizeCard({ ...state.card, width: b.width, height: b.height, fit: false }) };
+    // Remember width changes without locking fit=false to a clipped height.
+    state = { ...state, card: cardStay.normalizeCard({ ...state.card, width: b.width, height: Math.max(360, b.height), fit: true }) };
     saveState();
   });
   nudgeWindow.webContents.on("did-finish-load", () => {
@@ -5336,7 +5339,7 @@ async function nudgeAct(action, key) {
       const { screen } = electron();
       const area = screen.getDisplayNearestPoint({ x: b.x + b.width / 2, y: b.y }).workArea;
       cap = cardStay.heightCap(area);
-      const h = Math.min(card.fit ? measured : card.height, cap);
+      const h = Math.min(measured, cap);
       if (y + h > area.y + area.height) y = Math.max(area.y, area.y + area.height - h);
       x = Math.min(Math.max(b.x, area.x), area.x + area.width - card.width);
       nudgeSettingBounds = true;
@@ -5358,7 +5361,7 @@ async function nudgeAct(action, key) {
       return { ok: true, height: h, width: card.width, cap };
     } catch {
       /* no screen module (tests) */
-      const h = Math.min(card.fit ? measured : card.height, cap);
+      const h = Math.min(measured, cap);
       nudgeSettingBounds = true;
       nudgeWindow.setBounds({ x, y, width: card.width, height: h });
       nudgeSettingBounds = false;
