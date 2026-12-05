@@ -256,8 +256,8 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   cycleMouseMode: () => { ensureDesktopRightHook().cycleHandMode(); if (tray) refreshTrayMenu(); },
   speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
   openUrl: (url) => {
-    try { void browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url }); }
-    catch { try { shell.openExternal(url); } catch { /* ignore */ } }
+    // Pure Chromium + awcopilot first (owner 2026-12-04: retire Electron AitherBrowser).
+    try { void shell.openExternal(String(url || "")); } catch { /* ignore */ }
   },
   onStateChange: (st) => {
     try { browserWindow.syncEncasingShell?.(Boolean(st && st.active)); } catch { /* ignore */ }
@@ -2432,8 +2432,14 @@ requestLivingDesktop.check = () => (overlayMayRaise(overlayPolicy.TRIGGERS.REQUE
 
 function openInbox(cardId = null) {
   const id = typeof cardId === "string" && cardId ? cardId : null;
-  // BeadSpace as home: the bell, the needs-you line and every Inbox door land in the
-  // Space (on that card when one was named, else on the next ask). Off = below, unchanged.
+  // Pure Chromium + awcopilot (owner 2026-12-04: retire Electron AitherBrowser).
+  // Open Decisions directly in the user's real Chromium/Edge browser unless legacy console is forced.
+  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
+    const url = id
+      ? `https://app.aitherium.com/decisions?card=${encodeURIComponent(id)}`
+      : "https://app.aitherium.com/decisions";
+    try { void shell.openExternal(url); return true; } catch { /* fall back */ }
+  }
   const space = spaceHomeTarget("cards", id);
   if (space && openSpaceLink(space)) return true;
   // The card id must REACH the flipper (2026-10-14: a click on "Secret needed"
@@ -2460,6 +2466,9 @@ function openInbox(cardId = null) {
  * `deck:now-mode`; a new Inbox tab loads with `?mode=now`.
  */
 function openInboxNow() {
+  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
+    try { void shell.openExternal("https://app.aitherium.com/decisions?mode=now"); return true; } catch { /* fall back */ }
+  }
   const event = { type: "deck:now-mode" };
   if (deckWindow && !deckWindow.isDestroyed()) {
     deckWindow.show();

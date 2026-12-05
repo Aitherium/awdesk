@@ -295,6 +295,14 @@ function createEncasingShell({
     if (cmd === "shell.spirits") { void openRight("spirits"); return; }
     if (cmd === "shell.system") { void openRight("system"); return; }
     if (cmd === "console.open" || cmd === "browser.open") { openExternalUrl("https://app.aitherium.com/"); return; }
+    if (cmd === "inbox.open") { openExternalUrl("https://app.aitherium.com/decisions"); return; }
+    if (cmd === "settings.open") { openExternalUrl("https://app.aitherium.com/settings"); return; }
+    if (cmd === "files.open" && process.platform === "win32") {
+      try { spawn("explorer.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+    }
+    if (cmd === "terminal.open" && process.platform === "win32") {
+      try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+    }
     if (cmd === "app.aitherone") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone"); return; }
     if (cmd === "app.mail") { openExternalUrl("https://mail.aitherium.com/"); return; }
     if (cmd === "app.relay") { openExternalUrl("https://relay.aitherium.com/"); return; }
@@ -303,6 +311,15 @@ function createEncasingShell({
     if (cmd === "app.mediaforge") { openExternalUrl("https://forge.aitherium.com/"); return; }
     if (cmd === "app.eusyra") { openExternalUrl("https://app.aitherium.com/solo?app=eusyra"); return; }
     if (cmd === "app.gargbot") { openExternalUrl("https://garg.aitherium.com/"); return; }
+    if (cmd === "app.expeditions") { openExternalUrl("https://app.aitherium.com/expeditions"); return; }
+    if (cmd === "app.decisions") { openExternalUrl("https://app.aitherium.com/workspace/agents?tab=decisions"); return; }
+    if (cmd === "expedition.open") {
+      const target = typeof arg === "string" ? arg.trim() : "";
+      if (target.startsWith("https://app.aitherium.com/expeditions/")) { openExternalUrl(target); return; }
+      if (/^[a-zA-Z0-9_-]{8,64}$/.test(target)) { openExternalUrl(`https://app.aitherium.com/expeditions/${encodeURIComponent(target)}`); return; }
+      openExternalUrl("https://app.aitherium.com/expeditions");
+      return;
+    }
     if (cmd === "input.dictate") { void openDictate("once"); return; }
     if (cmd === "input.dictate-loop") { void openDictate("continuous"); return; }
     if (cmd === "input.dictate-close") { closeDictate(); return; }
@@ -311,16 +328,7 @@ function createEncasingShell({
     if (cmd === "input.type" && typeof arg === "string") { void inputCtrl.injectText(arg); return; }
     if (cmd.startsWith("input.key.")) { void inputCtrl.sendKey(cmd.slice("input.key.".length)); return; }
     if (cmd.startsWith("input.layer.")) { void openHotbarOnLayer(cmd.slice("input.layer.".length)); return; }
-    const spiritMap = {
-      "spirit.aither": "https://app.aitherium.com/embed/chat?embed=1",
-      "spirit.atlas": "https://app.aitherium.com/solo?app=atlas",
-      "spirit.demiurge": "https://app.aitherium.com/solo?app=demi",
-      "spirit.lyra": "https://app.aitherium.com/solo?app=lyra",
-      "spirit.iris": "https://app.aitherium.com/solo?app=image-studio",
-      "spirit.vera": "https://app.aitherium.com/solo?app=vera",
-      "spirit.saga": "https://app.aitherium.com/solo?app=saga",
-      "spirit.hera": "https://app.aitherium.com/solo?app=hera",
-    };
+    const spiritMap = SPIRIT_URLS;
     if (spiritMap[cmd]) { openExternalUrl(spiritMap[cmd]); return; }
     try { runCommand(cmd); } catch { /* ignore */ }
   }
@@ -382,12 +390,17 @@ function createEncasingShell({
     });
     ipcMain.handle("aither-shell:expeditions", async () => {
       const out = [];
-      // 1. Live running awsh / harness sessions
+      // 1. Live Genesis Expeditions via shared gateway-mcp transport (127.0.0.1:8182)
+      try {
+        const live = await fetchLiveGenesisExpeditions(15);
+        for (const item of live.slice(0, 6)) out.push(item);
+      } catch { /* fallback to awsh + decisions */ }
+      // 2. Live running awsh / harness sessions
       for (const url of ["http://127.0.0.1:8362/sessions", "http://127.0.0.1:10001/sessions"]) {
         const r = await fetchJson(url, 1200);
         const rows = Array.isArray(r?.sessions) ? r.sessions : Array.isArray(r) ? r : [];
         if (rows.length) {
-          for (const s of rows.filter((x) => x && /^(running|active|working|busy|waiting)/i.test(String(x.status || x.state || ""))).slice(0, 4)) {
+          for (const s of rows.filter((x) => x && /^(running|active|working|busy|waiting)/i.test(String(x.status || x.state || ""))).slice(0, 3)) {
             out.push({
               kind: "run",
               id: String(s.id || s.session_id || "").slice(0, 12),
@@ -399,10 +412,10 @@ function createEncasingShell({
           break;
         }
       }
-      // 2. Recently answered / kicked-off expeditions from ~/.aither/decisions
+      // 3. Recently answered / kicked-off expeditions from ~/.aither/decisions
       try {
         const dir = path.join(os.homedir(), ".aither", "decisions");
-        if (fs.existsSync(dir)) {
+        if (fs.existsSync(dir) && out.length < 8) {
           const files = fs.readdirSync(dir)
             .filter((f) => f.endsWith(".json"))
             .map((f) => {
@@ -417,19 +430,19 @@ function createEncasingShell({
               const c = JSON.parse(fs.readFileSync(f.p, "utf8"));
               if (c && c.status === "answered" && c.answer && !/^(deny|dismiss|later|defer|cancel|stop|s)$/i.test(String(c.answer))) {
                 out.push({
-                  kind: "expedition",
+                  kind: "decision",
                   id: String(c.id || ""),
                   title: String(c.title || "Dispatched").slice(0, 72),
                   status: `✓ ${String(c.answer)}`,
                   ts: Number(c.answered_at || Math.floor(f.m / 1000)),
                 });
-                if (out.length >= 6) break;
+                if (out.length >= 8) break;
               }
             } catch { /* skip corrupt */ }
           }
         }
       } catch { /* ignore */ }
-      return out.slice(0, 6);
+      return out.slice(0, 8);
     });
     ipcMain.handle("aither-shell:avatar-url", () => findAvatarPortrait(rootDir));
     ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());
@@ -453,8 +466,18 @@ function createEncasingShell({
       } catch { return false; }
     });
     ipcMain.handle("aither-shell:ask", async (_e, { prompt, speak } = {}) => {
+      let expContext = "";
+      try {
+        const live = await fetchLiveGenesisExpeditions(10);
+        if (live.length) {
+          expContext = "\n\nLIVE ACTIVE EXPEDITIONS (Genesis):\n" + live.slice(0, 6).map((e) =>
+            `- [${e.id}] ${e.title} | status=${e.status} | owner=${e.owner || "david"} | pending_gates=${e.pending_gates || 0} | url=${e.url}`
+          ).join("\n");
+        }
+      } catch { /* non-fatal */ }
       const endpoints = [
-        { url: "http://127.0.0.1:8098/v1/chat/completions", model: "bonsai2-27b" },
+        { url: "http://127.0.0.1:8126/v1/chat/completions", model: "aitherzeal-35b" },
+        { url: "http://127.0.0.1:8098/v1/chat/completions", model: "bonsai2.5-27b-5090" },
         { url: "http://127.0.0.1:10000/v1/chat/completions", model: "bonsai-selfhost" },
         { url: "http://127.0.0.1:8000/v1/chat/completions", model: "aither-orchestrator" },
       ];
@@ -464,10 +487,16 @@ function createEncasingShell({
           const data = await postJson(ep.url, {
             model: ep.model,
             messages: [
-              { role: "system", content: "You are Aither in AitherOS awcopilot. Be concise, direct, and sharp (2-4 sentences)." },
+              {
+                role: "system",
+                content:
+                  "You are Aither in AitherOS awcopilot. Be concise, direct, and sharp (2-4 sentences). " +
+                  "Atlas PM & Expeditions live at https://app.aitherium.com/solo?app=atlas-pm and https://app.aitherium.com/expeditions." +
+                  expContext,
+              },
               { role: "user", content: prompt },
             ],
-            max_tokens: 220,
+            max_tokens: 260,
             temperature: 0.3,
             chat_template_kwargs: { enable_thinking: false },
             reasoning_budget: 0,
@@ -1285,10 +1314,69 @@ function createEncasingShell({
   };
 }
 
+const SPIRIT_URLS = Object.freeze({
+  "spirit.aither": "https://app.aitherium.com/embed/chat?embed=1",
+  "spirit.atlas": "https://app.aitherium.com/solo?app=atlas-pm",
+  "spirit.demiurge": "https://app.aitherium.com/solo?app=demi",
+  "spirit.lyra": "https://app.aitherium.com/solo?app=lyra",
+  "spirit.iris": "https://app.aitherium.com/solo?app=image-studio",
+  "spirit.vera": "https://app.aitherium.com/solo?app=vera",
+  "spirit.saga": "https://app.aitherium.com/solo?app=saga",
+  "spirit.hera": "https://app.aitherium.com/solo?app=hera",
+});
+
+function shapeGenesisExpeditions(rawList) {
+  const rows = Array.isArray(rawList) ? rawList : [];
+  const isAlertNoise = (e) => {
+    const owner = String(e?.owner || "").toLowerCase();
+    const title = String(e?.title || "");
+    return owner === "discord:capture" || title.startsWith("atlas:task_");
+  };
+  // Put owner-driven expeditions (e.g. hackathons/projects) ahead of routine alert captures
+  const sorted = rows.slice().sort((a, b) => {
+    const na = isAlertNoise(a) ? 1 : 0;
+    const nb = isAlertNoise(b) ? 1 : 0;
+    if (na !== nb) return na - nb;
+    return String(b?.updated_at || "").localeCompare(String(a?.updated_at || ""));
+  });
+  return sorted.map((e) => {
+    const fullId = String(e?.id || "").trim();
+    const gates = Number(e?.pending_gates || 0) || 0;
+    const st = String(e?.status || "active");
+    return {
+      kind: "expedition",
+      id: fullId.slice(0, 8),
+      fullId,
+      owner: String(e?.owner || ""),
+      title: String(e?.title || fullId || "Expedition").slice(0, 76),
+      status: gates > 0 ? `${st} · ${gates} gate${gates > 1 ? "s" : ""}` : st,
+      pending_gates: gates,
+      url: fullId ? `https://app.aitherium.com/expeditions/${encodeURIComponent(fullId)}` : "https://app.aitherium.com/expeditions",
+      ts: Date.parse(e?.updated_at || "") || 0,
+    };
+  });
+}
+
+async function fetchLiveGenesisExpeditions(limit = 15) {
+  let mcp = null;
+  try { mcp = require("./gateway-mcp.cjs"); } catch { return []; }
+  if (!mcp || typeof mcp.callTool !== "function") return [];
+  const text = await Promise.race([
+    mcp.callTool("expedition_list", { status: "active", limit }),
+    new Promise((resolve) => setTimeout(() => resolve(""), 2200)),
+  ]);
+  if (!text) return [];
+  const parsed = typeof mcp.parseMaybeJson === "function" ? mcp.parseMaybeJson(text) : null;
+  const rows = Array.isArray(parsed?.expeditions) ? parsed.expeditions : [];
+  return shapeGenesisExpeditions(rows);
+}
+
 module.exports = {
   LEFT_WIDTH,
   LEFT_MINI_WIDTH,
   RIGHT_WIDTH,
+  SPIRIT_URLS,
+  shapeGenesisExpeditions,
   readHostTelemetry,
   createEncasingShell,
 };

@@ -2375,7 +2375,7 @@
         button("Terminal", "link", () => api.nudgeAct("terminal"), "Copy card context and open Terminal"),
         button("Later", "link", () => api.nudgeAct("later"), "I will bring it back in an hour"),
         button("Show details", "link", () => api.nudgeAct("open"), "Open the whole card"),
-        button("Open in AitherBrowser", "link", () => api.nudgeAct("browser"), "The card's page in the desk's own browser"),
+        button("Open in Browser", "link", () => api.nudgeAct("browser"), "Open this card in your browser (awcopilot)"),
       );
       actsEl.append(links);
       const extra = Boolean(altEl.childElementCount);

@@ -5430,8 +5430,8 @@ async function nudgeAct(action, key) {
     endNudge("later");
     return { ok: true };
   }
-  // "Open in AitherBrowser" under the card's answers: its page, AitherBrowser first.
-  if (what === "browser") return openCardPage(card.id, "aither");
+  // "Open in Browser" under the card's answers: open in real Chromium/system browser (retiring Electron AitherBrowser).
+  if (what === "browser") return openCardPage(card.id, "system");
   // Direct link surfaced from the card's facts/summary (e.g. GitHub issue #19465).
   if (what === "open-url") {
     const target = String(key || "").trim();

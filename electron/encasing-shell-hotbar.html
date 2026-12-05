@@ -13,12 +13,32 @@
     font: 11px/1.2 var(--font-sans);
   }
   .bar {
-    height: 100%; display: flex; align-items: center; gap: 5px;
-    padding: 4px 8px;
-    background: var(--dg-glass-bg);
-    border: 1px solid var(--dg-accent-border);
-    border-radius: 10px;
+    height: 100%; display: flex; align-items: center; gap: 6px;
+    padding: 4px 10px;
+    background: linear-gradient(180deg, #090C12 0%, #05070B 100%);
+    border-top: 1px solid #1C2333;
+    border-radius: 0;
   }
+  .left-dock { display: flex; align-items: center; gap: 5px; padding-right: 6px; border-right: 1px solid #1A2233; flex: none; }
+  .ai-logo {
+    width: 30px; height: 30px; border-radius: 7px; font-weight: 800; font-size: 12px;
+    color: #00E5FF; background: rgba(0,229,255,0.12); border: 1px solid rgba(0,229,255,0.45);
+  }
+  .ai-logo:hover { background: rgba(0,229,255,0.22); }
+  .q-ic {
+    width: 28px; height: 28px; border-radius: 6px; font-size: 13px; color: #94A3B8;
+    border: 1px solid transparent;
+  }
+  .q-ic:hover { color: #FFF; background: #121826; border-color: #24304A; }
+  .right-dock {
+    display: flex; align-items: center; gap: 8px; padding-left: 8px;
+    border-left: 1px solid #1A2233; flex: none;
+    font: 600 10.5px/1.15 var(--font-mono, "JetBrains Mono", monospace); color: #94A3B8;
+  }
+  .node-pill { color: #34D399; display: inline-flex; align-items: center; gap: 4px; font-weight: 700; white-space: nowrap; }
+  .user-btn { padding: 4px 6px; border-radius: 6px; color: #CBD5E1; gap: 4px; font-size: 10.5px; }
+  .user-btn:hover { background: #121826; color: #FFF; }
+  .clock-box { text-align: right; font-size: 10px; line-height: 1.25; color: #CBD5E1; min-width: 56px; }
   button {
     all: unset; box-sizing: border-box; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center;
@@ -73,6 +93,13 @@
 </head>
 <body>
 <div class="bar" id="bar">
+  <div class="left-dock">
+    <button class="ai-logo" data-qcmd="radial.open" title="AitherOS Radial Constellation (Alt+Space)">Ai</button>
+    <button class="q-ic" data-qcmd="spirit.aither" title="Aither Chat">💬</button>
+    <button class="q-ic" data-qcmd="app.pulse" title="Fleet Pulse">♥</button>
+    <button class="q-ic" data-qcmd="shell.autohide-left" title="Toggle Left Rail">⧉</button>
+    <button class="q-ic" data-qcmd="search.universal" title="Command Launcher">🚀</button>
+  </div>
   <div class="pager" title="Wheel = scroll (Middle-Click toggles ↕ Page / ↔ Category) · M4/M5 = Category · Right+Wheel = Category">
     <div class="pager-row">
       <button class="arr" id="prev" title="Previous level">◄</button>
@@ -83,7 +110,14 @@
     <div class="dots" id="dots"></div>
   </div>
   <div class="slots" id="slots"></div>
-  <button class="close-btn" id="hideBtn" title="Hide Hotbar">×</button>
+  <div class="right-dock">
+    <button class="node-pill" data-qcmd="app.pulse" title="AitherNode Online">◉ node online</button>
+    <button class="q-ic" data-qcmd="input.dictate" title="Voice Dictate">🎙</button>
+    <button class="q-ic" data-qcmd="inbox.open" title="Decisions Inbox">🔔</button>
+    <button class="user-btn" data-qcmd="app.aitherone" title="David Profile">👤 DAVID</button>
+    <button class="user-btn" data-qcmd="shell.sidecar" title="Toggle awcopilot Chat">💬 Chat</button>
+    <div class="clock-box" id="barClock">--</div>
+  </div>
 </div>
 <script>
 (() => {
@@ -91,9 +125,9 @@
   // 2D Category x Page hotbar — exact parity with awnix-mmo-hotbar (INPUT/NAV folded inside!)
   const CATEGORIES = [
     { id: "apps",    levels: [0, 1] },
-    { id: "input",   levels: [2, 3] },
-    { id: "skills",  levels: [4] },
-    { id: "spirits", levels: [5] },
+    { id: "skills",  levels: [2, 5] },
+    { id: "input",   levels: [3, 4] },
+    { id: "spirits", levels: [6] },
   ];
   const ROWS = [
     {
@@ -125,7 +159,23 @@
         { k: "F7", ic: "♪", lb: "Audio", cmd: "audio.settings" },
         { k: "F8", ic: "✎", lb: "Notes", cmd: "note.new" },
         { k: "F9", ic: "▦", lb: "HUD", cmd: "shell.system" },
-        { k: "F10", ic: "⇄", lb: "Windows", cmd: "shell.off" },
+        { k: "F10", ic: "✓", lb: "Cards", cmd: "inbox.open" },
+      ],
+    },
+    {
+      cat: "skills",
+      label: "SKL·CODE 1/2",
+      items: [
+        { k: "F1", ic: "⎇", lb: "awGit", cmd: "terminal.open", hi: true },
+        { k: "F2", ic: "🎙", lb: "Dictate", cmd: "input.dictate", mic: true },
+        { k: "F3", ic: "⌨", lb: "TouchKeys", cmd: "input.qwerty" },
+        { k: "F4", ic: "✦", lb: "6-Pillars", cmd: "app.aitherone" },
+        { k: "F5", ic: "</>", lb: "CodeFix", cmd: "spirit.demiurge" },
+        { k: "F6", ic: "🔥", lb: "FlameGraph", cmd: "shell.system", hi: true },
+        { k: "F7", ic: "⚡", lb: "WarmKV", cmd: "app.pulse" },
+        { k: "F8", ic: "⊞", lb: "Compact", cmd: "shell.autohide-left" },
+        { k: "F9", ic: "✓", lb: "VeraSpec", cmd: "spirit.vera" },
+        { k: "F10", ic: "🔍", lb: "Research", cmd: "spirit.lyra" },
       ],
     },
     {
@@ -162,17 +212,17 @@
     },
     {
       cat: "skills",
-      label: "SKILLS 1/1",
+      label: "SKL·OPS 2/2",
       items: [
-        { k: "F1", ic: "🎙", lb: "Dictate", cmd: "input.dictate", mic: true, hi: true },
-        { k: "F2", ic: "◉", lb: "Talk", cmd: "talk.toggle" },
-        { k: "F3", ic: "✂", lb: "Vision", cmd: "snip.region" },
-        { k: "F4", ic: "✉", lb: "Mail", cmd: "app.mail" },
-        { k: "F5", ic: "◈", lb: "Relay", cmd: "app.relay" },
-        { k: "F6", ic: "♥", lb: "Pulse", cmd: "app.pulse" },
-        { k: "F7", ic: "▦", lb: "HUD", cmd: "shell.system" },
-        { k: "F8", ic: "✎", lb: "Notes", cmd: "note.new" },
-        { k: "F9", ic: "✧", lb: "Overlay", cmd: "desktop.overlay.toggle" },
+        { k: "F1", ic: "🧭", lb: "Expeditions", cmd: "app.expeditions", hi: true },
+        { k: "F2", ic: "✓", lb: "Decisions", cmd: "inbox.open" },
+        { k: "F3", ic: "◉", lb: "Talk", cmd: "talk.toggle" },
+        { k: "F4", ic: "✂", lb: "Vision", cmd: "snip.region" },
+        { k: "F5", ic: "✉", lb: "Mail", cmd: "app.mail" },
+        { k: "F6", ic: "◈", lb: "Relay", cmd: "app.relay" },
+        { k: "F7", ic: "♥", lb: "Pulse", cmd: "app.pulse" },
+        { k: "F8", ic: "▦", lb: "HUD", cmd: "shell.system" },
+        { k: "F9", ic: "✎", lb: "Notes", cmd: "note.new" },
         { k: "F10", ic: "◨", lb: "Copilot", cmd: "shell.sidecar" },
       ],
     },
@@ -201,6 +251,15 @@
     idx = ((nextIdx % ROWS.length) + ROWS.length) % ROWS.length;
     try { localStorage.setItem("aitheros-hotbar-row", String(idx)); } catch {}
     render();
+  }
+
+  function stepLevelInCategory(delta) {
+    const curCat = ROWS[idx].cat;
+    const cat = CATEGORIES.find((c) => c.id === curCat);
+    if (!cat || cat.levels.length <= 1) { setIdx(idx + delta); return; }
+    const pos = cat.levels.indexOf(idx);
+    const nextPos = (pos + delta + cat.levels.length) % cat.levels.length;
+    setIdx(cat.levels[nextPos]);
   }
 
   function stepCategory(delta) {
@@ -238,12 +297,16 @@
     });
   }
 
-  document.getElementById("prev").addEventListener("click", () => setIdx(idx - 1));
-  document.getElementById("next").addEventListener("click", () => setIdx(idx + 1));
-  document.getElementById("hideBtn").addEventListener("click", () => api.run?.("shell.hotbar"));
+  document.getElementById("prev")?.addEventListener("click", () => stepLevelInCategory(-1));
+  document.getElementById("next")?.addEventListener("click", () => stepLevelInCategory(1));
+  document.getElementById("rowLbl")?.addEventListener("click", () => stepCategory(1));
+  document.getElementById("rowLbl").style.cursor = "pointer";
+  document.getElementById("rowLbl").title = "Click to cycle Category (APPS / SKL / INPUT / SPIRITS) · ◄/► or Wheel cycles Levels inside category";
+  document.getElementById("hideBtn")?.addEventListener("click", () => api.run?.("shell.hotbar"));
 
   let wheelLock = 0;
-  let horizMode = localStorage.getItem("aitheros-hotbar-horiz") === "1";
+  // Always start in ↕ Level mode so scrolling cycles levels (1/2 -> 2/2) cleanly without getting trapped in ↔
+  let horizMode = false;
   let rightDown = false;
   let rightUsed = false;
 
@@ -311,12 +374,26 @@
     const n = String(name || "").toLowerCase();
     if (n === "__cat_next") stepCategory(1);
     else if (n === "__cat_prev") stepCategory(-1);
-    else if (n === "input") setIdx(2);
-    else if (n === "nav") setIdx(3);
+    else if (n === "input") setIdx(3);
+    else if (n === "nav") setIdx(4);
     else if (n === "apps") setIdx(0);
-    else if (n === "skills") setIdx(4);
-    else if (n === "spirits") setIdx(5);
+    else if (n === "skills") setIdx(2);
+    else if (n === "spirits") setIdx(6);
   });
+
+  document.querySelectorAll("[data-qcmd]").forEach((el) => {
+    el.addEventListener("click", () => api.run?.(el.getAttribute("data-qcmd")));
+  });
+  function tickBarClock() {
+    const el = document.getElementById("barClock");
+    if (!el) return;
+    const d = new Date();
+    const t = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    const dt = d.toLocaleDateString("en-US");
+    el.innerHTML = `${t}<br>${dt}`;
+  }
+  tickBarClock();
+  setInterval(tickBarClock, 15000);
 
   function applyPalette(p) {
     if (!p || typeof p !== "object") return;
