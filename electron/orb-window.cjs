@@ -1465,6 +1465,9 @@ function syncSwarmOrbs() {
     }
     if (!win.isVisible()) win.showInactive();
   }
+  if (alive(nudgeWindow) && nudgeWindow.isVisible()) {
+    try { nudgeWindow.moveTop(); } catch { /* gone */ }
+  }
   return orbs;
 }
 
@@ -5000,7 +5003,7 @@ function ensureNudge() {
       backgroundThrottling: false,
     },
   });
-  nudgeWindow.setAlwaysOnTop(true, "screen-saver");
+  nudgeWindow.setAlwaysOnTop(true, "screen-saver", 2);
   try { nudgeWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* no-op */ }
   nudgeWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   nudgeWindow.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -5020,7 +5023,7 @@ function ensureNudge() {
     if (nudging && alive(nudgeWindow)) {
       try {
         nudgeWindow.setIgnoreMouseEvents(false);
-        nudgeWindow.setAlwaysOnTop(true, "screen-saver");
+        nudgeWindow.setAlwaysOnTop(true, "screen-saver", 2);
         nudgeWindow.moveTop();
       } catch { /* gone */ }
     }
