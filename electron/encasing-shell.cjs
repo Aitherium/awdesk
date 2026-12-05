@@ -835,12 +835,16 @@ function createEncasingShell({
       alwaysOnTop: true,
       backgroundColor: "#07080B",
       webPreferences: {
-        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        preload: path.join(__dirname, useRealCopilot && extId ? "awcopilot-preload.cjs" : "encasing-shell-preload.cjs"),
         contextIsolation: true,
         nodeIntegration: false,
       },
     });
     if (useRealCopilot && extId) {
+      rightWin.webContents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:\/\//i.test(String(url || ""))) openExternalUrl(url);
+        return { action: "deny" };
+      });
       void rightWin.loadURL(`chrome-extension://${extId}/sidepanel.html`);
     } else {
       rightWin.loadFile(path.join(__dirname, "encasing-shell-right.html"));
