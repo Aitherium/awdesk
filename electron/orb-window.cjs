@@ -4972,9 +4972,9 @@ function ensureNudge() {
   try { nudgeWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* no-op */ }
   nudgeWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   nudgeWindow.webContents.on("will-navigate", (event) => event.preventDefault());
-  // Click-through until the pointer is ON the card (the page reports it): the
-  // transparent margin and a whisper you are not touching never block a click.
-  nudgeWindow.setIgnoreMouseEvents(true, { forward: true });
+  // Never set setIgnoreMouseEvents(true, { forward: true }) on nudgeWindow:
+  // it starts hidden (show:false) and hides on dismiss, so WS_EX_TRANSPARENT is
+  // never needed and on Windows 11 Electron 39 caused clicks to pass through cards.
   nudgeWindow.on("closed", () => { nudgeWindow = null; });
   // The owner dragged an edge: remember the size and stop auto-fitting, so the
   // next content measurement cannot snap the window back. Settings can re-enable fit.
@@ -5212,11 +5212,9 @@ function endNudge(outcome = "timeout", { stay = false } = {}) {
     attentionMems[id] = fairyAttention.recordKeep(fairyAttention.recordActed(mem));
   }
   saveAttention();
-  // Click-through at once; the page fades and unmounts the card; the window hides
-  // when the fade is done (hiding first froze the fade's last frame on screen).
-  if (alive(nudgeWindow)) {
-    try { nudgeWindow.setIgnoreMouseEvents(true, { forward: true }); } catch { /* gone */ }
-  }
+  // The page fades and unmounts the card (#nudge:not(.on) has pointer-events:none);
+  // then the window hides. Avoid setting WS_EX_TRANSPARENT via setIgnoreMouseEvents(true)
+  // because toggling it on transparent Win32 windows in Electron 39 leaves cards unclickable.
   sendNudge("orb:nudge-view", null);
   cancelNudgeHide();
   nudgeHideTimer = setTimeout(() => {

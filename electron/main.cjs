@@ -250,7 +250,8 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   electron: require("electron"),
   rootDir: path.join(__dirname, ".."),
   runCommand: (id) => runCommand(id, undefined, { surface: "shortcut" }),
-  getNeedsYou: () => (Array.isArray(needsYou) ? needsYou : []),
+  getNeedsYou: () => (Array.isArray(openDecisions) && openDecisions.length ? openDecisions : (Array.isArray(needsYou) ? needsYou : [])),
+  answerCard: (id, key) => answerDeckCard(id, key, null),
   getInputState: () => ensureDesktopRightHook().getInputBindings(),
   cycleMouseMode: () => { ensureDesktopRightHook().cycleHandMode(); if (tray) refreshTrayMenu(); },
   speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
@@ -278,10 +279,10 @@ function ensureDesktopRightHook() {
       if (g === "mode") {
         const m = String(ev.mode || "browse");
         const txt = m === "touchpad"
-          ? "🖐 Mouse Mode: TOUCHPAD (Mid-Click toggles ↔/↕ · Chords+Drag ON · M4+M5 cycles)"
+          ? "🖐 Mouse Mode: TOUCHPAD (Mid-Click ↔/↕ · L+R=2F · L+R+M=3F · L+R+M+M4=4F)"
           : (m === "browse"
-            ? "🖱 Mouse Mode: BROWSE (Native clicks preserved · Hold M4/M5+Drag or Right+Wheel)"
-            : "🖱 Mouse Mode: OFF (Pure Windows defaults · M4+M5 to re-enable)");
+            ? "🖱 Mouse Mode: BROWSE (Native clicks · L+R=2F · L+R+M=3F · L+R+M+M4=4F · Super+Drag)"
+            : "🖱 Mouse Mode: OFF (Pure Windows · M4+M5 to re-enable)");
         encasingShell.showBubble(txt, 2200);
         if (tray) refreshTrayMenu();
       } else if (g === "scroll_axis") {
@@ -289,20 +290,23 @@ function ensureDesktopRightHook() {
           ev.axis === "horizontal" ? "↔ Horizontal Scroll ON (Middle-click to return ↕)" : "↕ Vertical Scroll restored",
           1600,
         );
-      } else if (g === "m4_up") {
-        void encasingShell.toggleRadial();
-      } else if (g === "m4_down") {
-        void encasingShell.toggleHotbar();
-      } else if (g === "m4_wheel") {
-        void encasingShell.openHotbarOnLayer(Number(ev.delta) > 0 ? "__cat_next" : "__cat_prev");
-      } else if (g === "m5_up") {
+      } else if (g === "3f_hold" || g === "super_3f_hold") {
         void encasingShell.openDictate("once");
-      } else if (g === "m5_left") {
-        void encasingShell.toggleMinimizeLeft();
-      } else if (g === "m5_right") {
-        void encasingShell.toggleRight("connect");
-      } else if (g === "m5_down") {
+      } else if (g === "super_3f_up") {
         runCommand("snip.region", undefined, { surface: "shortcut" });
+      } else if (g === "3f_wheel" || g === "super_4f_left" || g === "super_4f_right") {
+        const dir = g === "super_4f_left" ? -1 : (g === "super_4f_right" ? 1 : Number(ev.delta || 1));
+        void encasingShell.openHotbarOnLayer(dir > 0 ? "__cat_next" : "__cat_prev");
+      } else if (g === "4f_up" || g === "super_4f_up") {
+        void encasingShell.toggleRadial();
+      } else if (g === "4f_down") {
+        void encasingShell.toggleHotbar();
+      } else if (g === "super_4f_down") {
+        void encasingShell.toggleShell().then(() => refreshTrayMenu());
+      } else if (g === "4f_left") {
+        void encasingShell.toggleAutoHideLeft().then(() => refreshTrayMenu());
+      } else if (g === "4f_right") {
+        void encasingShell.toggleRight("connect");
       }
     },
     onKeyCombo: (ev) => {
@@ -4096,12 +4100,27 @@ async function handleVoiceHeard(text, provenance) {
   try { wakeWord = String(((require("./desk-settings.cjs").current() || {}).voice || {}).wakeWord || ""); } catch { /* none */ }
   // A transcript that arrives while a card ask waits is a CARD ANSWER, whatever
   // armed the microphone: the desk opened it, not the owner's own gesture.
+  const provMode = provenance && typeof provenance === "object" ? String(provenance.mode || "") : "";
+  const explicitGesture = provMode === "push-to-talk" || provMode === "one-shot";
   const kind = voiceGate.normalizeProvenance({
-    mode: provenance && typeof provenance === "object" ? provenance.mode : "",
+    mode: provMode,
     openMic: openMicOn,
     cardWaiting: Boolean(voiceAsk.waiting),
   });
-  const verdict = voiceGate.assessVoice({ text: raw, provenance: kind, wakeWord, pcPlaying: pcAudioAudible() });
+  let cardOptionMatched = false;
+  if (kind === "card-answer") {
+    try {
+      const activeId = voiceAskCardId || (orbWindow.nudgeCard && orbWindow.nudgeCard()?.id) || null;
+      const activeCard = activeId ? openDecisions.find((c) => c && c.id === activeId) : null;
+      if (activeCard) {
+        const mr = require("./voice-card.cjs").matchReply(activeCard, raw);
+        cardOptionMatched = Boolean(mr && (mr.kind === "answer" || mr.kind === "later"));
+      }
+    } catch { /* best-effort */ }
+  }
+  const verdict = voiceGate.assessVoice({
+    text: raw, provenance: kind, wakeWord, pcPlaying: pcAudioAudible(), explicitGesture, cardOptionMatched,
+  });
   listenState = "idle";
   syncOrbVoiceState();
   refreshTrayMenu();
@@ -4273,8 +4292,14 @@ async function answerCardByVoice(card, { promptOverride = null, history = [] } =
     }
     return { ok: true, kind: "answered_elsewhere" };
   }
-  // unanswered: the popup and the inbox still have it
-  if (!res || !res.ok) return { ok: false, kind: "none", error: (res && res.error) || "no answer" };
+  // unanswered: give explicit visual feedback on the card instead of vanishing silently
+  if (!res || !res.ok) {
+    const errText = (res && res.error) || "no voice reply caught";
+    if (orbWindow.nudgeCard && orbWindow.nudgeCard()?.id === card.id) {
+      try { orbWindow.flashNudge(`Didn't catch a voice reply (${errText}) — click an option or tap Answer by voice`, { error: true }); } catch { /* cosmetic */ }
+    }
+    return { ok: false, kind: "none", error: errText };
+  }
   const heard = String(res.answer || "").trim();
   const reply = matchReply(card, heard);
   if (reply.kind === "answer") {
@@ -4282,8 +4307,9 @@ async function answerCardByVoice(card, { promptOverride = null, history = [] } =
     let verdict = await answerDeckCard(card.id, reply.key, null, "answered by voice");
     if (verdict && typeof verdict === "object" && verdict.ok === false) verdict = false;
     const pending = Boolean(verdict && typeof verdict === "object" && verdict.pending);
-    const line = pending ? "Finish it in the approval window." : verdict ? `Answered: ${reply.label}.` : "I could not record that answer.";
+    const line = pending ? "Finish it in the approval window." : verdict ? `Got it: ${reply.label}. Tracking in your left rail.` : "I could not record that answer.";
     void speakAloud(line, undefined, undefined, "slot0", "service:awdesk-voice");
+    try { encasingShell.showBubble(line, 5000); } catch { /* cosmetic */ }
     return verdict
       ? { ok: true, kind: "answer", key: reply.key, label: reply.label, pending, heard }
       : { ok: false, kind: "answer", error: "the answer did not go through", heard };
@@ -5297,12 +5323,12 @@ function trayTemplateNow() {
       click: () => runCommand("talk.toggle", undefined, { surface: "tray" }),
     },
     {
-      label: waitingCount > 0 ? `Inbox — ${waitingCount} waiting` : "Inbox & Decisions",
+      label: waitingCount > 0 ? `Inbox — ${waitingCount} waiting` : "Inbox && Decisions",
       click: () => openInbox(),
     },
     { type: "separator" },
     {
-      label: "All Tools & Settings",
+      label: "All Tools && Settings",
       submenu: restRows,
     },
     quitRow || { label: `Quit ${PRODUCT_NAME}`, click: () => app.quit() },

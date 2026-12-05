@@ -137,7 +137,7 @@ public static class AitherAppBar {
             if (len <= 0) return true;
             string title = tsb.ToString().Trim();
             if (title.Length == 0) return true;
-            if (title == "Program Manager" || title.StartsWith("AitherOS Shell") || title.StartsWith("AitherOS Top") || title.StartsWith("AitherOS Window") || title.StartsWith("AitherOS 2D MMO") || title.StartsWith("Aither spirit") || title.StartsWith("Aither swarm") || title.StartsWith("Aither Speech")) return true;
+            if (title == "Program Manager" || title == "Aither" || title == "Ask Aither" || title.StartsWith("AitherOS Shell") || title.StartsWith("AitherOS Top") || title.StartsWith("AitherOS Window") || title.StartsWith("AitherOS 2D MMO") || title.StartsWith("Aither spirit") || title.StartsWith("Aither swarm") || title.StartsWith("Aither nudge") || title.StartsWith("Aither quick") || title.StartsWith("Aither menu") || title.StartsWith("Aither tip") || title.StartsWith("Aither pinned") || title.StartsWith("Aither Speech")) return true;
             var csb = new System.Text.StringBuilder(128);
             GetClassName(h, csb, 128);
             string cls = csb.ToString();
@@ -229,6 +229,8 @@ public static class AitherAppBar {
             if (!IsWindowVisible(h)) return true;
             long hv = h.ToInt64();
             if (skipHwnds != null && skipHwnds.Contains(hv)) return true;
+            int ex = GetWindowLong(h, GWL_EXSTYLE);
+            if ((ex & 0x00000008) != 0 || (ex & WS_EX_TOOLWINDOW) != 0) return true; // never refit topmost overlays/cards/toolwindows
             var sb = new System.Text.StringBuilder(128);
             GetClassName(h, sb, 128);
             string cls = sb.ToString();

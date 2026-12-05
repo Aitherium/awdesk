@@ -2,235 +2,197 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: file:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file: data:; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline';" />
 <title>AitherOS Shell Rail</title>
 <link rel="stylesheet" href="./darkglass-theme.css" />
 <style>
   * { box-sizing: border-box; }
   html, body {
     margin: 0; width: 100%; height: 100%; overflow: hidden;
-    background: var(--bg-deep); color: var(--text-primary); user-select: none;
-    font: 12px/1.35 var(--font-sans);
+    background: #07080B; color: #E2E8F0; user-select: none;
+    font: 12px/1.35 var(--font-sans, "Inter", "Segoe UI", system-ui, sans-serif);
   }
   .rail {
-    display: flex; flex-direction: column; height: 100%;
-    padding: 10px; gap: 7px; border-right: 1px solid var(--border-subtle);
-    background: var(--dg-glass-bg);
+    height: 100vh; width: 100%; display: flex; flex-direction: column;
+    padding: 8px 8px 8px; gap: 7px;
+    background: linear-gradient(180deg, #090C12 0%, #06070A 100%);
+    border-right: 1px solid #1C2333;
   }
-  .avatar-card {
-    background: linear-gradient(180deg, var(--bg-elevated) 0%, var(--bg-base) 100%);
-    border: 1px solid var(--dg-accent-border); border-radius: 12px;
-    padding: 8px; display: flex; flex-direction: column; gap: 6px;
+  .card-box {
+    background: #0C0F17; border: 1px solid #1B2435; border-radius: 10px;
+    padding: 8px; display: flex; flex-direction: column; gap: 7px;
   }
   .av-hdr { display: flex; align-items: center; gap: 6px; }
-  .dot { color: var(--accent-primary); font-size: 10px; }
-  .av-title { flex: 1; font-weight: 700; font-size: 13px; }
-  .av-title span { color: #6B7694; font-weight: 500; font-size: 10.5px; margin-left: 3px; }
+  .dot { color: #00E5FF; font-size: 9px; }
+  .av-title { font-weight: 700; font-size: 12px; color: #F8FAFC; flex: 1; }
+  .av-title span { color: #64748B; font-weight: 500; font-size: 10.5px; margin-left: 3px; }
+  .icon-btn {
+    all: unset; cursor: pointer; padding: 3px 6px; border-radius: 6px;
+    font-size: 11px; color: #94A3B8; background: #101521; border: 1px solid #1E2738;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .icon-btn:hover { color: #F8FAFC; border-color: #00E5FF; }
   .av-img-wrap {
-    height: 98px; border-radius: 8px; overflow: hidden;
-    background: radial-gradient(circle at 50% 35%, #161F33 0%, #080A0F 100%);
-    display: flex; align-items: center; justify-content: center;
+    width: 100%; height: 108px; border-radius: 8px; overflow: hidden;
+    background: radial-gradient(circle at 50% 35%, rgba(0,229,255,0.16), #07090F 72%);
+    border: 1px solid #1A2233; display: flex; align-items: center; justify-content: center;
   }
-  .av-img-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
-  .av-fallback {
-    width: 62px; height: 62px; border-radius: 50%;
-    border: 2px solid rgba(0,229,255,0.65);
-    background: radial-gradient(circle, rgba(0,229,255,0.35), rgba(7,8,11,0.9));
-    display: flex; align-items: center; justify-content: center;
-    font-size: 24px; color: #00E5FF;
-  }
-  .btn-row { display: flex; gap: 5px; }
-  button {
-    all: unset; box-sizing: border-box; cursor: pointer;
+  .av-img-wrap img { width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; }
+  .av-fallback { font-size: 34px; color: #00E5FF; }
+  .btn-row { display: flex; gap: 6px; }
+  .pill-cyan {
+    all: unset; box-sizing: border-box; cursor: pointer; flex: 1;
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    transition: background 90ms ease, border-color 90ms ease;
+    padding: 6px 8px; border-radius: 7px; font-weight: 700; font-size: 11px;
+    color: #00E5FF; background: rgba(0,229,255,0.11); border: 1px solid rgba(0,229,255,0.45);
   }
-  .primary-pill {
-    flex: 1; background: var(--dg-accent-soft);
-    border: 1px solid var(--dg-accent-border); border-radius: 8px;
-    padding: 5px 7px; color: var(--accent-primary); font-weight: 700; font-size: 11.5px;
+  .pill-cyan:hover { background: rgba(0,229,255,0.2); }
+  .pill-dim {
+    all: unset; box-sizing: border-box; cursor: pointer; flex: 1;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    padding: 6px 8px; border-radius: 7px; font-weight: 600; font-size: 11px;
+    color: #CBD5E1; background: #101521; border: 1px solid #222C40;
   }
-  .primary-pill:hover { background: var(--dg-accent-hover); }
-  .mic-pill {
-    flex: 1; background: rgba(251, 113, 133, 0.14);
-    border: 1px solid rgba(251, 113, 133, 0.48); border-radius: 8px;
-    padding: 5px 7px; color: #FDA4AF; font-weight: 700; font-size: 11.5px;
+  .pill-dim:hover { color: #FFF; border-color: #38BDF8; }
+  .prof-hdr { display: flex; align-items: center; gap: 5px; }
+  .prof-name { font-weight: 700; font-size: 11.5px; color: #F1F5F9; }
+  .prof-mail { font-size: 9.5px; color: #64748B; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .prof-badge {
+    font-size: 9.5px; font-weight: 700; color: #C084FC; padding: 2px 6px; border-radius: 6px;
+    background: rgba(168,85,247,0.12); border: 1px solid rgba(168,85,247,0.38); white-space: nowrap;
   }
-  .mic-pill:hover { background: rgba(251, 113, 133, 0.26); color: #FFF; }
-  .ghost-btn {
-    border: 1px solid var(--border-subtle); border-radius: 8px;
-    padding: 5px 7px; color: var(--text-primary); font-weight: 600; font-size: 11.5px;
-    background: var(--bg-surface);
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .mini-btn {
+    all: unset; box-sizing: border-box; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 5px 6px; border-radius: 6px; font-size: 10.5px; font-weight: 600;
+    color: #CBD5E1; background: #101521; border: 1px solid #1E2738;
   }
-  .ghost-btn:hover { background: var(--bg-elevated); border-color: var(--dg-accent-border); color: #FFF; }
-  .nav { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
-  .nav::-webkit-scrollbar { width: 5px; }
-  .nav::-webkit-scrollbar-thumb { background: var(--border-default); border-radius: 4px; }
-  .panel-card {
-    background: var(--bg-surface); border: 1px solid var(--border-subtle);
-    border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px;
+  .mini-btn:hover { color: #FFF; border-color: #00E5FF; }
+  .mid-scroll {
+    flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 7px;
+    padding-right: 2px;
   }
-  .panel-hdr {
+  .mid-scroll::-webkit-scrollbar { width: 4px; }
+  .mid-scroll::-webkit-scrollbar-thumb { background: #1E2738; border-radius: 4px; }
+  .sec-hdr {
     display: flex; align-items: center; justify-content: space-between;
-    font: 700 10px/1.1 var(--font-mono); letter-spacing: 0.7px; color: var(--accent-primary);
+    font-size: 10px; font-weight: 800; letter-spacing: 0.7px; color: #94A3B8;
   }
-  .panel-hdr .ok { color: #4ADE80; font-weight: 600; }
-  .panel-hdr .warn { color: #F59E0B; font-weight: 700; }
-  .card-item {
-    width: 100%; flex-direction: column; align-items: flex-start; gap: 2px;
-    padding: 6px 7px; border-radius: 8px;
-    background: var(--bg-base); border: 1px solid var(--border-subtle);
-    text-align: left;
+  .sec-hdr .ok { color: #4ADE80; font-weight: 700; letter-spacing: 0; }
+  .sec-hdr .warn { color: #F59E0B; font-weight: 700; letter-spacing: 0; }
+  .d-card {
+    background: #0A0D14; border: 1px solid #1A2233; border-radius: 8px;
+    padding: 7px 8px; display: flex; flex-direction: column; gap: 4px;
   }
-  .card-item:hover { border-color: var(--dg-accent-border); background: var(--bg-elevated); }
-  .card-title { font-size: 11.5px; font-weight: 600; color: var(--text-primary); white-space: normal; word-break: break-word; line-height: 1.3; }
-  .card-sub { font-size: 10px; color: var(--text-muted); white-space: normal; word-break: break-word; }
-  .sec {
-    color: var(--text-muted); font: 700 10px/1.2 var(--font-mono);
-    letter-spacing: 0.8px; margin: 2px 0 0 3px;
+  .d-card:hover { border-color: #2A3854; }
+  .d-title {
+    font-size: 11px; font-weight: 700; color: #F1F5F9; line-height: 1.3;
+    display: flex; align-items: flex-start; gap: 5px;
   }
-  .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-  .quick-btn {
-    padding: 6px 7px; border-radius: 8px; justify-content: flex-start;
-    background: var(--bg-surface); border: 1px solid var(--border-subtle);
-    color: var(--text-primary); font-size: 11.5px; font-weight: 600;
+  .d-dot { color: #F59E0B; font-size: 9px; margin-top: 2px; flex: none; }
+  .d-dot.exp { color: #22C55E; }
+  .d-sum {
+    font-size: 10px; color: #8B98B0; line-height: 1.32;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
   }
-  .quick-btn:hover { background: var(--bg-elevated); border-color: var(--dg-accent-border); color: #FFF; }
-  .quick-btn .ic { color: var(--accent-primary); font-size: 12px; }
-  .pillars-bar { display: flex; flex-wrap: wrap; gap: 4px; }
-  .p-chip {
-    font: 600 9.5px/1 var(--font-mono); padding: 3px 5px; border-radius: 5px;
-    background: var(--bg-base); border: 1px solid var(--border-subtle); color: #94A3B8;
+  .d-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .d-opt {
+    all: unset; box-sizing: border-box; cursor: pointer; flex: 1 1 auto; min-width: 0;
+    text-align: center; padding: 4px 6px; border-radius: 6px;
+    font-size: 10px; font-weight: 600; color: #E2E8F0;
+    background: #141B29; border: 1px solid #26324A;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .p-chip.on { color: #00E5FF; border-color: rgba(0,229,255,0.45); }
-  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .d-opt:hover { border-color: #00E5FF; color: #FFF; background: #192438; }
+  .d-opt.pri { background: rgba(0,229,255,0.14); border-color: rgba(0,229,255,0.45); color: #E0F9FF; }
+  .d-opt:disabled { opacity: 0.5; cursor: default; }
+  .empty-sub { font-size: 10.5px; color: #64748B; padding: 2px 0; }
+  .tiles-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; flex: none; }
   .tile {
-    background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;
-    padding: 7px 8px; flex-direction: column; align-items: flex-start; gap: 1px;
+    all: unset; box-sizing: border-box; cursor: pointer;
+    background: #0C0F17; border: 1px solid #1C2436; border-radius: 9px;
+    padding: 7px 9px; display: flex; flex-direction: column; gap: 2px;
   }
-  .tile:hover { background: var(--bg-elevated); border-color: var(--dg-accent-border); }
-  .tile .t { font-weight: 700; font-size: 12px; color: var(--text-primary); }
-  .tile .s { font: 10.5px/1.2 var(--font-mono); color: var(--text-muted); }
-  .bar-track { width: 100%; height: 4px; border-radius: 3px; background: var(--bg-overlay); overflow: hidden; margin-top: 3px; }
-  .bar-fill { height: 100%; width: 0%; border-radius: 3px; background: var(--dg-gradient); transition: width 220ms ease; }
-  .mini-handle {
-    display: none; width: 100%; height: 100%; cursor: pointer;
-    background: linear-gradient(180deg, var(--dg-accent-soft), var(--dg-accent-border), var(--dg-accent-soft));
-    border-right: 2px solid var(--accent-primary);
-  }
-  .theme-row {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 5px 8px; border-radius: 8px;
-    background: var(--bg-surface); border: 1px solid var(--border-subtle);
-  }
-  .theme-lbl { font: 700 9.5px/1 var(--font-mono); color: var(--text-muted); letter-spacing: 0.6px; }
+  .tile:hover { border-color: #00E5FF; }
+  .tile .t { font-size: 11px; font-weight: 700; color: #F1F5F9; }
+  .tile .s { font-size: 9.5px; color: #64748B; font-family: var(--font-mono, "JetBrains Mono", monospace); }
+  .tile.minimal { border-color: rgba(34,197,94,0.45); background: rgba(34,197,94,0.08); }
+  .tile.minimal .t { color: #4ADE80; }
   body.minimized .rail { display: none; }
-  body.minimized .mini-handle { display: block; }
-  .tile.switch {
-    background: rgba(74, 222, 128, 0.10); border-color: rgba(74, 222, 128, 0.44);
+  body.minimized #miniHandle { display: flex; }
+  #miniHandle {
+    display: none; width: 100%; height: 100vh; cursor: pointer;
+    background: linear-gradient(180deg, #0E1420, #090C12);
+    border-right: 2px solid #00E5FF; align-items: center; justify-content: center;
+    color: #00E5FF; font-size: 10px; writing-mode: vertical-rl; font-weight: 700;
   }
-  .tile.switch .t { color: #4ADE80; }
-  .tile.switch:hover { background: rgba(74, 222, 128, 0.20); }
 </style>
 </head>
 <body>
-<div class="mini-handle" id="miniHandle" title="Restore AitherOS Left Rail"></div>
+<div id="miniHandle" title="Expand AitherOS Rail">✦ AITHER</div>
 <div class="rail">
-  <div class="avatar-card">
+  <div class="card-box">
     <div class="av-hdr">
       <span class="dot">●</span>
-      <div class="av-title">AitherOS <span>Prime</span></div>
-      <button class="ghost-btn" title="Toggle Auto-Hide (hover left edge to slide out)" data-cmd="shell.autohide-left">◧</button>
-      <button class="ghost-btn" title="Minimize Rail to 8px Edge Handle" data-cmd="shell.minimize-left">—</button>
-      <button class="ghost-btn" title="Switch back to Windows Desktop (Ctrl+Alt+Shift+A)" data-cmd="shell.off">⇄</button>
+      <div class="av-title">Aither <span>Prime</span></div>
+      <button class="icon-btn" title="Toggle Auto-Hide (hover left edge to slide out)" data-cmd="shell.autohide-left">◧</button>
+      <button class="icon-btn" title="Minimize Rail to edge handle" data-cmd="shell.minimize-left">—</button>
     </div>
-    <div class="av-img-wrap" id="avWrap">
-      <div class="av-fallback">✦</div>
-    </div>
+    <div class="av-img-wrap" id="avWrap"><div class="av-fallback">✦</div></div>
     <div class="btn-row">
-      <button class="primary-pill" data-cmd="radial.open">✦ Radial</button>
-      <button class="ghost-btn" style="flex:1" data-cmd="shell.sidecar">◨ awcopilot</button>
-    </div>
-    <div class="btn-row">
-      <button class="mic-pill" data-cmd="input.dictate">🎙 Dictate</button>
-      <button class="ghost-btn" style="flex:1" data-cmd="input.layer.input">⌨ Input Bar</button>
+      <button class="pill-cyan" data-cmd="radial.open">✦ Radial</button>
+      <button class="pill-dim" data-cmd="shell.sidecar">✦ awcopilot</button>
     </div>
   </div>
 
-  <div class="nav">
-    <div class="panel-card">
-      <div class="panel-hdr">
-        <span>✦ TODAY · NEEDS YOU</span>
-        <span class="ok" id="todayState">● all clear</span>
-      </div>
-      <div id="todayList" style="display:flex;flex-direction:column;gap:5px;">
-        <div class="card-sub">No pending decisions. Fleet nominal.</div>
-      </div>
-      <div class="btn-row">
-        <button class="ghost-btn" style="flex:1" data-cmd="inbox.open">✓ Cards</button>
-        <button class="ghost-btn" style="flex:1" data-cmd="app.mail">✉ Mail</button>
-        <button class="ghost-btn" style="flex:1" data-cmd="app.relay">◈ Relay</button>
-      </div>
+  <div class="card-box">
+    <div class="prof-hdr">
+      <span class="dot">●</span>
+      <span class="prof-name">David</span>
+      <span class="prof-mail">david@aitherium.com</span>
+      <span class="prof-badge">dual-spirit</span>
     </div>
-
-    <div class="panel-card">
-      <div class="panel-hdr">
-        <span>SIX PILLARS · CONTEXT PULSE</span>
-      </div>
-      <div class="card-sub" id="spineModel">awzeal · local spine ready</div>
-      <div class="pillars-bar">
-        <span class="p-chip on">P1 Intent</span>
-        <span class="p-chip on">P2 Ctx</span>
-        <span class="p-chip on">P3 MCTS</span>
-        <span class="p-chip on">P4 Orch</span>
-        <span class="p-chip on">P5 Forge</span>
-        <span class="p-chip on">P6 Learn</span>
-      </div>
-    </div>
-
-    <div class="sec">QUICK LAUNCH</div>
-    <div class="quick-grid">
-      <button class="quick-btn" data-cmd="snip.region"><span class="ic">✂</span>Vision/Snip</button>
-      <button class="quick-btn" data-cmd="talk.toggle"><span class="ic">◉</span>Talk</button>
-      <button class="quick-btn" data-cmd="shell.hotbar"><span class="ic">▦</span>MMO Bar</button>
-      <button class="quick-btn" data-cmd="console.open"><span class="ic">◎</span>Browser</button>
-      <button class="quick-btn" data-cmd="terminal.open"><span class="ic">&gt;_</span>awsh</button>
-      <button class="quick-btn" data-cmd="files.open"><span class="ic">▤</span>Strata</button>
-      <button class="quick-btn" data-cmd="desktop.overlay.toggle"><span class="ic">✧</span>Living OS</button>
-      <button class="quick-btn" data-cmd="settings.open"><span class="ic">⚙</span>Settings</button>
+    <div class="grid-2">
+      <button class="mini-btn" data-cmd="app.aitherone">● Profile</button>
+      <button class="mini-btn" data-cmd="settings.open">✦ Settings</button>
+      <button class="mini-btn" data-cmd="shell.system">● Telemetry</button>
+      <button class="mini-btn" data-cmd="search.universal">✦ Command</button>
     </div>
   </div>
 
-  <div class="theme-row">
-    <span class="theme-lbl">OBSIDIAN</span>
-    <div class="dg-swatches">
-      <button class="dg-swatch" style="background:#00E5FF" data-accent="#00E5FF" data-sec="#8B5CF6" title="Aither Cyan"></button>
-      <button class="dg-swatch" style="background:#A855F7" data-accent="#A855F7" data-sec="#38BDF8" title="Cosmic Violet"></button>
-      <button class="dg-swatch" style="background:#22C55E" data-accent="#22C55E" data-sec="#00E5FF" title="Emerald Matrix"></button>
-      <button class="dg-swatch" style="background:#F59E0B" data-accent="#F59E0B" data-sec="#FB7185" title="Solar Amber"></button>
-      <button class="dg-swatch" style="background:#F43F5E" data-accent="#F43F5E" data-sec="#FB923C" title="Crimson Forge"></button>
-      <input class="dg-color-pick" type="color" id="dgColorPick" value="#00E5FF" title="Custom Obsidian Accent" />
+  <div class="card-box mid-scroll">
+    <div class="sec-hdr">
+      <span>● TODAY · NEEDS YOU</span>
+      <span class="ok" id="todayState">● all clear</span>
+    </div>
+    <div id="todayList" style="display:flex;flex-direction:column;gap:6px;">
+      <div class="empty-sub">No pending decisions. Fleet nominal.</div>
+    </div>
+
+    <div class="sec-hdr" style="margin-top:4px;padding-top:6px;border-top:1px solid #182032;">
+      <span>✦ EXPEDITIONS · RUNS</span>
+      <span class="ok" id="expCount">idle</span>
+    </div>
+    <div id="expList" style="display:flex;flex-direction:column;gap:5px;">
+      <div class="empty-sub">Approved runs &amp; sessions track here.</div>
+    </div>
+
+    <div class="btn-row" style="margin-top:auto;padding-top:4px;">
+      <button class="mini-btn" style="flex:1" data-cmd="talk.toggle">🔊 Talk</button>
+      <button class="mini-btn" style="flex:1" data-cmd="inbox.open">✓ Cards</button>
+      <button class="mini-btn" style="flex:1" data-cmd="app.mail">✉ Mail</button>
     </div>
   </div>
 
-  <div class="tiles">
+  <div class="tiles-2">
     <button class="tile" data-cmd="terminal.open">
-      <div class="t">awsh</div>
-      <div class="s" id="tAwsh">ready</div>
+      <div class="t">● awsh</div>
+      <div class="s" id="tAwsh">Ready</div>
     </button>
-    <button class="tile" data-cmd="shell.system">
-      <div class="t" id="tGpuName">GPU</div>
-      <div class="s" id="tGpu">checking…</div>
-      <div class="bar-track"><div class="bar-fill" id="bGpu"></div></div>
-    </button>
-    <button class="tile" data-cmd="app.pulse">
-      <div class="t">Pulse</div>
-      <div class="s" id="tPulse">live</div>
-      <div class="bar-track"><div class="bar-fill" id="bRam"></div></div>
-    </button>
-    <button class="tile switch" data-cmd="shell.off">
-      <div class="t">⇄ Windows</div>
-      <div class="s">Ctrl+Alt+Shift+A</div>
+    <button class="tile minimal" data-cmd="shell.autohide-left" title="Toggle Auto-Hide Minimal Rail">
+      <div class="t"># Minimal</div>
+      <div class="s">Auto-Hide</div>
     </button>
   </div>
 </div>
@@ -245,29 +207,6 @@
     if (tab === "__left_min") document.body.classList.add("minimized");
     else if (tab === "__left_max") document.body.classList.remove("minimized");
   });
-  function applyPalette(p) {
-    if (!p || typeof p !== "object") return;
-    const r = document.documentElement.style;
-    for (const [k, v] of Object.entries(p)) {
-      if (v) r.setProperty("--" + k.replace(/_/g, "-"), String(v));
-    }
-    const pick = document.getElementById("dgColorPick");
-    if (pick && p.accent_primary && /^#[0-9a-fA-F]{6}$/.test(p.accent_primary)) pick.value = p.accent_primary;
-  }
-  api.getTheme?.().then(applyPalette).catch(() => {});
-  api.onTheme?.(applyPalette);
-  document.querySelectorAll(".dg-swatch").forEach((b) => {
-    b.addEventListener("click", () => {
-      const p = { accent_primary: b.getAttribute("data-accent"), accent_secondary: b.getAttribute("data-sec") };
-      applyPalette(p);
-      api.setTheme?.(p);
-    });
-  });
-  document.getElementById("dgColorPick")?.addEventListener("input", (e) => {
-    const p = { accent_primary: e.target.value };
-    applyPalette(p);
-    api.setTheme?.(p);
-  });
   api.getAvatarUrl?.().then((url) => {
     if (!url) return;
     const wrap = document.getElementById("avWrap");
@@ -281,51 +220,97 @@
     try {
       const t = await api.getTelemetry?.();
       if (t) {
-        document.getElementById("tAwsh").textContent = t.awshOk ? "ready" : "standby";
-        if (t.gpuName) document.getElementById("tGpuName").textContent = t.gpuName;
-        document.getElementById("tGpu").textContent = t.vramTot ? `${t.vramUsed}/${t.vramTot}M` : `RAM ${t.ramPct}%`;
-        const bGpu = document.getElementById("bGpu");
-        if (bGpu && t.vramTot) bGpu.style.width = `${Math.min(100, Math.round((t.vramUsed / t.vramTot) * 100))}%`;
-        const bRam = document.getElementById("bRam");
-        if (bRam) bRam.style.width = `${Math.min(100, Number(t.ramPct || 0))}%`;
-        const sp = document.getElementById("spineModel");
-        if (sp) sp.textContent = t.gpuName ? `awzeal · ${t.gpuName} (${t.gpuTemp || 0}°C)` : "awzeal · local spine ready";
-      }
-      const p = await api.getPulse?.();
-      if (p && Array.isArray(p.hosts) && p.hosts.length) {
-        const fresh = p.hosts.filter((h) => !h.stale).length;
-        document.getElementById("tPulse").textContent = `${fresh}/${p.hosts.length} hosts`;
+        document.getElementById("tAwsh").textContent = t.awshOk ? "Ready" : "Standby";
       }
       const inb = await api.getInbox?.();
       const stEl = document.getElementById("todayState");
       const list = document.getElementById("todayList");
-      if (inb && inb.length > 0) {
+      if (Array.isArray(inb) && inb.length > 0) {
         stEl.className = "warn";
         stEl.textContent = `● ${inb.length} waiting`;
         list.innerHTML = "";
-        for (const item of inb.slice(0, 4)) {
-          const btn = document.createElement("button");
-          btn.className = "card-item";
+        for (const item of inb.slice(0, 5)) {
+          const card = document.createElement("div");
+          card.className = "d-card";
           const title = document.createElement("div");
-          title.className = "card-title";
-          title.textContent = String(item.summary || item.id || "Decision card");
-          const sub = document.createElement("div");
-          sub.className = "card-sub";
-          sub.textContent = `${item.id || ""} · ${item.status || "waiting"}`;
-          btn.appendChild(title);
-          btn.appendChild(sub);
-          btn.addEventListener("click", () => api.run?.("inbox.open"));
-          list.appendChild(btn);
+          title.className = "d-title";
+          const dot = document.createElement("span");
+          dot.className = "d-dot";
+          dot.textContent = "●";
+          const tt = document.createElement("span");
+          tt.textContent = String(item.title || item.summary || item.id || "Decision");
+          title.append(dot, tt);
+          card.appendChild(title);
+          if (item.summary && item.summary !== item.title) {
+            const sum = document.createElement("div");
+            sum.className = "d-sum";
+            sum.textContent = String(item.summary);
+            card.appendChild(sum);
+          }
+          const opts = Array.isArray(item.options) ? item.options.slice(0, 2) : [];
+          if (opts.length) {
+            const row = document.createElement("div");
+            row.className = "d-acts";
+            for (const o of opts) {
+              const b = document.createElement("button");
+              b.className = "d-opt" + (o.recommended ? " pri" : "");
+              b.textContent = String(o.label || o.key);
+              b.title = String(o.consequence || o.label || o.key);
+              b.addEventListener("click", async () => {
+                b.disabled = true;
+                b.textContent = "Sending…";
+                try {
+                  await api.answerCard?.(item.id, o.key);
+                  setTimeout(refresh, 400);
+                } catch {
+                  b.disabled = false;
+                }
+              });
+              row.appendChild(b);
+            }
+            card.appendChild(row);
+          }
+          list.appendChild(card);
         }
       } else {
         stEl.className = "ok";
         stEl.textContent = "● all clear";
-        list.innerHTML = `<div class="card-sub">No pending decisions. Fleet nominal.</div>`;
+        list.innerHTML = `<div class="empty-sub">No pending decisions. Fleet nominal.</div>`;
+      }
+
+      const exps = await api.getExpeditions?.();
+      const expEl = document.getElementById("expList");
+      const expCt = document.getElementById("expCount");
+      if (expEl && Array.isArray(exps) && exps.length > 0) {
+        if (expCt) { expCt.className = "ok"; expCt.textContent = `${exps.length} tracked`; }
+        expEl.innerHTML = "";
+        for (const item of exps.slice(0, 4)) {
+          const card = document.createElement("div");
+          card.className = "d-card";
+          card.style.cursor = "pointer";
+          const title = document.createElement("div");
+          title.className = "d-title";
+          const dot = document.createElement("span");
+          dot.className = "d-dot exp";
+          dot.textContent = "●";
+          const tt = document.createElement("span");
+          tt.textContent = String(item.title || item.id || "Run");
+          title.append(dot, tt);
+          const sub = document.createElement("div");
+          sub.className = "d-sum";
+          sub.textContent = `${item.status || "active"}${item.id ? " · " + item.id : ""}`;
+          card.append(title, sub);
+          card.addEventListener("click", () => api.run?.(item.kind === "run" ? "terminal.open" : "inbox.open"));
+          expEl.appendChild(card);
+        }
+      } else if (expEl) {
+        if (expCt) { expCt.className = "ok"; expCt.textContent = "idle"; }
+        expEl.innerHTML = `<div class="empty-sub">Approved runs &amp; sessions track here.</div>`;
       }
     } catch {}
   }
   refresh();
-  setInterval(refresh, 7000);
+  setInterval(refresh, 5000);
 })();
 </script>
 </body>

@@ -174,6 +174,7 @@ function createEncasingShell({
   rootDir = path.join(__dirname, ".."),
   runCommand = () => {},
   getNeedsYou = () => [],
+  answerCard = () => false,
   getInputState = () => ({ mouse_mode: "browse" }),
   cycleMouseMode = () => {},
   speakAloud = () => {},
@@ -293,6 +294,7 @@ function createEncasingShell({
     if (cmd === "shell.sidecar-close") { void closeRight(); return; }
     if (cmd === "shell.spirits") { void openRight("spirits"); return; }
     if (cmd === "shell.system") { void openRight("system"); return; }
+    if (cmd === "console.open" || cmd === "browser.open") { openExternalUrl("https://app.aitherium.com/"); return; }
     if (cmd === "app.aitherone") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone"); return; }
     if (cmd === "app.mail") { openExternalUrl("https://mail.aitherium.com/"); return; }
     if (cmd === "app.relay") { openExternalUrl("https://relay.aitherium.com/"); return; }
@@ -353,10 +355,81 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:inbox", () => {
       try {
         const items = getNeedsYou() || [];
-        return items.map((c) => ({ id: c.id || "", summary: c.summary || c.title || String(c), status: c.status || "waiting" }));
+        return items.map((c) => ({
+          id: c.id || "",
+          title: c.title || c.summary || String(c),
+          summary: c.summary || "",
+          status: c.status || "waiting",
+          options: Array.isArray(c.options) ? c.options.map((o) => ({
+            key: o.key,
+            label: o.label || o.key,
+            consequence: o.consequence || "",
+            recommended: Boolean(o.recommended),
+          })) : [],
+        }));
       } catch {
         return [];
       }
+    });
+    ipcMain.handle("aither-shell:answer-card", async (_e, { id, key } = {}) => {
+      if (!id || !key) return { ok: false, error: "missing id or key" };
+      try {
+        const res = await Promise.resolve(answerCard(id, key));
+        return { ok: Boolean(res && res !== false && res.ok !== false), result: res };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:expeditions", async () => {
+      const out = [];
+      // 1. Live running awsh / harness sessions
+      for (const url of ["http://127.0.0.1:8362/sessions", "http://127.0.0.1:10001/sessions"]) {
+        const r = await fetchJson(url, 1200);
+        const rows = Array.isArray(r?.sessions) ? r.sessions : Array.isArray(r) ? r : [];
+        if (rows.length) {
+          for (const s of rows.filter((x) => x && /^(running|active|working|busy|waiting)/i.test(String(x.status || x.state || ""))).slice(0, 4)) {
+            out.push({
+              kind: "run",
+              id: String(s.id || s.session_id || "").slice(0, 12),
+              title: String(s.title || s.name || s.task || s.harness || "Active run").slice(0, 72),
+              status: String(s.status || s.state || "running"),
+              ts: Number(s.updated_at || s.started_at || 0),
+            });
+          }
+          break;
+        }
+      }
+      // 2. Recently answered / kicked-off expeditions from ~/.aither/decisions
+      try {
+        const dir = path.join(os.homedir(), ".aither", "decisions");
+        if (fs.existsSync(dir)) {
+          const files = fs.readdirSync(dir)
+            .filter((f) => f.endsWith(".json"))
+            .map((f) => {
+              const p = path.join(dir, f);
+              try { return { p, m: fs.statSync(p).mtimeMs }; } catch { return null; }
+            })
+            .filter(Boolean)
+            .sort((a, b) => b.m - a.m)
+            .slice(0, 20);
+          for (const f of files) {
+            try {
+              const c = JSON.parse(fs.readFileSync(f.p, "utf8"));
+              if (c && c.status === "answered" && c.answer && !/^(deny|dismiss|later|defer|cancel|stop|s)$/i.test(String(c.answer))) {
+                out.push({
+                  kind: "expedition",
+                  id: String(c.id || ""),
+                  title: String(c.title || "Dispatched").slice(0, 72),
+                  status: `✓ ${String(c.answer)}`,
+                  ts: Number(c.answered_at || Math.floor(f.m / 1000)),
+                });
+                if (out.length >= 6) break;
+              }
+            } catch { /* skip corrupt */ }
+          }
+        }
+      } catch { /* ignore */ }
+      return out.slice(0, 6);
     });
     ipcMain.handle("aither-shell:avatar-url", () => findAvatarPortrait(rootDir));
     ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());

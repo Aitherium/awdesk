@@ -2390,6 +2390,7 @@
       flashEl.textContent = "";
       flashEl.className = "";
       box.classList.remove("talking");
+      box.classList.add("on");
       requestAnimationFrame(() => {
         box.classList.add("on");
         if (box.matches && box.matches(":hover")) setInside(true);

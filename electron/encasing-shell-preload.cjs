@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld("aitherShell", {
   getTelemetry: () => ipcRenderer.invoke("aither-shell:telemetry"),
   getPulse: () => ipcRenderer.invoke("aither-shell:pulse"),
   getInbox: () => ipcRenderer.invoke("aither-shell:inbox"),
+  answerCard: (id, key) => ipcRenderer.invoke("aither-shell:answer-card", { id: String(id || ""), key: String(key || "") }),
+  getExpeditions: () => ipcRenderer.invoke("aither-shell:expeditions"),
   getInputState: () => ipcRenderer.invoke("aither-shell:input-state"),
   listWindows: () => ipcRenderer.invoke("aither-shell:list-windows"),
   focusWindow: (hwnd) => ipcRenderer.invoke("aither-shell:focus-window", String(hwnd || "")),

@@ -105,6 +105,21 @@ function matchReply(card, transcript) {
       }
     }
     if (best) return pick(best.o);
+    // Token-overlap match: natural replies like "yes start setting up the local sandbox"
+    // match "Approve #1 local sandbox prep" when >= 2 content tokens hit one option uniquely.
+    const STOP = new Set(["the", "a", "an", "to", "for", "of", "on", "in", "it", "this", "that", "yes", "yeah", "yep", "ok", "okay", "please", "just", "go", "ahead", "and", "or", "with", "me", "my", "start", "setting", "up"]);
+    const saidTokens = new Set(words.filter((w) => w.length >= 3 && !STOP.has(w)));
+    if (saidTokens.size >= 2) {
+      const scored = options.map((o) => {
+        const optTokens = new Set(norm(`${o.label || ""} ${o.key || ""}`).split(" ").filter((w) => w.length >= 3 && !STOP.has(w)));
+        let hits = 0;
+        for (const t of saidTokens) if (optTokens.has(t)) hits += 1;
+        return { o, hits };
+      }).filter((x) => x.hits >= 2).sort((a, b) => b.hits - a.hits);
+      if (scored.length === 1 || (scored.length > 1 && scored[0].hits > scored[1].hits)) {
+        return pick(scored[0].o);
+      }
+    }
     // A bare yes means the raiser's recommendation -- or the only option.
     if (AFFIRM.test(said) && words.length <= 5) {
       const rec = options.find((o) => o.recommended)

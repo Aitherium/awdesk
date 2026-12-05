@@ -1,19 +1,35 @@
-// DeskMouseHook.cs -- AitherOS native Windows Mouse Hand + Super/Alt+Space Parity Hook.
+// DeskMouseHook.cs -- AitherOS native Windows Touchpad-on-Mouse (2F/3F/4F Chords + Super+Mouse)
+// + Super/Super+Space/Alt+Space awnix0 parity hook.
 //
-// Runs both WH_MOUSE_LL and WH_KEYBOARD_LL in one tiny .NET Framework helper (zero VS needed):
-//   1. Empty-desktop right-click -> fairy ring.
-//   2. 3-Mode Held-Chord Mouse Hand (Browse [default] | Touchpad | Off):
-//      - M4 + M5 chord ALWAYS cycles mode (even when Off, so you never get stuck!).
-//      - Plain clicks (Left / Right / Middle / M4 / M5) pass through natively in Browse mode.
-//      - Held chords + movement mirror awnix0 touchpad gestures (Middle+Drag 2D pan,
-//        Right+Wheel horizontal scroll, M4+Swipe L/R/U/D, M5+Swipe U/D/L/R, M5+Wheel zoom).
-//   3. Windows Super / Super+Space / Alt+Space parity with awnix0 (controlled by awsettings):
-//      - Bare Super (LWin/RWin) tap: suppresses Windows Start Menu cleanly via 0xE8 mask
-//        without breaking Win+L / Win+E / Win+Arrow / Win+Shift+S / Win+Ctrl+Left/Right,
-//        and emits `super_tap` (palette | radial | disabled | windows).
-//      - Super+Space: suppresses language switcher & Start Menu, emits `super_space` (palette).
-//      - Alt+Space: suppresses legacy Win32 window menu, emits `alt_space` (radial).
-//      - Shift+Win or Ctrl+Esc still opens native Windows Start Menu anytime.
+// Finger-Count Chord Grammar (100% parity with awnix-gestures; ZERO single-click steals in BROWSE):
+//   - 1 Finger (plain L/R/M/M4/M5): native Windows clicks (except empty-desktop Right -> fairy ring).
+//   - 2 Fingers (hold Left + Right):
+//       Swipe L/R     -> Switch Apps (Alt+Tab / Alt+Shift+Tab)
+//       Wheel         -> In-App Zoom (Ctrl+Wheel, 2F pinch parity)
+//       Super+2F L/R  -> Snap Left / Right Half (Win+Left / Win+Right)
+//       Super+2F U/D  -> Maximize / Restore (Win+Up / Win+Down)
+//       Super+2F Wheel-> Master Volume Up / Down
+//   - 3 Fingers (hold Left + Right + Middle):
+//       Swipe L/R     -> Switch Virtual Desktop (Win+Ctrl+Left/Right)
+//       Swipe U/D     -> Full Screen / Restore-Minimize (Win+Up / Win+Down)
+//       Wheel         -> Step 2D MMO Hotbar Category
+//       Hold (>=420ms)-> Voice Dictate / Talk
+//       Super+3F Up   -> Vision / Freeze-Frame Snip
+//       Super+3F Hold -> Voice Dictate
+//   - 4 Fingers (hold Left + Right + Middle + Mouse 4):
+//       Swipe Up/Down -> Radial Constellation / Toggle 2D MMO Hotbar
+//       Swipe L/R     -> Toggle Left Rail Auto-Hide / Toggle awcopilot Sidecar
+//       Super+4F Down -> Toggle Encasing Shell <-> Plain Windows Desktop
+//       Super+4F L/R  -> Cycle 2D MMO Hotbar Categories
+//   - Super + 1F Mouse (Hyprland parity):
+//       Super + Left-Drag  -> Smooth Move Window under cursor (from anywhere in window!)
+//       Super + Right-Drag -> Smooth Resize Window under cursor
+//       Super + Wheel      -> Switch Virtual Desktop (Win+Ctrl+Left/Right)
+//   - Mode Switch: Press M4 + M5 together anytime -> cycles BROWSE -> TOUCHPAD -> OFF -> BROWSE.
+//       TOUCHPAD mode adds Middle-Click tap -> Horizontal <-> Vertical wheel scroll lock.
+//   - Keyboard Parity (synced from awsettings):
+//       Bare Super tap -> Command Palette (cancels Windows Start Menu via 0xE8; Shift+Win = Start)
+//       Super + Space  -> Command Palette | Alt + Space -> Radial Constellation
 
 using System;
 using System.Collections.Concurrent;
@@ -34,6 +50,8 @@ internal static class DeskMouseHook
     private const int WM_SYSKEYUP = 0x0105;
 
     private const int WM_MOUSEMOVE = 0x0200;
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_LBUTTONUP = 0x0202;
     private const int WM_RBUTTONDOWN = 0x0204;
     private const int WM_RBUTTONUP = 0x0205;
     private const int WM_MBUTTONDOWN = 0x0207;
@@ -50,30 +68,38 @@ internal static class DeskMouseHook
     private const uint VK_SPACE = 0x20;
     private const uint VK_LWIN_U = 0x5B;
     private const uint VK_RWIN_U = 0x5C;
-    private const ushort VK_MASK_NONE = 0xE8; // unassigned VK: cancels Windows Start Menu cleanly
+    private const ushort VK_MASK_NONE = 0xE8;
+    private const ushort VK_TAB = 0x09;
+    private const ushort VK_SHIFT_U = 0x10;
     private const ushort VK_CONTROL = 0x11;
+    private const ushort VK_MENU = 0x12;
     private const ushort VK_LWIN = 0x5B;
     private const ushort VK_LEFT = 0x25;
+    private const ushort VK_UP = 0x26;
     private const ushort VK_RIGHT = 0x27;
+    private const ushort VK_DOWN = 0x28;
+    private const ushort VK_VOLUME_DOWN = 0xAE;
+    private const ushort VK_VOLUME_UP = 0xAF;
 
     private const int GA_ROOT = 2;
     private const uint LVM_HITTEST = 0x1000 + 18;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
 
     private const uint INPUT_MOUSE = 0;
     private const uint INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
     private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
-    private const uint MOUSEEVENTF_XDOWN = 0x0080;
-    private const uint MOUSEEVENTF_XUP = 0x0100;
     private const uint MOUSEEVENTF_WHEEL = 0x0800;
     private const uint MOUSEEVENTF_HWHEEL = 0x1000;
-    private const uint XBUTTON1 = 0x0001;
-    private const uint XBUTTON2 = 0x0002;
 
     private static readonly IntPtr AITHER_EXTRA = new IntPtr(0x41495448);
 
-    private const int DRAG_DEADZONE = 56;
+    private const int SWIPE_THRESHOLD = 58;
+    private const int HOLD_MS = 420;
     private const int PAN_DEADZONE = 16;
     private const int PAN_STEP_PX = 18;
 
@@ -81,13 +107,15 @@ internal static class DeskMouseHook
     private static volatile int _mode = 1;
     private static volatile bool _horizScrollLock = false;
 
-    // Keyboard parity settings (synced from awsettings / ~/.aither/input-bindings.json)
-    private static volatile string _superAction = "palette";      // palette | radial | disabled | windows
-    private static volatile string _superSpaceAction = "palette"; // palette | radial | off
-    private static volatile string _altSpaceAction = "radial";    // radial | palette | off
+    private static volatile string _superAction = "palette";
+    private static volatile string _superSpaceAction = "palette";
+    private static volatile string _altSpaceAction = "radial";
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int L, T, R, B; }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData; public uint flags; public uint time; public IntPtr dwExtraInfo; }
@@ -139,6 +167,14 @@ internal static class DeskMouseHook
     private static extern IntPtr WindowFromPoint(POINT p);
     [DllImport("user32.dll")]
     private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int cmd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
     [DllImport("user32.dll")]
@@ -169,65 +205,55 @@ internal static class DeskMouseHook
     private static long _rights, _qualifying, _calls;
     private static double _totalMs, _maxMs;
 
-    private static bool _swallowRightUp;
-    private static bool _midDown, _midUsed;
+    // Physical button state on hook thread
+    private static bool _lDown, _rDown, _mDown, _x1Down, _x2Down;
+    private static bool _swallowLUp, _swallowRUp, _swallowMUp, _swallowX1Up, _swallowX2Up;
+
+    // Multi-finger chord state (2F = L+R, 3F = L+R+M, 4F = L+R+M+M4)
+    private static bool _chordActive, _chordWheelUsed, _chordSuper;
+    private static int _chordMaxFingers;
+    private static POINT _chordStart;
+    private static long _chordStartTick;
+
+    // Middle-button pan / touchpad tap state (when NOT part of L+R chord)
+    private static bool _midPanMode, _midPanUsed;
     private static POINT _midStart, _midLast;
     private static int _midAccX, _midAccY;
 
-    private static bool _x1Down, _x1Used, _x1SwallowUp;
-    private static POINT _x1Start;
+    // Right+Wheel quick horizontal scroll (when NOT in L+R chord)
+    private static bool _rWheelUsed;
 
-    private static bool _x2Down, _x2Used, _x2SwallowUp;
-    private static POINT _x2Start;
-
-    private static bool _rDown, _rChorded;
+    // Super + 1F window move / resize (Hyprland parity)
+    private static int _superDragKind; // 0=none, 1=move (Super+L), 2=resize (Super+R)
+    private static IntPtr _superDragHwnd;
+    private static POINT _superDragStartPt;
+    private static RECT _superDragStartRect;
 
     // Keyboard hook state
-    private static bool _lwinDown, _rwinDown, _winChorded, _winShiftAtDown;
-    private static bool _swallowSpaceUp;
+    private static bool _lwinDown, _rwinDown, _winChorded, _winShiftAtDown, _swallowSpaceUp;
 
     private static LowLevelHookProc _mouseProc;
     private static LowLevelHookProc _kbdProc;
 
-    private static string ModeName(int m)
-    {
-        if (m == 2) return "touchpad";
-        if (m == 1) return "browse";
-        return "off";
-    }
-
+    private static string ModeName(int m) { return m == 2 ? "touchpad" : (m == 1 ? "browse" : "off"); }
     private static void Emit(string line) { OutQueue.Enqueue(line); }
-
-    private static void EnqueueInput(Action act)
-    {
-        InputQueue.Enqueue(act);
-        InputSignal.Set();
-    }
+    private static void EnqueueInput(Action act) { InputQueue.Enqueue(act); InputSignal.Set(); }
 
     private static void InputWorkerLoop()
     {
         while (true)
         {
             Action act;
-            while (InputQueue.TryDequeue(out act))
-            {
-                try { act(); } catch { }
-            }
+            while (InputQueue.TryDequeue(out act)) { try { act(); } catch { } }
             InputSignal.WaitOne(25);
         }
     }
 
     private static void SendMaskKeySync()
     {
-        // Must happen synchronously before LWin/RWin UP reaches Explorer so Start Menu never triggers.
         var inp = new INPUT[2];
-        inp[0].type = INPUT_KEYBOARD;
-        inp[0].u.ki.wVk = VK_MASK_NONE;
-        inp[0].u.ki.dwExtraInfo = AITHER_EXTRA;
-        inp[1].type = INPUT_KEYBOARD;
-        inp[1].u.ki.wVk = VK_MASK_NONE;
-        inp[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
-        inp[1].u.ki.dwExtraInfo = AITHER_EXTRA;
+        inp[0].type = INPUT_KEYBOARD; inp[0].u.ki.wVk = VK_MASK_NONE; inp[0].u.ki.dwExtraInfo = AITHER_EXTRA;
+        inp[1].type = INPUT_KEYBOARD; inp[1].u.ki.wVk = VK_MASK_NONE; inp[1].u.ki.dwFlags = KEYEVENTF_KEYUP; inp[1].u.ki.dwExtraInfo = AITHER_EXTRA;
         SendInput(2, inp, Marshal.SizeOf(typeof(INPUT)));
     }
 
@@ -244,31 +270,17 @@ internal static class DeskMouseHook
     private static void SendMouseClick(uint downFlag, uint upFlag, uint mouseData)
     {
         var inp = new INPUT[2];
-        inp[0].type = INPUT_MOUSE;
-        inp[0].u.mi.dwFlags = downFlag;
-        inp[0].u.mi.mouseData = mouseData;
-        inp[0].u.mi.dwExtraInfo = AITHER_EXTRA;
-        inp[1].type = INPUT_MOUSE;
-        inp[1].u.mi.dwFlags = upFlag;
-        inp[1].u.mi.mouseData = mouseData;
-        inp[1].u.mi.dwExtraInfo = AITHER_EXTRA;
+        inp[0].type = INPUT_MOUSE; inp[0].u.mi.dwFlags = downFlag; inp[0].u.mi.mouseData = mouseData; inp[0].u.mi.dwExtraInfo = AITHER_EXTRA;
+        inp[1].type = INPUT_MOUSE; inp[1].u.mi.dwFlags = upFlag; inp[1].u.mi.mouseData = mouseData; inp[1].u.mi.dwExtraInfo = AITHER_EXTRA;
         SendInput(2, inp, Marshal.SizeOf(typeof(INPUT)));
     }
 
     private static void SendCtrlWheel(int delta)
     {
         var inp = new INPUT[3];
-        inp[0].type = INPUT_KEYBOARD;
-        inp[0].u.ki.wVk = VK_CONTROL;
-        inp[0].u.ki.dwExtraInfo = AITHER_EXTRA;
-        inp[1].type = INPUT_MOUSE;
-        inp[1].u.mi.dwFlags = MOUSEEVENTF_WHEEL;
-        inp[1].u.mi.mouseData = unchecked((uint)delta);
-        inp[1].u.mi.dwExtraInfo = AITHER_EXTRA;
-        inp[2].type = INPUT_KEYBOARD;
-        inp[2].u.ki.wVk = VK_CONTROL;
-        inp[2].u.ki.dwFlags = KEYEVENTF_KEYUP;
-        inp[2].u.ki.dwExtraInfo = AITHER_EXTRA;
+        inp[0].type = INPUT_KEYBOARD; inp[0].u.ki.wVk = VK_CONTROL; inp[0].u.ki.dwExtraInfo = AITHER_EXTRA;
+        inp[1].type = INPUT_MOUSE; inp[1].u.mi.dwFlags = MOUSEEVENTF_WHEEL; inp[1].u.mi.mouseData = unchecked((uint)delta); inp[1].u.mi.dwExtraInfo = AITHER_EXTRA;
+        inp[2].type = INPUT_KEYBOARD; inp[2].u.ki.wVk = VK_CONTROL; inp[2].u.ki.dwFlags = KEYEVENTF_KEYUP; inp[2].u.ki.dwExtraInfo = AITHER_EXTRA;
         SendInput(3, inp, Marshal.SizeOf(typeof(INPUT)));
     }
 
@@ -276,19 +288,8 @@ internal static class DeskMouseHook
     {
         int n = vks.Length;
         var inp = new INPUT[n * 2];
-        for (int i = 0; i < n; i++)
-        {
-            inp[i].type = INPUT_KEYBOARD;
-            inp[i].u.ki.wVk = vks[i];
-            inp[i].u.ki.dwExtraInfo = AITHER_EXTRA;
-        }
-        for (int i = 0; i < n; i++)
-        {
-            inp[n + i].type = INPUT_KEYBOARD;
-            inp[n + i].u.ki.wVk = vks[n - 1 - i];
-            inp[n + i].u.ki.dwFlags = KEYEVENTF_KEYUP;
-            inp[n + i].u.ki.dwExtraInfo = AITHER_EXTRA;
-        }
+        for (int i = 0; i < n; i++) { inp[i].type = INPUT_KEYBOARD; inp[i].u.ki.wVk = vks[i]; inp[i].u.ki.dwExtraInfo = AITHER_EXTRA; }
+        for (int i = 0; i < n; i++) { inp[n + i].type = INPUT_KEYBOARD; inp[n + i].u.ki.wVk = vks[n - 1 - i]; inp[n + i].u.ki.dwFlags = KEYEVENTF_KEYUP; inp[n + i].u.ki.dwExtraInfo = AITHER_EXTRA; }
         SendInput((uint)inp.Length, inp, Marshal.SizeOf(typeof(INPUT)));
     }
 
@@ -306,11 +307,7 @@ internal static class DeskMouseHook
         while (true)
         {
             string line;
-            if (OutQueue.TryDequeue(out line))
-            {
-                stdout.WriteLine(line);
-                stdout.Flush();
-            }
+            if (OutQueue.TryDequeue(out line)) { stdout.WriteLine(line); stdout.Flush(); }
             else Thread.Sleep(5);
         }
     }
@@ -328,8 +325,7 @@ internal static class DeskMouseHook
         if (listView == IntPtr.Zero) return false;
         var client = screenPoint;
         if (!ScreenToClient(listView, ref client)) return false;
-        var hit = new LVHITTESTINFO();
-        hit.pt = client;
+        var hit = new LVHITTESTINFO(); hit.pt = client;
         SendMessage(listView, LVM_HITTEST, IntPtr.Zero, ref hit);
         return hit.iItem >= 0;
     }
@@ -351,6 +347,17 @@ internal static class DeskMouseHook
         return false;
     }
 
+    private static IntPtr DraggableWindowAt(POINT p)
+    {
+        IntPtr h = WindowFromPoint(p);
+        if (h == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr root = GetAncestor(h, GA_ROOT);
+        if (root == IntPtr.Zero) return IntPtr.Zero;
+        string cls = ClassOf(root);
+        if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return IntPtr.Zero;
+        return root;
+    }
+
     private static void SetMode(int nextMode)
     {
         _mode = nextMode;
@@ -370,6 +377,83 @@ internal static class DeskMouseHook
         Emit("{\"type\":\"hand\",\"gesture\":\"scroll_axis\",\"axis\":\"" + (_horizScrollLock ? "horizontal" : "vertical") + "\"}");
     }
 
+    private static void BeginOrUpgradeChord(int fingers, POINT pt)
+    {
+        _superDragKind = 0;
+        _midPanMode = false;
+        if (!_chordActive)
+        {
+            _chordActive = true;
+            _chordWheelUsed = false;
+            _chordSuper = _lwinDown || _rwinDown;
+            if (_chordSuper) { _winChorded = true; SendMaskKeySync(); }
+            _chordMaxFingers = fingers;
+            _chordStart = pt;
+            _chordStartTick = Environment.TickCount;
+        }
+        else if (fingers > _chordMaxFingers)
+        {
+            _chordMaxFingers = fingers;
+            if (_lwinDown || _rwinDown) { _chordSuper = true; _winChorded = true; }
+        }
+    }
+
+    private static void FinishChordIfDone(POINT pt)
+    {
+        if (!_chordActive) return;
+        // Wait until core L+R pair is released
+        if (_lDown || _rDown) return;
+        int fingers = _chordMaxFingers;
+        bool sup = _chordSuper;
+        bool wheelUsed = _chordWheelUsed;
+        int dx = pt.X - _chordStart.X;
+        int dy = pt.Y - _chordStart.Y;
+        int durMs = unchecked(Environment.TickCount - (int)_chordStartTick);
+
+        _chordActive = false;
+        _chordMaxFingers = 0;
+        _chordWheelUsed = false;
+        _chordSuper = false;
+
+        if (wheelUsed) return;
+
+        string dir = "";
+        if (Math.Abs(dx) >= SWIPE_THRESHOLD && Math.Abs(dx) >= Math.Abs(dy))
+            dir = dx > 0 ? "right" : "left";
+        else if (Math.Abs(dy) >= SWIPE_THRESHOLD && Math.Abs(dy) > Math.Abs(dx))
+            dir = dy < 0 ? "up" : "down";
+        else if (durMs >= HOLD_MS)
+            dir = "hold";
+        else
+            return;
+
+        string prefix = sup ? "super_" : "";
+        string gest = prefix + fingers + "f_" + dir;
+
+        // Native OS keystrokes for zero-latency window/desktop/app actions (awnix0 parity)
+        if (!sup && fingers == 2)
+        {
+            if (dir == "right") EnqueueInput(() => SendKeyCombo(VK_MENU, VK_TAB));
+            else if (dir == "left") EnqueueInput(() => SendKeyCombo(VK_MENU, VK_SHIFT_U, VK_TAB));
+        }
+        else if (sup && fingers == 2)
+        {
+            if (dir == "left") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_LEFT));
+            else if (dir == "right") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_RIGHT));
+            else if (dir == "up") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_UP));
+            else if (dir == "down") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN));
+        }
+        else if (!sup && fingers == 3)
+        {
+            if (dir == "right") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_RIGHT));
+            else if (dir == "left") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_LEFT));
+            else if (dir == "up") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_UP));
+            else if (dir == "down") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN));
+        }
+
+        Emit("{\"type\":\"hand\",\"gesture\":\"" + gest + "\"}");
+    }
+
     // ------------------------------------------------------------------------
     // WH_KEYBOARD_LL: Super tap suppression/rebind + Super+Space + Alt+Space
     // ------------------------------------------------------------------------
@@ -378,10 +462,7 @@ internal static class DeskMouseHook
         if (nCode >= 0)
         {
             var kb = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-            if (kb.dwExtraInfo == AITHER_EXTRA)
-            {
-                return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
-            }
+            if (kb.dwExtraInfo == AITHER_EXTRA) return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
 
             int msg = wParam.ToInt32();
             bool isDown = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
@@ -395,14 +476,8 @@ internal static class DeskMouseHook
             {
                 if (isDown)
                 {
-                    if (vk == VK_LWIN_U)
-                    {
-                        if (!_lwinDown) { _lwinDown = true; _winChorded = false; _winShiftAtDown = shift; }
-                    }
-                    else
-                    {
-                        if (!_rwinDown) { _rwinDown = true; _winChorded = false; _winShiftAtDown = shift; }
-                    }
+                    if (vk == VK_LWIN_U) { if (!_lwinDown) { _lwinDown = true; _winChorded = false; _winShiftAtDown = shift; } }
+                    else { if (!_rwinDown) { _rwinDown = true; _winChorded = false; _winShiftAtDown = shift; } }
                 }
                 else if (isUp)
                 {
@@ -412,7 +487,6 @@ internal static class DeskMouseHook
                     string sa = _superAction;
                     if (wasDown && !anyWin && !_winChorded && !_winShiftAtDown && !shift && !ctrl && !alt && sa != "windows")
                     {
-                        // Mask key prevents Windows 11 Start Menu while keeping Win+L/E/Arrow chords intact!
                         SendMaskKeySync();
                         Emit("{\"type\":\"key\",\"combo\":\"super_tap\",\"action\":\"" + sa + "\"}");
                     }
@@ -421,294 +495,305 @@ internal static class DeskMouseHook
             }
 
             bool winHeld = _lwinDown || _rwinDown;
-
             if (vk == VK_SPACE)
             {
-                if (isUp && _swallowSpaceUp)
-                {
-                    _swallowSpaceUp = false;
-                    return (IntPtr)1;
-                }
+                if (isUp && _swallowSpaceUp) { _swallowSpaceUp = false; return (IntPtr)1; }
                 if (isDown)
                 {
                     if (winHeld && _superSpaceAction != "off")
                     {
-                        _winChorded = true;
-                        _swallowSpaceUp = true;
-                        SendMaskKeySync();
+                        _winChorded = true; _swallowSpaceUp = true; SendMaskKeySync();
                         Emit("{\"type\":\"key\",\"combo\":\"super_space\",\"action\":\"" + _superSpaceAction + "\"}");
                         return (IntPtr)1;
                     }
                     if (alt && !ctrl && !winHeld && _altSpaceAction != "off")
                     {
-                        _swallowSpaceUp = true;
-                        // Mask Alt so legacy Win32 window system menu never pops up on Alt release
-                        SendMaskKeySync();
+                        _swallowSpaceUp = true; SendMaskKeySync();
                         Emit("{\"type\":\"key\",\"combo\":\"alt_space\",\"action\":\"" + _altSpaceAction + "\"}");
                         return (IntPtr)1;
                     }
                 }
             }
-
-            if (isDown && winHeld && vk != VK_MASK_NONE)
-            {
-                _winChorded = true;
-            }
+            if (isDown && winHeld && vk != VK_MASK_NONE) _winChorded = true;
         }
         return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
     }
 
     // ------------------------------------------------------------------------
-    // WH_MOUSE_LL: Empty desktop right-click + 3-mode Held-Chord Mouse Hand
+    // WH_MOUSE_LL: 2F (L+R), 3F (L+R+M), 4F (L+R+M+M4), Super+Mouse, M4+M5
     // ------------------------------------------------------------------------
     private static IntPtr MouseHookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode >= 0)
         {
             var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-            if (info.dwExtraInfo == AITHER_EXTRA)
-            {
-                return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
-            }
+            if (info.dwExtraInfo == AITHER_EXTRA) return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
 
             int msg = wParam.ToInt32();
             bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            bool winHeld = _lwinDown || _rwinDown;
             int mode = _mode;
 
-            // --- ALWAYS detect M4 + M5 chord (even in OFF mode!) so mode switching never locks out ---
+            // --- M4 / M5: ALWAYS detect M4+M5 mode cycle (even in OFF), and M4 joins 4F chord ---
             if (msg == WM_XBUTTONDOWN && !shift)
             {
                 int btn = (int)((info.mouseData >> 16) & 0xFFFF);
-                if (mode == 0)
+                if (btn == 1)
                 {
-                    // In OFF mode, only intercept if the OTHER thumb button is already physically held!
-                    bool otherHeld = (btn == 1)
-                        ? ((GetAsyncKeyState(VK_XBUTTON2_I) & 0x8000) != 0)
-                        : (btn == 2 && (GetAsyncKeyState(VK_XBUTTON1_I) & 0x8000) != 0);
-                    if (otherHeld)
+                    _x1Down = true;
+                    if (_x2Down || ((GetAsyncKeyState(VK_XBUTTON2_I) & 0x8000) != 0))
                     {
-                        if (btn == 1) _x1SwallowUp = true; else _x2SwallowUp = true;
-                        CycleMode();
+                        _swallowX1Up = true; _swallowX2Up = true; CycleMode(); return (IntPtr)1;
+                    }
+                    if (mode > 0 && _chordActive && _chordMaxFingers >= 3)
+                    {
+                        // 4th finger joined: L + R + M + M4 = 4F!
+                        BeginOrUpgradeChord(4, info.pt);
+                        _swallowX1Up = true;
                         return (IntPtr)1;
                     }
                     return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
                 }
-                if (btn == 1)
-                {
-                    _x1Down = true;
-                    _x1Used = false;
-                    _x1Start = info.pt;
-                    if (_x2Down)
-                    {
-                        _x1Used = true;
-                        _x2Used = true;
-                        CycleMode();
-                    }
-                    return (IntPtr)1;
-                }
                 if (btn == 2)
                 {
                     _x2Down = true;
-                    _x2Used = false;
-                    _x2Start = info.pt;
-                    if (_x1Down)
+                    if (_x1Down || ((GetAsyncKeyState(VK_XBUTTON1_I) & 0x8000) != 0))
                     {
-                        _x1Used = true;
-                        _x2Used = true;
-                        CycleMode();
+                        _swallowX1Up = true; _swallowX2Up = true; CycleMode(); return (IntPtr)1;
                     }
-                    return (IntPtr)1;
+                    return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
                 }
             }
             if (msg == WM_XBUTTONUP)
             {
                 int btn = (int)((info.mouseData >> 16) & 0xFFFF);
-                if (btn == 1 && _x1SwallowUp) { _x1SwallowUp = false; return (IntPtr)1; }
-                if (btn == 2 && _x2SwallowUp) { _x2SwallowUp = false; return (IntPtr)1; }
-                if (btn == 1 && _x1Down)
+                if (btn == 1) { _x1Down = false; if (_swallowX1Up) { _swallowX1Up = false; return (IntPtr)1; } }
+                if (btn == 2) { _x2Down = false; if (_swallowX2Up) { _swallowX2Up = false; return (IntPtr)1; } }
+            }
+
+            // --- Left button ---
+            if (msg == WM_LBUTTONDOWN)
+            {
+                _lDown = true;
+                if (mode > 0 && !shift)
                 {
-                    _x1Down = false;
-                    if (!_x1Used)
+                    if (_rDown)
                     {
-                        int dx = info.pt.X - _x1Start.X;
-                        int dy = info.pt.Y - _x1Start.Y;
-                        if (Math.Abs(dx) >= DRAG_DEADZONE && Math.Abs(dx) > Math.Abs(dy))
+                        // 2F chord started (Right was down, Left joined -> swallow Left + suppress Right menu!)
+                        _swallowLUp = true;
+                        _swallowRUp = true;
+                        BeginOrUpgradeChord(_mDown ? 3 : 2, info.pt);
+                        return (IntPtr)1;
+                    }
+                    if (winHeld)
+                    {
+                        IntPtr hw = DraggableWindowAt(info.pt);
+                        if (hw != IntPtr.Zero)
                         {
-                            if (dx > 0)
+                            _winChorded = true; SendMaskKeySync();
+                            if (IsZoomed(hw)) ShowWindow(hw, 9 /* SW_RESTORE */);
+                            RECT wr;
+                            if (GetWindowRect(hw, out wr))
                             {
-                                EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_RIGHT));
-                                Emit("{\"type\":\"hand\",\"gesture\":\"m4_right\"}");
+                                _superDragKind = 1; _superDragHwnd = hw; _superDragStartPt = info.pt; _superDragStartRect = wr;
+                                _swallowLUp = true;
+                                return (IntPtr)1;
                             }
-                            else
-                            {
-                                EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_LEFT));
-                                Emit("{\"type\":\"hand\",\"gesture\":\"m4_left\"}");
-                            }
-                        }
-                        else if (Math.Abs(dy) >= DRAG_DEADZONE && Math.Abs(dy) >= Math.Abs(dx))
-                        {
-                            Emit("{\"type\":\"hand\",\"gesture\":\"" + (dy < 0 ? "m4_up" : "m4_down") + "\"}");
-                        }
-                        else
-                        {
-                            EnqueueInput(() => SendMouseClick(MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON1));
                         }
                     }
+                }
+            }
+            if (msg == WM_LBUTTONUP)
+            {
+                _lDown = false;
+                if (_superDragKind == 1) _superDragKind = 0;
+                if (_chordActive) FinishChordIfDone(info.pt);
+                if (_swallowLUp) { _swallowLUp = false; return (IntPtr)1; }
+            }
+
+            // --- Right button ---
+            if (msg == WM_RBUTTONDOWN)
+            {
+                var watch = Stopwatch.StartNew();
+                bool emptyDesk = !shift && !_lDown && !winHeld && IsEmptyDesktop(info.pt);
+                watch.Stop();
+                double ms = watch.Elapsed.TotalMilliseconds;
+                lock (StatsLock) { _rights++; _calls++; _totalMs += ms; if (ms > _maxMs) _maxMs = ms; if (emptyDesk) _qualifying++; }
+                if (emptyDesk)
+                {
+                    _swallowRUp = true;
+                    Emit("{\"type\":\"right\",\"x\":" + info.pt.X + ",\"y\":" + info.pt.Y + "}");
                     return (IntPtr)1;
                 }
-                if (btn == 2 && _x2Down)
+                _rDown = true;
+                _rWheelUsed = false;
+                if (mode > 0 && !shift)
                 {
-                    _x2Down = false;
-                    if (!_x2Used)
+                    if (_lDown)
                     {
-                        int dx = info.pt.X - _x2Start.X;
-                        int dy = info.pt.Y - _x2Start.Y;
-                        if (Math.Abs(dx) >= DRAG_DEADZONE && Math.Abs(dx) > Math.Abs(dy))
+                        // 2F chord started (Left was down, Right joined -> swallow Right!)
+                        _swallowRUp = true;
+                        BeginOrUpgradeChord(_mDown ? 3 : 2, info.pt);
+                        return (IntPtr)1;
+                    }
+                    if (winHeld)
+                    {
+                        IntPtr hw = DraggableWindowAt(info.pt);
+                        if (hw != IntPtr.Zero)
                         {
-                            Emit("{\"type\":\"hand\",\"gesture\":\"" + (dx < 0 ? "m5_left" : "m5_right") + "\"}");
-                        }
-                        else if (Math.Abs(dy) >= DRAG_DEADZONE && Math.Abs(dy) >= Math.Abs(dx))
-                        {
-                            Emit("{\"type\":\"hand\",\"gesture\":\"" + (dy < 0 ? "m5_up" : "m5_down") + "\"}");
-                        }
-                        else
-                        {
-                            EnqueueInput(() => SendMouseClick(MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2));
+                            _winChorded = true; SendMaskKeySync();
+                            if (IsZoomed(hw)) ShowWindow(hw, 9);
+                            RECT wr;
+                            if (GetWindowRect(hw, out wr))
+                            {
+                                _superDragKind = 2; _superDragHwnd = hw; _superDragStartPt = info.pt; _superDragStartRect = wr;
+                                _swallowRUp = true;
+                                return (IntPtr)1;
+                            }
                         }
                     }
+                }
+            }
+            if (msg == WM_RBUTTONUP)
+            {
+                _rDown = false;
+                if (_superDragKind == 2) _superDragKind = 0;
+                bool wasChord = _chordActive;
+                if (_chordActive) FinishChordIfDone(info.pt);
+                if (_swallowRUp || wasChord || _rWheelUsed)
+                {
+                    _swallowRUp = false;
+                    _rWheelUsed = false;
                     return (IntPtr)1;
                 }
             }
 
-            // --- Middle button ---
-            if (msg == WM_MBUTTONDOWN && mode > 0 && !shift)
+            // --- Middle button: joins 3F chord (L+R+M), OR standalone 2D pan / Touchpad axis toggle ---
+            if (msg == WM_MBUTTONDOWN)
             {
-                _midDown = true;
-                _midUsed = false;
-                _midStart = info.pt;
-                _midLast = info.pt;
-                _midAccX = 0;
-                _midAccY = 0;
-                return (IntPtr)1;
-            }
-            if (msg == WM_MBUTTONUP && _midDown)
-            {
-                _midDown = false;
-                if (!_midUsed)
+                _mDown = true;
+                if (mode > 0 && !shift)
                 {
-                    if (mode == 2) ToggleHorizAxis();
-                    else EnqueueInput(() => SendMouseClick(MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0));
-                }
-                return (IntPtr)1;
-            }
-
-            // --- Middle-Hold + Drag = 2-Finger Trackpad 2D Pan ---
-            if (msg == WM_MOUSEMOVE && _midDown && mode > 0)
-            {
-                int dx = info.pt.X - _midLast.X;
-                int dy = info.pt.Y - _midLast.Y;
-                _midLast = info.pt;
-                _midAccX += dx;
-                _midAccY += dy;
-                if (!_midUsed && (Math.Abs(info.pt.X - _midStart.X) >= PAN_DEADZONE || Math.Abs(info.pt.Y - _midStart.Y) >= PAN_DEADZONE))
-                {
-                    _midUsed = true;
-                }
-                if (_midUsed)
-                {
-                    if (Math.Abs(_midAccX) >= PAN_STEP_PX)
+                    if (_chordActive || (_lDown && _rDown))
                     {
-                        int ticks = _midAccX / PAN_STEP_PX;
-                        _midAccX -= ticks * PAN_STEP_PX;
-                        int hd = ticks * 120;
-                        EnqueueInput(() => SendMouseWheel(true, hd));
+                        BeginOrUpgradeChord(_x1Down ? 4 : 3, info.pt);
+                        _swallowMUp = true;
+                        return (IntPtr)1;
                     }
-                    if (Math.Abs(_midAccY) >= PAN_STEP_PX)
+                    _midPanMode = true; _midPanUsed = false;
+                    _midStart = info.pt; _midLast = info.pt; _midAccX = 0; _midAccY = 0;
+                    _swallowMUp = true;
+                    return (IntPtr)1;
+                }
+            }
+            if (msg == WM_MBUTTONUP)
+            {
+                _mDown = false;
+                if (_midPanMode)
+                {
+                    _midPanMode = false;
+                    if (!_midPanUsed)
                     {
-                        int ticks = _midAccY / PAN_STEP_PX;
-                        _midAccY -= ticks * PAN_STEP_PX;
-                        int vd = -ticks * 120;
-                        EnqueueInput(() => SendMouseWheel(false, vd));
+                        if (mode == 2) ToggleHorizAxis();
+                        else EnqueueInput(() => SendMouseClick(MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0));
                     }
                 }
-                return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+                if (_swallowMUp) { _swallowMUp = false; return (IntPtr)1; }
             }
 
-            // --- Wheel chords ---
+            // --- Mouse Move: Super+1F Move/Resize, OR Middle-hold 2D pan ---
+            if (msg == WM_MOUSEMOVE)
+            {
+                if (_superDragKind > 0 && _superDragHwnd != IntPtr.Zero)
+                {
+                    int dx = info.pt.X - _superDragStartPt.X;
+                    int dy = info.pt.Y - _superDragStartPt.Y;
+                    IntPtr hw = _superDragHwnd;
+                    RECT r0 = _superDragStartRect;
+                    int kind = _superDragKind;
+                    EnqueueInput(() => {
+                        if (kind == 1)
+                            SetWindowPos(hw, IntPtr.Zero, r0.L + dx, r0.T + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        else
+                        {
+                            int nw = Math.Max(320, (r0.R - r0.L) + dx);
+                            int nh = Math.Max(220, (r0.B - r0.T) + dy);
+                            SetWindowPos(hw, IntPtr.Zero, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                    });
+                }
+                else if (_midPanMode && mode > 0)
+                {
+                    int dx = info.pt.X - _midLast.X;
+                    int dy = info.pt.Y - _midLast.Y;
+                    _midLast = info.pt;
+                    _midAccX += dx; _midAccY += dy;
+                    if (!_midPanUsed && (Math.Abs(info.pt.X - _midStart.X) >= PAN_DEADZONE || Math.Abs(info.pt.Y - _midStart.Y) >= PAN_DEADZONE))
+                        _midPanUsed = true;
+                    if (_midPanUsed)
+                    {
+                        if (Math.Abs(_midAccX) >= PAN_STEP_PX)
+                        {
+                            int ticks = _midAccX / PAN_STEP_PX; _midAccX -= ticks * PAN_STEP_PX;
+                            int hd = ticks * 120; EnqueueInput(() => SendMouseWheel(true, hd));
+                        }
+                        if (Math.Abs(_midAccY) >= PAN_STEP_PX)
+                        {
+                            int ticks = _midAccY / PAN_STEP_PX; _midAccY -= ticks * PAN_STEP_PX;
+                            int vd = -ticks * 120; EnqueueInput(() => SendMouseWheel(false, vd));
+                        }
+                    }
+                }
+            }
+
+            // --- Wheel: 2F/3F/4F wheel chords, Super+Wheel, Right+Wheel horizontal scroll, Touchpad lock ---
             if (msg == WM_MOUSEWHEEL && mode > 0 && !shift)
             {
                 int delta = (short)((info.mouseData >> 16) & 0xFFFF);
                 if (delta != 0)
                 {
-                    if (_midDown)
+                    if (_chordActive)
                     {
-                        _midUsed = true;
-                        int hd = -delta;
-                        EnqueueInput(() => SendMouseWheel(true, hd));
+                        _chordWheelUsed = true;
+                        if (_chordSuper && _chordMaxFingers == 2)
+                        {
+                            ushort vk = delta > 0 ? VK_VOLUME_UP : VK_VOLUME_DOWN;
+                            EnqueueInput(() => SendKeyCombo(vk));
+                        }
+                        else if (_chordMaxFingers == 2)
+                        {
+                            int zd = delta; EnqueueInput(() => SendCtrlWheel(zd));
+                        }
+                        else
+                        {
+                            Emit("{\"type\":\"hand\",\"gesture\":\"3f_wheel\",\"delta\":" + (delta > 0 ? "-1" : "1") + "}");
+                        }
+                        return (IntPtr)1;
+                    }
+                    if (winHeld)
+                    {
+                        _winChorded = true; SendMaskKeySync();
+                        if (delta > 0) EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_LEFT));
+                        else EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_RIGHT));
                         return (IntPtr)1;
                     }
                     if (_rDown)
                     {
-                        _rChorded = true;
-                        int hd = -delta;
-                        EnqueueInput(() => SendMouseWheel(true, hd));
+                        _rWheelUsed = true;
+                        int hd = -delta; EnqueueInput(() => SendMouseWheel(true, hd));
                         return (IntPtr)1;
                     }
-                    if (_x1Down)
+                    if (_midPanMode)
                     {
-                        _x1Used = true;
-                        Emit("{\"type\":\"hand\",\"gesture\":\"m4_wheel\",\"delta\":" + (delta > 0 ? "-1" : "1") + "}");
-                        return (IntPtr)1;
-                    }
-                    if (_x2Down)
-                    {
-                        _x2Used = true;
-                        int zd = delta;
-                        EnqueueInput(() => SendCtrlWheel(zd));
+                        _midPanUsed = true;
+                        int hd = -delta; EnqueueInput(() => SendMouseWheel(true, hd));
                         return (IntPtr)1;
                     }
                     if (mode == 2 && _horizScrollLock)
                     {
-                        int hd = -delta;
-                        EnqueueInput(() => SendMouseWheel(true, hd));
+                        int hd = -delta; EnqueueInput(() => SendMouseWheel(true, hd));
                         return (IntPtr)1;
                     }
-                }
-            }
-
-            // --- Right-click ---
-            if (msg == WM_RBUTTONUP)
-            {
-                bool wasChord = _rChorded;
-                _rDown = false;
-                _rChorded = false;
-                if (_swallowRightUp) { _swallowRightUp = false; return (IntPtr)1; }
-                if (wasChord) return (IntPtr)1;
-            }
-            if (msg == WM_RBUTTONDOWN)
-            {
-                var watch = Stopwatch.StartNew();
-                bool ours = !shift && IsEmptyDesktop(info.pt);
-                watch.Stop();
-                double ms = watch.Elapsed.TotalMilliseconds;
-                lock (StatsLock)
-                {
-                    _rights++;
-                    _calls++;
-                    _totalMs += ms;
-                    if (ms > _maxMs) _maxMs = ms;
-                    if (ours) _qualifying++;
-                }
-                if (ours)
-                {
-                    _swallowRightUp = true;
-                    Emit("{\"type\":\"right\",\"x\":" + info.pt.X + ",\"y\":" + info.pt.Y + "}");
-                    return (IntPtr)1;
-                }
-                if (mode > 0 && !shift)
-                {
-                    _rDown = true;
-                    _rChorded = false;
                 }
             }
         }
@@ -718,14 +803,7 @@ internal static class DeskMouseHook
     private static string StatsJson()
     {
         double avg, max; long rights, qualifying, calls;
-        lock (StatsLock)
-        {
-            avg = _calls > 0 ? _totalMs / _calls : 0;
-            max = _maxMs;
-            rights = _rights;
-            qualifying = _qualifying;
-            calls = _calls;
-        }
+        lock (StatsLock) { avg = _calls > 0 ? _totalMs / _calls : 0; max = _maxMs; rights = _rights; qualifying = _qualifying; calls = _calls; }
         double cpuMs = Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds;
         return "{\"type\":\"stats\",\"rights\":" + rights + ",\"qualifying\":" + qualifying
             + ",\"calls\":" + calls + ",\"mode\":\"" + ModeName(_mode) + "\""
@@ -751,40 +829,21 @@ internal static class DeskMouseHook
                 else if (what == "mode off" || what == "hand off") SetMode(0);
                 else if (what == "mode cycle") CycleMode();
                 else if (what == "axis toggle") ToggleHorizAxis();
-                else if (what.StartsWith("super "))
-                {
-                    string v = what.Substring(6).Trim();
-                    if (v == "palette" || v == "radial" || v == "disabled" || v == "windows") _superAction = v;
-                }
-                else if (what.StartsWith("super_space "))
-                {
-                    string v = what.Substring(12).Trim();
-                    if (v == "palette" || v == "radial" || v == "off") _superSpaceAction = v;
-                }
-                else if (what.StartsWith("alt_space "))
-                {
-                    string v = what.Substring(10).Trim();
-                    if (v == "radial" || v == "palette" || v == "off") _altSpaceAction = v;
-                }
+                else if (what.StartsWith("super ")) { string v = what.Substring(6).Trim(); if (v == "palette" || v == "radial" || v == "disabled" || v == "windows") _superAction = v; }
+                else if (what.StartsWith("super_space ")) { string v = what.Substring(12).Trim(); if (v == "palette" || v == "radial" || v == "off") _superSpaceAction = v; }
+                else if (what.StartsWith("alt_space ")) { string v = what.Substring(10).Trim(); if (v == "radial" || v == "palette" || v == "off") _altSpaceAction = v; }
                 else if (what.StartsWith("probe "))
                 {
-                    string[] parts = what.Split(' ');
-                    int px, py;
+                    string[] parts = what.Split(' '); int px, py;
                     if (parts.Length >= 3 && int.TryParse(parts[1], out px) && int.TryParse(parts[2], out py))
                     {
                         var pt = new POINT(); pt.X = px; pt.Y = py;
-                        IntPtr h = WindowFromPoint(pt);
-                        string cls = ClassOf(h);
-                        Emit("{\"type\":\"probe\",\"x\":" + px + ",\"y\":" + py
-                            + ",\"class\":\"" + cls.Replace("\"", "'") + "\",\"empty\":" + (IsEmptyDesktop(pt) ? "true" : "false") + "}");
+                        IntPtr h = WindowFromPoint(pt); string cls = ClassOf(h);
+                        Emit("{\"type\":\"probe\",\"x\":" + px + ",\"y\":" + py + ",\"class\":\"" + cls.Replace("\"", "'") + "\",\"empty\":" + (IsEmptyDesktop(pt) ? "true" : "false") + "}");
                     }
                     else Emit("{\"type\":\"error\",\"error\":\"probe needs x y\"}");
                 }
-                else if (what == "quit")
-                {
-                    PostThreadMessage(threadId, 0x0012 /* WM_QUIT */, IntPtr.Zero, IntPtr.Zero);
-                    return;
-                }
+                else if (what == "quit") { PostThreadMessage(threadId, 0x0012, IntPtr.Zero, IntPtr.Zero); return; }
             }
         }
         catch { }
@@ -794,35 +853,18 @@ internal static class DeskMouseHook
     {
         try
         {
-            var writer = new Thread(WriterLoop);
-            writer.IsBackground = true;
-            writer.Start();
-
-            var inputWorker = new Thread(InputWorkerLoop);
-            inputWorker.IsBackground = true;
-            inputWorker.Start();
-
+            var writer = new Thread(WriterLoop); writer.IsBackground = true; writer.Start();
+            var inputWorker = new Thread(InputWorkerLoop); inputWorker.IsBackground = true; inputWorker.Start();
             _mouseProc = MouseHookProc;
             _kbdProc = KeyboardHookProc;
             IntPtr mHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, IntPtr.Zero, 0);
-            if (mHook == IntPtr.Zero)
-            {
-                Emit("{\"type\":\"error\",\"error\":\"the mouse hook was refused\"}");
-                FlushQueue();
-                return 2;
-            }
+            if (mHook == IntPtr.Zero) { Emit("{\"type\":\"error\",\"error\":\"the mouse hook was refused\"}"); FlushQueue(); return 2; }
             IntPtr kHook = SetWindowsHookEx(WH_KEYBOARD_LL, _kbdProc, IntPtr.Zero, 0);
             uint mainThread = GetCurrentThreadId();
-            var reader = new Thread(delegate() { StdinLoop(mainThread); });
-            reader.IsBackground = true;
-            reader.Start();
+            var reader = new Thread(delegate() { StdinLoop(mainThread); }); reader.IsBackground = true; reader.Start();
             Emit("{\"type\":\"ready\",\"mode\":\"browse\",\"keyboard\":" + (kHook != IntPtr.Zero ? "true" : "false") + "}");
             MSG msg;
-            while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
-            {
-                TranslateMessage(ref msg);
-                DispatchMessage(ref msg);
-            }
+            while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref msg); DispatchMessage(ref msg); }
             if (kHook != IntPtr.Zero) UnhookWindowsHookEx(kHook);
             UnhookWindowsHookEx(mHook);
             FlushQueue();

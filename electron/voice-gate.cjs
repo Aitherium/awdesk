@@ -177,6 +177,8 @@ function assessVoice({
   speakerId = null,
   ownerSpeakerId = null,
   pcPlaying = false,
+  explicitGesture = false,
+  cardOptionMatched = false,
 } = {}) {
   const raw = normalize(text);
   const prov = PROVENANCES.includes(provenance) ? provenance : "unknown";
@@ -192,10 +194,14 @@ function assessVoice({
   // 1. Explicit trigger / direct address. The always-open microphone has no
   //    owner gesture behind a sentence, so its words must name the desk (or a
   //    speaker id must prove the owner is talking).
+  //    When the owner explicitly pressed Push-To-Talk / "Answer by voice"
+  //    (explicitGesture) or spoke a direct option match on an active card while
+  //    no PC audio is playing (cardOptionMatched), let the card answer through.
+  const cardDirectOk = Boolean(explicitGesture || (cardOptionMatched && !pcPlaying));
   if (prov === "open-mic" && !addressed && !ownerVoice) {
     reasons.push("open microphone needs a wake word or a direct address");
   }
-  if (prov === "card-answer" && !addressed && !ownerVoice) {
+  if (prov === "card-answer" && !addressed && !ownerVoice && !cardDirectOk) {
     reasons.push("a spoken card answer needs a direct address");
   }
   if (prov === "unknown" && !addressed) {
