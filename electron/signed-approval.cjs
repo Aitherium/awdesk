@@ -224,29 +224,31 @@ function page(title, body) {
 <title>${escapeHtml(title)}</title><style>${PAGE_STYLE}</style></head><body><main>${body}</main></body></html>`;
 }
 
-/** The local page shown BEFORE the portal and its Windows Hello prompt. */
+const AUTH_LABEL = process.platform === "win32" ? "Windows Hello" : "Passkey";
+
+/** The local page shown BEFORE the portal and its passkey prompt. */
 function summaryPageHtml(summary) {
   const s = summary || { available: false };
   if (!s.available) {
-    return page("Approve with Windows Hello", `<h1>The desk cannot show what this approves</h1>
-<div class="card warn"><p>The card${s.id ? ` <code>${escapeHtml(s.id)}</code>` : ""} could not be read, so there is no summary of what approving it would do. The desk will not send you to Windows Hello to approve something blind.</p>
+    return page(`Approve with ${AUTH_LABEL}`, `<h1>The desk cannot show what this approves</h1>
+<div class="card warn"><p>The card${s.id ? ` <code>${escapeHtml(s.id)}</code>` : ""} could not be read, so there is no summary of what approving it would do. The desk will not send you to ${AUTH_LABEL} to approve something blind.</p>
 <p>Nothing was approved. Open the card again once it shows on the desk.</p></div>
 <div class="row"><a class="btn" href="${DESK_ACTION_ORIGIN}/close">Close</a></div>`);
   }
   const actions = s.actions.length
     ? `<ul>${s.actions.map((a) => `<li>${escapeHtml(a)}</li>`).join("")}</ul>`
     : "<p>The card lists no separate actions; approving answers it with your choice.</p>";
-  return page("Approve with Windows Hello", `<h1>${escapeHtml(s.title)}</h1>
+  return page(`Approve with ${AUTH_LABEL}`, `<h1>${escapeHtml(s.title)}</h1>
 ${s.summary ? `<p>${escapeHtml(s.summary).replace(/\n/g, "<br>")}</p>` : ""}
 <div class="card"><h2>What it will run</h2>${actions}</div>
 <div class="card"><h2>If you approve (${escapeHtml(s.approveLabel)})</h2>
-<p>Windows Hello confirms it is you, Aitherium records a signed answer, and then: ${escapeHtml(s.onApprove || "the card's action runs")}. The card closes on the desk once the answer lands.</p></div>
+<p>${AUTH_LABEL} confirms it is you, Aitherium records a signed answer, and then: ${escapeHtml(s.onApprove || "the card's action runs")}. The card closes on the desk once the answer lands.</p></div>
 <div class="card"><h2>If you reject (${escapeHtml(s.rejectLabel)})</h2>
-<p>${escapeHtml(s.onReject)}. Rejecting needs no Windows Hello: close this window and choose ${escapeHtml(s.rejectLabel)} on the card.</p></div>
+<p>${escapeHtml(s.onReject)}. Rejecting needs no ${AUTH_LABEL}: close this window and choose ${escapeHtml(s.rejectLabel)} on the card.</p></div>
 <div class="row"><a class="btn primary" href="${DESK_ACTION_ORIGIN}/browser">Approve in Browser (Passkey)</a>
-<a class="btn" href="${DESK_ACTION_ORIGIN}/continue">In-Window Windows Hello</a>
+<a class="btn" href="${DESK_ACTION_ORIGIN}/continue">In-Window ${AUTH_LABEL}</a>
 <a class="btn" href="${DESK_ACTION_ORIGIN}/close">Cancel</a></div>
-<p>Nothing is approved until Windows Hello succeeds on the next page.</p>`);
+<p>Nothing is approved until ${AUTH_LABEL} succeeds on the next page.</p>`);
 }
 
 /** The local page shown when the portal did not render. */
@@ -321,7 +323,7 @@ function openApproveWindow({
     alwaysOnTop: true,
     autoHideMenuBar: true,
     backgroundColor: "#050507",
-    title: "Approve with Windows Hello",
+    title: `Approve with ${AUTH_LABEL}`,
     ...(parent && !parent.isDestroyed?.() ? { parent } : {}),
     webPreferences: {
       partition: APPROVE_PARTITION,
