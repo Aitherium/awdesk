@@ -70,11 +70,18 @@
   }
   .mini-btn:hover { color: #FFF; border-color: #00E5FF; }
   .mid-scroll {
-    flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 7px;
+    flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 7px;
     padding-right: 2px;
   }
-  .mid-scroll::-webkit-scrollbar { width: 4px; }
+  .mid-scroll::-webkit-scrollbar { width: 4px; height: 0; }
   .mid-scroll::-webkit-scrollbar-thumb { background: #1E2738; border-radius: 4px; }
+  .todo-in {
+    width: 100%; padding: 6px 8px; border-radius: 7px; margin-top: 4px;
+    background: #080B12; border: 1px solid #1C2538; color: #E2E8F0;
+    font: 500 11px var(--font-sans, system-ui); outline: none;
+  }
+  .todo-in:focus { border-color: #38BDF8; }
+  .todo-in::placeholder { color: #64748B; }
   .sec-hdr {
     display: flex; align-items: center; justify-content: space-between;
     font-size: 10px; font-weight: 800; letter-spacing: 0.7px; color: #94A3B8;
@@ -83,7 +90,7 @@
   .sec-hdr .warn { color: #F59E0B; font-weight: 700; letter-spacing: 0; }
   .d-card {
     background: #0A0D14; border: 1px solid #1A2233; border-radius: 8px;
-    padding: 7px 8px; display: flex; flex-direction: column; gap: 4px;
+    padding: 7px 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow: hidden;
   }
   .d-card:hover { border-color: #2A3854; }
   .d-title {
@@ -170,8 +177,8 @@
       <div class="empty-sub">No pending decisions. Fleet nominal.</div>
     </div>
 
-    <div class="sec-hdr" style="margin-top:4px;padding-top:6px;border-top:1px solid #182032;">
-      <span>✦ EXPEDITIONS · RUNS</span>
+    <div class="sec-hdr" style="margin-top:4px;padding-top:6px;border-top:1px solid #182032;cursor:pointer;" data-cmd="app.expeditions" title="Open all Expeditions in Atlas PM">
+      <span>✦ EXPEDITIONS · RUNS ↗</span>
       <span class="ok" id="expCount">idle</span>
     </div>
     <div id="expList" style="display:flex;flex-direction:column;gap:5px;">
@@ -179,10 +186,11 @@
     </div>
 
     <div class="btn-row" style="margin-top:auto;padding-top:4px;">
-      <button class="mini-btn" style="flex:1" data-cmd="talk.toggle">🔊 Talk</button>
+      <button class="mini-btn" style="flex:1" data-cmd="talk.toggle">Read</button>
       <button class="mini-btn" style="flex:1" data-cmd="inbox.open">✓ Cards</button>
-      <button class="mini-btn" style="flex:1" data-cmd="app.mail">✉ Mail</button>
+      <button class="mini-btn" style="flex:1" data-cmd="app.mail">Mail</button>
     </div>
+    <input class="todo-in" id="quickTodo" placeholder="+ Quick to-do… (Enter)" />
   </div>
 
   <div class="tiles-2">
@@ -201,6 +209,19 @@
   const api = window.aitherShell || {};
   document.querySelectorAll("[data-cmd]").forEach((el) => {
     el.addEventListener("click", () => api.run?.(el.getAttribute("data-cmd")));
+  });
+  document.getElementById("quickTodo")?.addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    const inp = e.currentTarget;
+    const val = String(inp.value || "").trim();
+    if (!val) return;
+    inp.value = "";
+    try {
+      const prev = String((await api.loadNotes?.()) || "");
+      await api.saveNotes?.((prev ? prev.trimEnd() + "\n" : "") + "- [ ] " + val);
+      inp.placeholder = "✓ Added to notes";
+      setTimeout(() => { inp.placeholder = "+ Quick to-do… (Enter)"; }, 1800);
+    } catch {}
   });
   document.getElementById("miniHandle")?.addEventListener("click", () => api.run?.("shell.minimize-left"));
   api.onTab?.((tab) => {
@@ -284,14 +305,15 @@
       if (expEl && Array.isArray(exps) && exps.length > 0) {
         if (expCt) { expCt.className = "ok"; expCt.textContent = `${exps.length} tracked`; }
         expEl.innerHTML = "";
-        for (const item of exps.slice(0, 4)) {
+        for (const item of exps.slice(0, 6)) {
           const card = document.createElement("div");
           card.className = "d-card";
           card.style.cursor = "pointer";
+          card.title = item.url ? `Open ${item.title} in browser` : String(item.title || "");
           const title = document.createElement("div");
           title.className = "d-title";
           const dot = document.createElement("span");
-          dot.className = "d-dot exp";
+          dot.className = "d-dot" + (item.pending_gates > 0 ? "" : " exp");
           dot.textContent = "●";
           const tt = document.createElement("span");
           tt.textContent = String(item.title || item.id || "Run");
@@ -300,7 +322,11 @@
           sub.className = "d-sum";
           sub.textContent = `${item.status || "active"}${item.id ? " · " + item.id : ""}`;
           card.append(title, sub);
-          card.addEventListener("click", () => api.run?.(item.kind === "run" ? "terminal.open" : "inbox.open"));
+          card.addEventListener("click", () => {
+            if (item.url) api.run?.("expedition.open", item.url);
+            else if (item.kind === "run") api.run?.("terminal.open");
+            else api.run?.("inbox.open");
+          });
           expEl.appendChild(card);
         }
       } else if (expEl) {

@@ -79,6 +79,7 @@ internal static class DeskMouseHook
 
     private const uint INPUT_MOUSE = 0;
     private const uint INPUT_KEYBOARD = 1;
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
     private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
@@ -91,7 +92,7 @@ internal static class DeskMouseHook
 
     private static readonly IntPtr AITHER_EXTRA = new IntPtr(0x41495448);
 
-    private const int SWIPE_THRESHOLD = 52;
+    private const int SWIPE_THRESHOLD = 42;
     private const int HOLD_MS = 420;
     private const int HOLD_MAX_MOVE = 26;
     private const int PAN_DEADZONE = 14;
@@ -191,6 +192,8 @@ internal static class DeskMouseHook
     private static extern IntPtr DispatchMessage(ref MSG msg);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
     [DllImport("user32.dll")]
     private static extern bool PostThreadMessage(uint idThread, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
@@ -306,12 +309,35 @@ internal static class DeskMouseHook
         SendInput(3, inp, Marshal.SizeOf(typeof(INPUT)));
     }
 
+    private static bool IsExtendedKey(ushort vk)
+    {
+        return vk == VK_LEFT || vk == VK_UP || vk == VK_RIGHT || vk == VK_DOWN || vk == VK_LWIN || vk == 0x5C;
+    }
+
     private static void SendKeyCombo(params ushort[] vks)
     {
         int n = vks.Length;
         var inp = new INPUT[n * 2];
-        for (int i = 0; i < n; i++) { inp[i].type = INPUT_KEYBOARD; inp[i].u.ki.wVk = vks[i]; inp[i].u.ki.dwExtraInfo = AITHER_EXTRA; }
-        for (int i = 0; i < n; i++) { inp[n + i].type = INPUT_KEYBOARD; inp[n + i].u.ki.wVk = vks[n - 1 - i]; inp[n + i].u.ki.dwFlags = KEYEVENTF_KEYUP; inp[n + i].u.ki.dwExtraInfo = AITHER_EXTRA; }
+        for (int i = 0; i < n; i++)
+        {
+            ushort vk = vks[i];
+            uint ext = IsExtendedKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0u;
+            inp[i].type = INPUT_KEYBOARD;
+            inp[i].u.ki.wVk = vk;
+            inp[i].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+            inp[i].u.ki.dwFlags = ext;
+            inp[i].u.ki.dwExtraInfo = AITHER_EXTRA;
+        }
+        for (int i = 0; i < n; i++)
+        {
+            ushort vk = vks[n - 1 - i];
+            uint ext = IsExtendedKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0u;
+            inp[n + i].type = INPUT_KEYBOARD;
+            inp[n + i].u.ki.wVk = vk;
+            inp[n + i].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+            inp[n + i].u.ki.dwFlags = ext | KEYEVENTF_KEYUP;
+            inp[n + i].u.ki.dwExtraInfo = AITHER_EXTRA;
+        }
         SendInput((uint)inp.Length, inp, Marshal.SizeOf(typeof(INPUT)));
     }
 

@@ -279,10 +279,10 @@ function ensureDesktopRightHook() {
       if (g === "mode") {
         const m = String(ev.mode || "browse");
         const txt = m === "touchpad"
-          ? "🖐 Mouse Mode: TOUCHPAD (Mid-Click ↔/↕ · L+R=2F · L+R+M=3F · L+R+M+M4=4F)"
+          ? "Mouse Mode: TOUCHPAD (Mid-Click ↔/↕ · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
           : (m === "browse"
-            ? "🖱 Mouse Mode: BROWSE (Native clicks · L+R=2F · L+R+M=3F · L+R+M+M4=4F · Super+Drag)"
-            : "🖱 Mouse Mode: OFF (Pure Windows · M4+M5 to re-enable)");
+            ? "Mouse Mode: BROWSE (Native clicks · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
+            : "Mouse Mode: OFF (Pure Windows · M4+M5 to re-enable)");
         encasingShell.showBubble(txt, 2200);
         if (tray) refreshTrayMenu();
       } else if (g === "scroll_axis") {
