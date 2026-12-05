@@ -32,10 +32,16 @@
   }
   .win-x:hover { color: #FFF; border-color: #EF4444; }
   .body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.28fr 1fr; }
+  .body.rolodex-only { grid-template-columns: 1fr; }
   .left {
     display: flex; flex-direction: column; padding: 12px; gap: 10px;
     border-right: 1px solid #1A2233; min-height: 0;
   }
+  .rolodex-pane {
+    display: none; flex-direction: column; padding: 12px 14px; gap: 9px; min-height: 0;
+  }
+  .body.rolodex-only .left, .body.rolodex-only .right { display: none; }
+  .body.rolodex-only .rolodex-pane { display: flex; }
   .tabs { display: flex; align-items: center; gap: 6px; }
   .tab {
     all: unset; cursor: pointer; padding: 5px 10px; border-radius: 7px;
@@ -43,7 +49,8 @@
     background: #141926; border: 1px solid #222C42; white-space: nowrap;
   }
   .tab:hover { color: #F8FAFC; border-color: #38BDF8; }
-  .tab.on { color: #F59E0B; border-color: #0891B2; background: rgba(8,145,178,0.16); }
+  .tab.on { color: #00E5FF; border-color: #0891B2; background: rgba(8,145,178,0.18); }
+  .tab.rol-accent { color: #00E5FF; border-color: rgba(0,229,255,0.45); background: rgba(0,229,255,0.1); }
   .search-in {
     flex: 1; min-width: 120px; padding: 6px 10px; border-radius: 7px;
     background: #0A0D14; border: 1px solid #2A3A57; color: #F8FAFC;
@@ -76,6 +83,30 @@
     text-transform: uppercase; letter-spacing: 0.4px; flex: none;
   }
   .row .badge.exp { background: rgba(139,92,246,0.16); border-color: rgba(139,92,246,0.4); color: #C4B5FD; }
+  .row .badge.rol { background: rgba(0,229,255,0.14); border-color: rgba(0,229,255,0.42); color: #00E5FF; }
+  .rol-row {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px;
+    background: #0F141F; border: 1px solid #1E283D; cursor: pointer;
+  }
+  .rol-row:hover, .rol-row.sel { background: rgba(14,116,144,0.22); border-color: #00E5FF; }
+  .rol-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .rol-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+  .rol-btn {
+    all: unset; cursor: pointer; padding: 4px 8px; border-radius: 6px;
+    background: #161D2C; border: 1px solid #26334D; color: #CBD5E1; font-size: 11px; font-weight: 600;
+  }
+  .rol-btn:hover { border-color: #00E5FF; color: #FFF; }
+  .rol-btn.launch { color: #00E5FF; border-color: rgba(0,229,255,0.45); background: rgba(0,229,255,0.1); }
+  .rol-composer {
+    display: none; align-items: center; gap: 7px; padding: 8px 10px; border-radius: 8px;
+    background: #0B0F18; border: 1px solid #22304A;
+  }
+  .rol-composer.open { display: flex; }
+  .rol-sel {
+    padding: 6px 8px; border-radius: 7px; background: #0A0D14; border: 1px solid #2A3A57;
+    color: #F8FAFC; font-size: 11.5px; outline: none;
+  }
+  .sync-lbl { margin-left: auto; font: 600 10.5px/1 var(--font-mono, monospace); color: #34D399; }
   .right { display: flex; flex-direction: column; padding: 12px; gap: 10px; align-items: center; }
   .rtabs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
   .rtab {
@@ -122,14 +153,15 @@
 <body>
 <div class="frame">
   <div class="hdr">
-    <div class="hdr-l"><span>✦</span> Aither Launcher</div>
+    <div class="hdr-l"><span>✦</span> <span id="hdrTitle">Aither Launcher</span></div>
     <button class="win-x" id="closeBtn" title="Close (Esc)">×</button>
   </div>
-  <div class="body">
+  <div class="body" id="bodyGrid">
     <div class="left">
       <div class="tabs">
-        <button class="tab on" data-mode="all">Everything</button>
-        <input class="search-in" id="q" placeholder="Search apps, commands, expeditions…" autofocus />
+        <button class="tab on" id="tabSearch">Everything</button>
+        <input class="search-in" id="q" placeholder="Search Rolodex, apps, commands, expeditions…" autofocus />
+        <button class="tab rol-accent" id="tabRolodex">◈ Rolodex</button>
         <button class="tab" data-cmd="note.new">Notes</button>
         <button class="tab" data-cmd="input.dictate">Voice</button>
         <button class="tab" id="tabRing">Radial (Tab)</button>
@@ -138,11 +170,12 @@
       <div class="list-hdr" id="listHdr">QUICK CONTROLS</div>
       <div class="results" id="results"></div>
     </div>
+
     <div class="right" id="rightPane">
       <div class="rtabs">
         <button class="rtab on" data-ring="0">1 · Core</button>
         <button class="rtab" data-ring="1">2 · Desktop &amp; AI</button>
-        <button class="rtab" data-ring="2">3 · Apps &amp; Stage</button>
+        <button class="rtab" data-ring="2">3 · Apps &amp; Rolodex</button>
       </div>
       <div class="wheel-wrap" id="wheel">
         <div class="ring-bg"></div>
@@ -153,15 +186,47 @@
         </div>
       </div>
     </div>
+
+    <div class="rolodex-pane" id="rolodexPane">
+      <div class="tabs">
+        <button class="tab" id="rolBackBtn">← Launcher</button>
+        <input class="search-in" id="rolQ" placeholder="Filter your Rolodex — Enter or click Launch opens app/studio…" />
+        <button class="tab" id="rolAddBtn">+ Add Card</button>
+        <button class="tab" id="rolSyncBtn">↻ Sync</button>
+        <button class="tab rol-accent" id="rolWebBtn" title="Open Living Desktop Rolodex on aitherium.com">↗ Web Deck</button>
+      </div>
+      <div class="tabs" id="rolDeckTabs">
+        <button class="tab on" data-deck="favorites">★ Favorites</button>
+        <button class="tab" data-deck="all">All Cards</button>
+        <button class="tab" data-deck="Play">Play</button>
+        <button class="tab" data-deck="Create">Create</button>
+        <button class="tab" data-deck="Ops">Ops</button>
+        <button class="tab" data-deck="Custom">Custom</button>
+        <span class="sync-lbl" id="rolSyncLbl">● Syncing…</span>
+      </div>
+      <div class="rol-composer" id="rolComposer">
+        <input class="search-in" id="rolNewTitle" placeholder="Title (e.g. Local ComfyUI)" style="max-width:210px;" />
+        <input class="search-in" id="rolNewTarget" placeholder="https://... or app id (darkmatters, mediaforge, saga)" />
+        <select class="rol-sel" id="rolNewDeck">
+          <option value="Play">Play</option>
+          <option value="Create">Create</option>
+          <option value="Ops">Ops</option>
+          <option value="Custom" selected>Custom</option>
+        </select>
+        <button class="rol-btn launch" id="rolSaveBtn">Save Card</button>
+      </div>
+      <div class="results" id="rolResults"></div>
+    </div>
   </div>
   <div class="ftr">
-    <span>↑↓ move · Enter run · Tab cycle ring · Esc close</span>
-    <span>Scroll cycles rings · Click center to run</span>
+    <span id="ftrLeft">↑↓ move · Enter run · Tab cycle ring · Esc close</span>
+    <span id="ftrRight">Account-synced across Windows awdesk, Onyx Zero &amp; aitherium.com</span>
   </div>
 </div>
 <script>
 (() => {
   const api = window.aitherShell || {};
+  const params = new URLSearchParams(window.location.search);
   const SVG = {
     folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
     term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
@@ -178,37 +243,37 @@
   };
 
   const QUICK = [
+    { lb: "Rolodex", ic: "compass", cmd: "__rolodex", desc: "Account-synced Play, Create & Ops deck" },
+    { lb: "DarkMatters", ic: "sparkles", cmd: "app.darkmatters", desc: "The Lattice Realm — 3D RPG (local :8799 or fleet)" },
+    { lb: "Iris Media", ic: "sparkles", cmd: "app.mediaforge", desc: "Iris Media Studio — Image, Video, Characters & Audio (:8786)" },
+    { lb: "AitherOne", ic: "sparkles", cmd: "app.aitherone", desc: "Unified Office, Docs & Knowledge Workspace" },
+    { lb: "ArtCraft", ic: "eye", cmd: "app.artcraft", desc: "ArtCraft 2D/3D generative canvas" },
+    { lb: "Fusion", ic: "gear", cmd: "app.fusion", desc: "Fusion Center — Aither Router presets & tiers" },
+    { lb: "Saga", ic: "compass", cmd: "app.saga", desc: "Saga + World Studio (DarkMatter × Iris × Genie 4)" },
     { lb: "Strata", ic: "folder", cmd: "files.open", desc: "Open Windows Explorer / AitherStrata files" },
     { lb: "Terminal", ic: "term", cmd: "terminal.open", desc: "Launch Windows Terminal / awsh" },
     { lb: "Ask", ic: "chat", cmd: "shell.sidecar", desc: "Open awcopilot sidecar chat" },
     { lb: "Browser", ic: "globe", cmd: "console.open", desc: "Open AitherOS in Chromium + awcopilot" },
     { lb: "Decisions", ic: "clip", cmd: "inbox.open", desc: "Open live Decisions inbox in browser" },
     { lb: "Notes", ic: "edit", cmd: "note.new", desc: "Create quick scratch note" },
-    { lb: "Settings", ic: "gear", cmd: "settings.open", desc: "Open AitherOS & awsettings" },
     { lb: "Vision", ic: "eye", cmd: "snip.region", desc: "Freeze-frame Vision Snip" },
     { lb: "Dictate", ic: "mic", cmd: "input.dictate", desc: "AI voice dictation pill" },
-    { lb: "Music", ic: "music", cmd: "app.music", desc: "Open YouTube Music player" },
-    { lb: "Expeditions", ic: "compass", cmd: "app.expeditions", desc: "View all active Genesis expeditions" },
-    { lb: "AitherOne", ic: "sparkles", cmd: "app.aitherone", desc: "Unified Office, Docs & Knowledge Workspace" },
     { lb: "Mail", ic: "chat", cmd: "app.mail", desc: "Sovereign AitherMail inbox" },
-    { lb: "Relay", ic: "chat", cmd: "app.relay", desc: "AitherRelay #agents & #decisions" },
+    { lb: "Expeditions", ic: "compass", cmd: "app.expeditions", desc: "View all active Genesis expeditions" },
     { lb: "Pulse", ic: "sparkles", cmd: "app.pulse", desc: "Live Fleet Pulse telemetry" },
-    { lb: "MediaForge", ic: "sparkles", cmd: "app.mediaforge", desc: "MediaForge & Iris Studio" },
-    { lb: "ArtCraft", ic: "eye", cmd: "app.artcraft", desc: "ArtCraft generative canvas" },
     { lb: "Telemetry", ic: "gear", cmd: "shell.system", desc: "Local RTX 5090 VRAM & CPU HUD" },
-    { lb: "Auto-Hide", ic: "folder", cmd: "shell.autohide-left", desc: "Toggle Left Rail Auto-Hide" },
-    { lb: "Mouse Mode", ic: "gear", cmd: "shell.mouse-cycle", desc: "Cycle BROWSE / TOUCHPAD / OFF" },
+    { lb: "Settings", ic: "gear", cmd: "settings.open", desc: "Open AitherOS & awsettings" },
   ];
 
   const RINGS = [
     [
+      { lb: "Rolodex", ic: "compass", cmd: "__rolodex" },
       { lb: "Strata", ic: "folder", cmd: "files.open" },
       { lb: "Terminal", ic: "term", cmd: "terminal.open" },
       { lb: "Ask", ic: "chat", cmd: "shell.sidecar" },
       { lb: "Browser", ic: "globe", cmd: "console.open" },
       { lb: "Decisions", ic: "clip", cmd: "inbox.open" },
       { lb: "Notes", ic: "edit", cmd: "note.new" },
-      { lb: "Settings", ic: "gear", cmd: "settings.open" },
       { lb: "Vision", ic: "eye", cmd: "snip.region" },
     ],
     [
@@ -216,33 +281,63 @@
       { lb: "Expeditions", ic: "compass", cmd: "app.expeditions" },
       { lb: "Pulse", ic: "sparkles", cmd: "app.pulse" },
       { lb: "Telemetry", ic: "gear", cmd: "shell.system" },
-      { lb: "Auto-Hide", ic: "folder", cmd: "shell.autohide-left" },
+      { lb: "Fusion", ic: "gear", cmd: "app.fusion" },
       { lb: "Mouse", ic: "gear", cmd: "shell.mouse-cycle" },
       { lb: "Hotbar", ic: "sparkles", cmd: "shell.hotbar" },
       { lb: "Radial", ic: "compass", cmd: "radial.open" },
     ],
     [
+      { lb: "Rolodex", ic: "compass", cmd: "__rolodex" },
+      { lb: "DarkMatters", ic: "sparkles", cmd: "app.darkmatters" },
+      { lb: "Iris Media", ic: "sparkles", cmd: "app.mediaforge" },
       { lb: "AitherOne", ic: "sparkles", cmd: "app.aitherone" },
-      { lb: "Mail", ic: "chat", cmd: "app.mail" },
-      { lb: "Relay", ic: "chat", cmd: "app.relay" },
-      { lb: "Music", ic: "music", cmd: "app.music" },
-      { lb: "MediaForge", ic: "sparkles", cmd: "app.mediaforge" },
       { lb: "ArtCraft", ic: "eye", cmd: "app.artcraft" },
-      { lb: "Atlas", ic: "compass", cmd: "spirit.atlas" },
-      { lb: "Demiurge", ic: "term", cmd: "spirit.demiurge" },
+      { lb: "Saga", ic: "compass", cmd: "app.saga" },
+      { lb: "Mail", ic: "chat", cmd: "app.mail" },
+      { lb: "Music", ic: "music", cmd: "app.music" },
     ],
   ];
 
+  let viewMode = "search"; // "search" | "rolodex"
   let ringIdx = 0, hotIdx = 0, selIdx = 0;
+  let rolDeck = "favorites", rolSelIdx = 0;
+  let rolodexItems = [];
   let extraItems = [];
   let appItems = [];
+
+  const bodyGrid = document.getElementById("bodyGrid");
+  const hdrTitle = document.getElementById("hdrTitle");
+  const qEl = document.getElementById("q");
+  const resEl = document.getElementById("results");
+  const hdrEl = document.getElementById("listHdr");
+  const rolQEl = document.getElementById("rolQ");
+  const rolResEl = document.getElementById("rolResults");
+  const rolSyncLbl = document.getElementById("rolSyncLbl");
+  const rolComposer = document.getElementById("rolComposer");
 
   function escHtml(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
   }
 
   function closeSelf() { api.run?.("launcher.close"); }
-  function exec(cmd, arg) { closeSelf(); api.run?.(cmd, arg); }
+  function exec(cmd, arg) {
+    if (cmd === "__rolodex") { setMode("rolodex"); return; }
+    closeSelf();
+    api.run?.(cmd, arg);
+  }
+
+  function setMode(m) {
+    viewMode = m === "rolodex" ? "rolodex" : "search";
+    bodyGrid.classList.toggle("rolodex-only", viewMode === "rolodex");
+    hdrTitle.textContent = viewMode === "rolodex" ? "◈ Aither Rolodex" : "Aither Launcher";
+    if (viewMode === "rolodex") {
+      renderRolodex();
+      rolQEl.focus();
+    } else {
+      renderList();
+      qEl.focus();
+    }
+  }
 
   const qgrid = document.getElementById("qgrid");
   QUICK.forEach((it) => {
@@ -254,24 +349,32 @@
     qgrid.appendChild(b);
   });
 
-  const qEl = document.getElementById("q");
-  const resEl = document.getElementById("results");
-  const hdrEl = document.getElementById("listHdr");
+  function rolodexSearchRows() {
+    return rolodexItems.map((it) => ({
+      title: `${it.favorite ? "★ " : ""}${it.title}`,
+      sub: `Rolodex (${it.deck || "App"}) · ${it.subtitle || it.target || ""}`,
+      cmd: "rolodex.launch",
+      arg: it,
+      badge: "ROLODEX",
+      badgeCls: "rol",
+    }));
+  }
 
   function filtered() {
     const term = qEl.value.trim().toLowerCase();
-    const quickRows = QUICK.map((x) => ({ title: x.lb, sub: x.desc, cmd: x.cmd, badge: "" }));
+    const quickRows = QUICK.map((x) => ({ title: x.lb, sub: x.desc, cmd: x.cmd, badge: x.cmd === "__rolodex" ? "DECK" : "", badgeCls: x.cmd === "__rolodex" ? "rol" : "" }));
+    const rolRows = rolodexSearchRows();
     if (!term) {
-      return [...extraItems, ...quickRows, ...appItems.slice(0, 12)];
+      return [...quickRows.slice(0, 8), ...rolRows.filter((r) => r.title.startsWith("★")).slice(0, 8), ...extraItems, ...quickRows.slice(8), ...appItems.slice(0, 10)];
     }
-    const all = [...quickRows, ...appItems, ...extraItems];
+    const all = [...quickRows, ...rolRows, ...appItems, ...extraItems];
     const scored = [];
     for (const x of all) {
-      const t = String(x.title || "").toLowerCase();
+      const t = String(x.title || "").replace(/^★\s*/, "").toLowerCase();
       const s = String(x.sub || "").toLowerCase();
       let score = 0;
       if (t === term) score = 100;
-      else if (t.startsWith(term)) score = 80;
+      else if (t.startsWith(term)) score = 85;
       else if (t.includes(" " + term)) score = 65;
       else if (t.includes(term)) score = 50;
       else if (s.includes(term)) score = 25;
@@ -284,18 +387,104 @@
   function renderList() {
     const rows = filtered();
     selIdx = Math.max(0, Math.min(selIdx, Math.max(0, rows.length - 1)));
-    const appNote = appItems.length ? ` · ${appItems.length} APPS INDEXED` : "";
+    const appNote = appItems.length ? ` · ${appItems.length} APPS` : "";
     hdrEl.textContent = qEl.value.trim()
       ? `RESULTS (${rows.length})`
-      : `QUICK CONTROLS, EXPEDITIONS & APPS${appNote}`;
+      : `ROLODEX (${rolodexItems.length}), QUICK CONTROLS & APPS${appNote}`;
     resEl.innerHTML = "";
-    rows.slice(0, 32).forEach((r, i) => {
+    rows.slice(0, 36).forEach((r, i) => {
       const b = document.createElement("button");
       b.className = "row" + (i === selIdx ? " sel" : "");
       const badgeHtml = r.badge ? `<span class="badge ${r.badgeCls || ""}">${escHtml(r.badge)}</span>` : "";
       b.innerHTML = `<div class="rt">${badgeHtml}<span>${escHtml(r.title)}</span></div><div class="rs">${escHtml(r.sub)}</div>`;
       b.addEventListener("click", () => exec(r.cmd, r.arg));
       resEl.appendChild(b);
+    });
+  }
+
+  function filteredRolodex() {
+    const term = rolQEl.value.trim().toLowerCase();
+    return rolodexItems.filter((it) => {
+      if (rolDeck === "favorites" && !it.favorite) return false;
+      if (rolDeck !== "favorites" && rolDeck !== "all" && it.deck !== rolDeck) return false;
+      if (!term) return true;
+      return (
+        String(it.title || "").toLowerCase().includes(term) ||
+        String(it.subtitle || "").toLowerCase().includes(term) ||
+        String(it.target || "").toLowerCase().includes(term) ||
+        String(it.deck || "").toLowerCase().includes(term)
+      );
+    });
+  }
+
+  function persistRolodex() {
+    rolSyncLbl.textContent = `● Syncing (${rolodexItems.length})…`;
+    api.saveRolodex?.(rolodexItems).then((res) => {
+      if (res && Array.isArray(res.items)) rolodexItems = res.items;
+      rolSyncLbl.textContent = res?.synced ? `● Cloud Synced (${rolodexItems.length})` : `● Local Saved (${rolodexItems.length})`;
+      renderRolodex();
+      renderList();
+    }).catch(() => {
+      rolSyncLbl.textContent = `● Local Saved (${rolodexItems.length})`;
+    });
+  }
+
+  function renderRolodex() {
+    document.querySelectorAll("#rolDeckTabs .tab").forEach((b) => b.classList.toggle("on", b.dataset.deck === rolDeck));
+    const rows = filteredRolodex();
+    rolSelIdx = Math.max(0, Math.min(rolSelIdx, Math.max(0, rows.length - 1)));
+    rolResEl.innerHTML = "";
+    rows.forEach((it, idx) => {
+      const row = document.createElement("div");
+      row.className = "rol-row" + (idx === rolSelIdx ? " sel" : "");
+      row.innerHTML = `
+        <span class="badge rol">${escHtml(it.deck || "App")}</span>
+        <div class="rol-main">
+          <div class="rt"><span>${escHtml(it.title)}</span></div>
+          <div class="rs">${escHtml(it.subtitle || it.target || "")}</div>
+        </div>
+        <div class="rol-acts">
+          <button class="rol-btn fav-btn" title="Toggle Favorite">${it.favorite ? "★" : "☆"}</button>
+          ${String(it.id || "").startsWith("custom-") ? '<button class="rol-btn del-btn" title="Remove card">×</button>' : ""}
+          <button class="rol-btn launch">Launch ↗</button>
+        </div>
+      `;
+      row.querySelector(".fav-btn").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        it.favorite = !it.favorite;
+        renderRolodex();
+        persistRolodex();
+      });
+      const delBtn = row.querySelector(".del-btn");
+      if (delBtn) {
+        delBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          rolodexItems = rolodexItems.filter((x) => x.id !== it.id);
+          renderRolodex();
+          persistRolodex();
+        });
+      }
+      row.querySelector(".launch").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        exec("rolodex.launch", it);
+      });
+      row.addEventListener("click", () => { rolSelIdx = idx; renderRolodex(); });
+      row.addEventListener("dblclick", () => exec("rolodex.launch", it));
+      rolResEl.appendChild(row);
+    });
+  }
+
+  function loadRolodexFromMain() {
+    rolSyncLbl.textContent = "● Syncing…";
+    api.getRolodex?.().then((res) => {
+      if (res && Array.isArray(res.items)) {
+        rolodexItems = res.items;
+        rolSyncLbl.textContent = res.synced ? `● Cloud Synced (${rolodexItems.length})` : `● Local Deck (${rolodexItems.length})`;
+        renderRolodex();
+        renderList();
+      }
+    }).catch(() => {
+      rolSyncLbl.textContent = "● Offline";
     });
   }
 
@@ -330,6 +519,38 @@
 
   document.getElementById("hub").addEventListener("click", () => exec(RINGS[ringIdx][hotIdx].cmd));
   document.getElementById("closeBtn").addEventListener("click", closeSelf);
+  document.getElementById("tabRolodex").addEventListener("click", () => setMode("rolodex"));
+  document.getElementById("rolBackBtn").addEventListener("click", () => setMode("search"));
+  document.getElementById("rolSyncBtn").addEventListener("click", () => loadRolodexFromMain());
+  document.getElementById("rolWebBtn").addEventListener("click", () => exec("app.rolodex.web"));
+  document.getElementById("rolAddBtn").addEventListener("click", () => rolComposer.classList.toggle("open"));
+  document.getElementById("rolSaveBtn").addEventListener("click", () => {
+    const title = document.getElementById("rolNewTitle").value.trim().slice(0, 80);
+    const target = document.getElementById("rolNewTarget").value.trim().slice(0, 512);
+    const deck = document.getElementById("rolNewDeck").value || "Custom";
+    if (!title || !target) return;
+    const isUrl = /^(https?:\/\/|\/)/i.test(target);
+    rolodexItems.push({
+      id: `custom-${Date.now()}`,
+      title,
+      subtitle: target,
+      kind: isUrl ? "url" : "app",
+      target,
+      deck,
+      favorite: true,
+      openMode: isUrl ? "tab" : "window",
+      order: rolodexItems.length,
+    });
+    document.getElementById("rolNewTitle").value = "";
+    document.getElementById("rolNewTarget").value = "";
+    rolComposer.classList.remove("open");
+    rolDeck = "all";
+    renderRolodex();
+    persistRolodex();
+  });
+  document.querySelectorAll("#rolDeckTabs .tab").forEach((b) => {
+    b.addEventListener("click", () => { rolDeck = b.dataset.deck; rolSelIdx = 0; renderRolodex(); });
+  });
   document.getElementById("tabRing").addEventListener("click", () => { ringIdx = (ringIdx + 1) % RINGS.length; renderRing(); });
   document.querySelectorAll(".rtab").forEach((b) => b.addEventListener("click", () => { ringIdx = Number(b.dataset.ring); renderRing(); }));
   document.querySelectorAll(".tab[data-cmd]").forEach((b) => b.addEventListener("click", () => exec(b.dataset.cmd)));
@@ -340,15 +561,46 @@
   }, { passive: false });
 
   qEl.addEventListener("input", () => { selIdx = 0; renderList(); });
+  rolQEl.addEventListener("input", () => { rolSelIdx = 0; renderRolodex(); });
+
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); closeSelf(); }
-    else if (e.key === "Tab") { e.preventDefault(); ringIdx = (ringIdx + 1) % RINGS.length; renderRing(); }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (viewMode === "rolodex" && !params.get("mode")) { setMode("search"); return; }
+      closeSelf();
+      return;
+    }
+    if (viewMode === "rolodex") {
+      if (document.activeElement === document.getElementById("rolNewTitle") || document.activeElement === document.getElementById("rolNewTarget")) return;
+      if (e.key === "ArrowDown") { e.preventDefault(); rolSelIdx++; renderRolodex(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); rolSelIdx = Math.max(0, rolSelIdx - 1); renderRolodex(); }
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        const rows = filteredRolodex();
+        if (rows[rolSelIdx]) exec("rolodex.launch", rows[rolSelIdx]);
+      }
+      return;
+    }
+    if (e.key === "Tab") { e.preventDefault(); ringIdx = (ringIdx + 1) % RINGS.length; renderRing(); }
     else if (e.key === "ArrowDown") { e.preventDefault(); selIdx++; renderList(); }
     else if (e.key === "ArrowUp") { e.preventDefault(); selIdx = Math.max(0, selIdx - 1); renderList(); }
     else if (e.key === "Enter") {
       e.preventDefault();
       const rows = filtered();
       if (rows[selIdx]) exec(rows[selIdx].cmd, rows[selIdx].arg);
+    }
+  });
+
+  api.onTab?.((msg) => {
+    const s = String(msg || "");
+    if (s === "__mode:rolodex") { setMode("rolodex"); }
+    else if (s.startsWith("__q:")) {
+      setMode("search");
+      qEl.value = s.slice(4);
+      selIdx = 0;
+      renderList();
+      qEl.focus();
+      qEl.setSelectionRange(qEl.value.length, qEl.value.length);
     }
   });
 
@@ -379,8 +631,17 @@
     }
   }).catch(() => {});
 
+  loadRolodexFromMain();
+  const initQ = params.get("q");
+  if (initQ) {
+    qEl.value = initQ;
+    setTimeout(() => { qEl.focus(); qEl.setSelectionRange(qEl.value.length, qEl.value.length); }, 20);
+  }
   renderList();
   renderRing();
+  if (params.get("mode") === "rolodex") {
+    setMode("rolodex");
+  }
 })();
 </script>
 </body>

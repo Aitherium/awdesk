@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("aitherShell", {
   closeWindow: (hwnd) => ipcRenderer.invoke("aither-shell:close-window", String(hwnd || "")),
   loadNotes: () => ipcRenderer.invoke("aither-shell:notes-load"),
   saveNotes: (text) => ipcRenderer.invoke("aither-shell:notes-save", String(text || "")),
+  getRolodex: () => ipcRenderer.invoke("aither-shell:rolodex-get"),
+  saveRolodex: (items) => ipcRenderer.invoke("aither-shell:rolodex-save", Array.isArray(items) ? items : []),
   getAvatarUrl: () => ipcRenderer.invoke("aither-shell:avatar-url"),
   getTheme: () => ipcRenderer.invoke("aither-shell:theme-get"),
   setTheme: (palette) => ipcRenderer.invoke("aither-shell:theme-set", palette || {}),

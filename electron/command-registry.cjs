@@ -1531,6 +1531,14 @@ const COMMANDS = Object.freeze([
     surfaces: ["tray", "palette"],
   }),
   Object.freeze({
+    id: "osapp.rolodex", label: "Rolodex…", group: "go", osApp: "rolodex",
+    surfaces: ["palette", "jumplist"],
+  }),
+  Object.freeze({
+    id: "osapp.mediaforge", label: "Iris Media Studio…", group: "go", osApp: "mediaforge",
+    surfaces: ["palette", "jumplist"],
+  }),
+  Object.freeze({
     id: "osapp.learn", label: "Learn…", group: "go", osApp: "learn",
     surfaces: ["palette", "jumplist"],
   }),

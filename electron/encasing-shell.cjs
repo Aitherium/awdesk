@@ -258,6 +258,162 @@ function createEncasingShell({
     speakBubble: (text, durationMs) => showBubble(text, durationMs),
   });
   const notesPath = path.join(os.homedir(), ".aither", "notes.md");
+  const rolodexPath = path.join(os.homedir(), ".aither", "rolodex.json");
+  const ROLODEX_SCHEMA_VERSION = 2;
+  const DEFAULT_DESK_ROLODEX = [
+    { id: "darkmatters", title: "Dark Matters", subtitle: "The Lattice Realm — private RPG & 3D world (local :8799 or fleet)", kind: "app", target: "darkmatters", deck: "Play", favorite: true, openMode: "window", adminOnly: true, order: 0 },
+    { id: "saga-studio", title: "Saga + World Studio", subtitle: "Worlds, Play, DarkMatter × Iris × Genie 4", kind: "app", target: "saga", deck: "Play", favorite: true, openMode: "window", order: 1 },
+    { id: "hearth", title: "Hearth 3D", subtitle: "Home agent, spatial twin, Wi-Fi/IoT & decision cards", kind: "app", target: "hearth", deck: "Play", favorite: true, openMode: "window", order: 2 },
+    { id: "gobbonet", title: "GobboNet", subtitle: "World channel, companion hub & Elysium", kind: "app", target: "gobbonet", deck: "Play", favorite: true, openMode: "window", order: 3 },
+    { id: "mediaforge", title: "Iris Media Studio", subtitle: "Generate, Gallery, Characters, Film & Audio — embedded Iris :8786", kind: "app", target: "mediaforge", deck: "Create", favorite: true, openMode: "window", adminOnly: true, order: 4 },
+    { id: "iris-media-web", title: "Media Studio (Full Tab)", subtitle: "Full-screen Iris / Eusyra Media Studio & local checkpoints/LoRAs", kind: "url", target: "https://app.aitherium.com/studio?mode=media", deck: "Create", favorite: true, openMode: "tab", adminOnly: true, order: 5 },
+    { id: "aitherone", title: "AitherOne", subtitle: "Unified docs, notebooks, knowledge, mail, CRM, slides & canvas", kind: "app", target: "aitherone", deck: "Create", favorite: true, openMode: "window", order: 6 },
+    { id: "artcraft", title: "ArtCraft Studio", subtitle: "Compose-first local 2D/3D AI creative studio", kind: "url", target: "https://getartcraft.com/", deck: "Create", favorite: true, openMode: "tab", order: 7 },
+    { id: "world-studio-web", title: "World Studio", subtitle: "Compile Saga bibles -> 3D + Genie 4 live worlds", kind: "app", target: "studio", deck: "Create", favorite: true, openMode: "window", order: 8 },
+    { id: "ide-copilot", title: "Copilot IDE", subtitle: "Code, Terminal, Git, Models & Research on your device", kind: "app", target: "ide", deck: "Ops", favorite: true, openMode: "window", order: 9 },
+    { id: "aeon-shell", title: "AEON · AWSH", subtitle: "Chat, Messenger, Company Room & Shell workbench", kind: "app", target: "terminal", deck: "Ops", favorite: true, openMode: "window", order: 10 },
+    { id: "fusion-center", title: "Fusion Center", subtitle: "Aither Router presets, model tiers & spend policies", kind: "url", target: "https://app.aitherium.com/settings/fusion", deck: "Ops", favorite: true, openMode: "tab", adminOnly: true, order: 11 },
+    { id: "swarm-board", title: "Swarm Board", subtitle: "Live multi-agent runs and coordination", kind: "app", target: "swarm", deck: "Ops", favorite: true, openMode: "window", order: 12 },
+    { id: "strata-files", title: "AitherStrata Files", subtitle: "Local, AitherMesh & Strata cloud file manager", kind: "app", target: "strata", deck: "Ops", favorite: false, openMode: "window", order: 13 },
+    { id: "ops-board", title: "Fleet Ops & GPUs", subtitle: "AitherZeal-35B, ComfyUI GPU leases & service health", kind: "url", target: "https://app.aitherium.com/workspace/ops", deck: "Ops", favorite: false, openMode: "tab", adminOnly: true, order: 14 },
+    { id: "brain", title: "Brain & Models", subtitle: "Local inference ladder, VRAM fit & model planner", kind: "app", target: "brain", deck: "Ops", favorite: false, openMode: "window", order: 15 },
+    { id: "openaw", title: "openAW.org", subtitle: "Open agentic collaboration & public/private projects", kind: "url", target: "https://www.openaw.org/", deck: "Ops", favorite: false, openMode: "tab", order: 16 },
+    { id: "demos-hall", title: "Demos Hall", subtitle: "Living OS public demos & local AI", kind: "url", target: "https://demo.aitherium.com/", deck: "Play", favorite: false, openMode: "tab", order: 17 },
+  ];
+
+  function migrateRolodexList(raw, ver = 1) {
+    if (!Array.isArray(raw)) return DEFAULT_DESK_ROLODEX.map((x) => ({ ...x }));
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < raw.length && out.length < 120; i++) {
+      const r = raw[i];
+      if (!r || typeof r !== "object") continue;
+      const id = String(r.id || `item-${i}`).trim().slice(0, 64);
+      const title = String(r.title || "").trim().slice(0, 80);
+      const target = String(r.target || "").trim().slice(0, 512);
+      if (!id || !title || !target || seen.has(id)) continue;
+      seen.add(id);
+      let nextTitle = title;
+      let nextSub = typeof r.subtitle === "string" ? r.subtitle.trim().slice(0, 140) : "";
+      let nextTarget = target;
+      const kind = r.kind === "url" ? "url" : "app";
+      if (id === "mediaforge" || (kind === "url" && /mediaforge\.aitherium\.com/i.test(target))) {
+        if (nextTitle === "Media Forge") nextTitle = "Iris Media Studio";
+        if (!nextSub || /private image, video/i.test(nextSub)) nextSub = "Generate, Gallery, Characters, Film & Audio — embedded Iris :8786";
+        if (kind === "url") nextTarget = "https://app.aitherium.com/studio?mode=media";
+      }
+      const deck = ["Play", "Create", "Ops", "Custom"].includes(r.deck) ? r.deck : "Custom";
+      out.push({
+        id, title: nextTitle, subtitle: nextSub, kind, target: nextTarget, deck,
+        favorite: Boolean(r.favorite ?? true),
+        openMode: r.openMode === "tab" ? "tab" : "window",
+        adminOnly: Boolean(r.adminOnly),
+        order: out.length,
+      });
+    }
+    if (ver < ROLODEX_SCHEMA_VERSION) {
+      for (const d of DEFAULT_DESK_ROLODEX) {
+        if (!seen.has(d.id)) { seen.add(d.id); out.push({ ...d, order: out.length }); }
+      }
+    }
+    return out.map((x, idx) => ({ ...x, order: idx }));
+  }
+
+  function loadLocalRolodex() {
+    try {
+      if (fs.existsSync(rolodexPath)) {
+        const parsed = JSON.parse(fs.readFileSync(rolodexPath, "utf8"));
+        if (Array.isArray(parsed)) return migrateRolodexList(parsed, 1);
+        if (parsed && Array.isArray(parsed.items)) return migrateRolodexList(parsed.items, Number(parsed.version) || 1);
+      }
+    } catch { /* ignore */ }
+    return DEFAULT_DESK_ROLODEX.map((x) => ({ ...x }));
+  }
+
+  function saveLocalRolodex(items) {
+    const clean = migrateRolodexList(items, ROLODEX_SCHEMA_VERSION);
+    try {
+      fs.mkdirSync(path.dirname(rolodexPath), { recursive: true });
+      fs.writeFileSync(rolodexPath, JSON.stringify({ version: ROLODEX_SCHEMA_VERSION, items: clean }, null, 2), "utf8");
+    } catch { /* ignore */ }
+    return clean;
+  }
+
+  function readCloudBearerToken() {
+    try {
+      const sess = typeof readDeskSession === "function" ? readDeskSession() : null;
+      if (sess?.token) return String(sess.token).trim();
+      if (sess?.accessToken) return String(sess.accessToken).trim();
+    } catch { /* ignore */ }
+    try {
+      const ap = path.join(os.homedir(), ".aither", "auth.json");
+      if (fs.existsSync(ap)) {
+        const ad = JSON.parse(fs.readFileSync(ap, "utf8"));
+        const profs = ad?.profiles || {};
+        for (const k of ["api.aitherium.com", String(ad?.active_profile || ""), "local"]) {
+          if (profs[k]?.access_token) return String(profs[k].access_token).trim();
+        }
+        if (ad?.access_token) return String(ad.access_token).trim();
+      }
+    } catch { /* ignore */ }
+    return "";
+  }
+
+  function syncCloudRolodex(pushItems = null) {
+    return new Promise((resolve) => {
+      const tok = readCloudBearerToken();
+      const fallback = pushItems ? saveLocalRolodex(pushItems) : loadLocalRolodex();
+      if (!tok) { resolve({ ok: false, synced: false, items: fallback }); return; }
+      const headers = {
+        Authorization: `Bearer ${tok}`,
+        Accept: "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) awdesk-rolodex/2.0",
+      };
+      if (pushItems) {
+        const body = Buffer.from(JSON.stringify({
+          preferences: { rolodex: { version: ROLODEX_SCHEMA_VERSION, items: fallback } },
+        }), "utf8");
+        const req = https.request({
+          hostname: "app.aitherium.com", port: 443, path: "/api/settings/preferences", method: "PUT", timeout: 4500,
+          headers: { ...headers, "Content-Type": "application/json", "Content-Length": body.length },
+        }, (res) => {
+          res.resume();
+          resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, synced: res.statusCode >= 200 && res.statusCode < 300, items: fallback });
+        });
+        req.on("timeout", () => { req.destroy(); resolve({ ok: true, synced: false, items: fallback }); });
+        req.on("error", () => resolve({ ok: true, synced: false, items: fallback }));
+        req.write(body);
+        req.end();
+        return;
+      }
+      const req = https.request({
+        hostname: "app.aitherium.com", port: 443, path: "/api/settings/preferences", method: "GET", timeout: 4500, headers,
+      }, (res) => {
+        let out = "";
+        res.on("data", (c) => { out += c; });
+        res.on("end", () => {
+          try {
+            const data = JSON.parse(out);
+            const ns = data?.preferences?.rolodex;
+            if (Array.isArray(ns) && ns.length) {
+              const merged = saveLocalRolodex(migrateRolodexList(ns, 1));
+              resolve({ ok: true, synced: true, items: merged });
+              return;
+            }
+            if (ns && Array.isArray(ns.items) && ns.items.length) {
+              const merged = saveLocalRolodex(migrateRolodexList(ns.items, Number(ns.version) || 1));
+              resolve({ ok: true, synced: true, items: merged });
+              return;
+            }
+          } catch { /* ignore */ }
+          resolve({ ok: true, synced: res.statusCode >= 200 && res.statusCode < 300, items: fallback });
+        });
+      });
+      req.on("timeout", () => { req.destroy(); resolve({ ok: true, synced: false, items: fallback }); });
+      req.on("error", () => resolve({ ok: true, synced: false, items: fallback }));
+      req.end();
+    });
+  }
   const themePath = path.join(os.homedir(), ".aither", "darkglass-theme.json");
 
   function loadSavedTheme() {
@@ -577,6 +733,9 @@ function createEncasingShell({
   function dispatchAction(cmd, arg) {
     if (!cmd) return;
     if (cmd === "radial.open") { toggleRadial(); return; }
+    if (cmd === "rolodex.open" || cmd === "app.rolodex") { toggleLauncher({ mode: "rolodex" }); return; }
+    if (cmd === "app.rolodex.web") { openStandaloneApp("https://aitherium.com/?app=rolodex", /rolodex/i, { width: 1240, height: 840 }); return; }
+    if (cmd.startsWith("launcher.open:")) { toggleLauncher({ initialQuery: cmd.slice("launcher.open:".length) }); return; }
     if (cmd === "launcher.open" || cmd === "search.universal") { toggleLauncher(); return; }
     if (cmd === "launcher.close") { closeLauncher(); return; }
     if (cmd === "calendar.close") { closeCalendar(); return; }
@@ -663,7 +822,31 @@ function createEncasingShell({
     if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
     if (cmd === "app.artcraft") { openStandaloneApp("https://getartcraft.com/", /artcraft/i, { width: 1360, height: 880 }); return; }
     if (cmd === "app.pulse") { openStandaloneApp("https://pulse.aitherium.com/", /fleet pulse|pulse\.aitherium/i, { width: 1320, height: 860 }); return; }
-    if (cmd === "app.mediaforge") { openStandaloneApp("https://app.aitherium.com/solo?app=mediaforge", /mediaforge|forge\.aitherium/i, { width: 1360, height: 880 }); return; }
+    if (cmd === "app.darkmatters") { openStandaloneApp("https://aitherium.com/?app=darkmatters", /dark.?matters/i, { width: 1400, height: 900 }); return; }
+    if (cmd === "app.mediaforge") { openStandaloneApp("https://app.aitherium.com/studio?mode=media", /media|iris|studio/i, { width: 1380, height: 880 }); return; }
+    if (cmd === "app.fusion") { openStandaloneApp("https://app.aitherium.com/settings/fusion", /fusion/i, { width: 1280, height: 840 }); return; }
+    if (cmd === "app.saga") { openStandaloneApp("https://saga.aitherium.com/?view=creative", /saga/i, { width: 1360, height: 880 }); return; }
+    if (cmd === "rolodex.launch" && arg && typeof arg === "object") {
+      const kind = String(arg.kind || "app");
+      const target = String(arg.target || "").trim();
+      if (!target) return;
+      if (kind === "url") {
+        const u = target.startsWith("/") ? `https://app.aitherium.com${target}` : target;
+        openStandaloneApp(u, new RegExp(String(arg.title || "aither").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), { width: 1340, height: 870 });
+        return;
+      }
+      const t = target.toLowerCase();
+      if (t === "darkmatters") { dispatchAction("app.darkmatters"); return; }
+      if (t === "mediaforge") { dispatchAction("app.mediaforge"); return; }
+      if (t === "aitherone") { dispatchAction("app.aitherone"); return; }
+      if (t === "artcraft") { dispatchAction("app.artcraft"); return; }
+      if (t === "saga") { dispatchAction("app.saga"); return; }
+      if (t === "terminal") { dispatchAction("terminal.open"); return; }
+      if (t === "strata") { dispatchAction("files.open"); return; }
+      if (t === "swarm") { openStandaloneApp("https://app.aitherium.com/swarm", /swarm/i, { width: 1340, height: 860 }); return; }
+      openStandaloneApp(`https://aitherium.com/?app=${encodeURIComponent(t)}`, new RegExp(t, "i"), { width: 1320, height: 860 });
+      return;
+    }
     if (cmd === "app.eusyra") { openStandaloneApp("https://app.aitherium.com/solo?app=eusyra", /eusyra/i, { width: 1320, height: 860 }); return; }
     if (cmd === "app.gargbot") { openGargbot(); return; }
     if (cmd === "app.music") { openStandaloneApp("https://music.youtube.com/", /youtube music/i, { width: 1180, height: 800 }); return; }
@@ -756,6 +939,12 @@ function createEncasingShell({
     });
     ipcMain.handle("aither-shell:installed-apps", async () => {
       try { return await listInstalledApps(false); } catch { return []; }
+    });
+    ipcMain.handle("aither-shell:rolodex-get", async () => {
+      try { return await syncCloudRolodex(null); } catch { return { ok: true, synced: false, items: loadLocalRolodex() }; }
+    });
+    ipcMain.handle("aither-shell:rolodex-save", async (_e, items) => {
+      try { return await syncCloudRolodex(Array.isArray(items) ? items : []); } catch { return { ok: false, synced: false, items: loadLocalRolodex() }; }
     });
     ipcMain.handle("aither-shell:expedition-detail", async (_e, expeditionId) => {
       const id = String(expeditionId || "").trim();
@@ -1743,17 +1932,25 @@ function createEncasingShell({
     }
   }
 
-  function toggleLauncher() {
+  function toggleLauncher(opts = {}) {
     if (!BrowserWindow || !screen) return;
+    const wantMode = String(opts?.mode || "");
+    const wantQ = String(opts?.initialQuery || "");
     if (launcherWin && !launcherWin.isDestroyed()) {
+      if (wantMode || wantQ) {
+        launcherWin.show();
+        launcherWin.focus();
+        launcherWin.webContents.send("aither-shell:tab", wantMode ? `__mode:${wantMode}` : `__q:${wantQ}`);
+        return;
+      }
       closeLauncher();
       return;
     }
     wireIpc();
     const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const wa = disp.workArea;
-    const w = Math.min(960, Math.max(760, Math.round(wa.width * 0.62)));
-    const h = Math.min(580, Math.max(480, Math.round(wa.height * 0.66)));
+    const w = Math.min(980, Math.max(780, Math.round(wa.width * 0.64)));
+    const h = Math.min(600, Math.max(500, Math.round(wa.height * 0.68)));
     const x = Math.round(wa.x + (wa.width - w) / 2);
     const y = Math.round(wa.y + (wa.height - h) / 2);
     launcherWin = new BrowserWindow({
@@ -1767,7 +1964,10 @@ function createEncasingShell({
       },
     });
     launcherWin.setAlwaysOnTop(true, "screen-saver");
-    launcherWin.loadFile(path.join(__dirname, "encasing-shell-launcher.html"));
+    const query = {};
+    if (wantMode) query.mode = wantMode;
+    if (wantQ) query.q = wantQ;
+    launcherWin.loadFile(path.join(__dirname, "encasing-shell-launcher.html"), Object.keys(query).length ? { query } : undefined);
     launcherWin.once("ready-to-show", () => { try { launcherWin?.show(); launcherWin?.focus(); } catch {} });
     launcherWin.on("blur", () => { setTimeout(() => closeLauncher(), 120); });
     launcherWin.on("closed", () => { launcherWin = null; });

@@ -56,15 +56,17 @@
       ],
     },
     {
-      id: "apps", label: "Apps", sub: "Create & Code", icon: "❖", color: [56, 189, 248],
-      defaultCmd: "launcher.open",
+      id: "apps", label: "Apps", sub: "Rolodex & Create", icon: "❖", color: [56, 189, 248],
+      defaultCmd: "rolodex.open",
       children: [
-        { label: "AitherOne", hint: "Office Suite", icon: "◆", cmd: "app.aitherone" },
-        { label: "ArtCraft", hint: "2D/3D Studio", icon: "◈", cmd: "app.artcraft" },
-        { label: "Browser", hint: "AitherBrowser", icon: "◎", cmd: "console.open" },
-        { label: "Living OS", hint: "aitherium.com", icon: "✧", cmd: "desktop.overlay.toggle" },
-        { label: "AitherShell", hint: "awsh Terminal", icon: ">_", cmd: "terminal.open" },
-        { label: "Files", hint: "Explorer", icon: "▤", cmd: "files.open" },
+        { label: "Rolodex", hint: "Synced App Deck", icon: "◈", cmd: "rolodex.open", color: [0, 229, 255] },
+        { label: "Dark Matters", hint: "RPG & 3D World", icon: "✧", cmd: "app.darkmatters" },
+        { label: "Iris Studio", hint: "Media :8786", icon: "◆", cmd: "app.mediaforge" },
+        { label: "AitherOne", hint: "Office Suite", icon: "▤", cmd: "app.aitherone" },
+        { label: "ArtCraft", hint: "2D/3D Studio", icon: "✦", cmd: "app.artcraft" },
+        { label: "Fusion", hint: "Router Tiers", icon: "⚡", cmd: "app.fusion" },
+        { label: "Saga", hint: "World Studio", icon: "◎", cmd: "app.saga" },
+        { label: "Living OS", hint: "aitherium.com", icon: "⌘", cmd: "desktop.overlay.toggle" },
       ],
     },
     {
@@ -407,7 +409,7 @@
 
     ctx.font = "11px 'JetBrains Mono', 'Consolas', monospace";
     ctx.fillStyle = `rgba(174, 192, 220, ${0.86 * oa})`;
-    ctx.fillText("1–6 Rings  ·  Scroll Rotate  ·  Click Fairy Summon  ·  Type to Search  ·  Esc Close", cx, cy + R_T2_OUT + 30);
+    ctx.fillText("0 Rolodex  ·  1–6 Rings  ·  Scroll Rotate  ·  Click Fairy Summon  ·  Type to Search  ·  Esc Close", cx, cy + R_T2_OUT + 30);
 
     ctx.restore();
     requestAnimationFrame(draw);
@@ -497,18 +499,22 @@
       state.bloom = 0.45;
       return;
     }
+    if (e.key === "0") {
+      api.run?.("rolodex.open");
+      return;
+    }
     if (e.key >= "1" && e.key <= "6") {
       state.activeTier = Number(e.key) - 1;
       state.bloom = 0.45;
       return;
     }
     if (e.key === "Enter") {
-      const cmd = state.activeTier >= 0 ? TIERS[state.activeTier].defaultCmd : "shell.toggle";
+      const cmd = state.activeTier >= 0 ? TIERS[state.activeTier].defaultCmd : "rolodex.open";
       api.run?.(cmd);
       return;
     }
-    if (e.key.length === 1 && /^[a-zA-Z>?@]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
-      api.run?.("launcher.open");
+    if (e.key.length === 1 && /^[a-zA-Z>?@/]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      api.run?.(e.key === "/" ? "launcher.open" : `launcher.open:${e.key}`);
     }
   });
 
