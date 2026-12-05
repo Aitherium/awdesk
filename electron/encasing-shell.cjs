@@ -191,6 +191,7 @@ function createEncasingShell({
   let rightWin = null;
   let radialWin = null;
   let launcherWin = null;
+  let calendarWin = null;
   let expeditionWin = null;
   let hotbarWin = null;
   let installedAppsCache = { ts: 0, apps: [] };
@@ -270,7 +271,7 @@ function createEncasingShell({
   }
 
   function broadcastTheme(palette) {
-    for (const w of [topWin, winStripWin, leftWin, rightWin, hotbarWin, gargbotWin]) {
+    for (const w of [topWin, winStripWin, leftWin, rightWin, hotbarWin, gargbotWin, calendarWin]) {
       try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:theme", palette); } catch { /* ignore */ }
     }
   }
@@ -564,6 +565,7 @@ function createEncasingShell({
     if (cmd === "radial.open") { toggleRadial(); return; }
     if (cmd === "launcher.open" || cmd === "search.universal") { toggleLauncher(); return; }
     if (cmd === "launcher.close") { closeLauncher(); return; }
+    if (cmd === "calendar.close") { closeCalendar(); return; }
     if (cmd === "expedition.close") { closeExpeditionInspector(); return; }
     if (cmd === "app.launch" && arg && typeof arg === "object") {
       try {
@@ -642,7 +644,7 @@ function createEncasingShell({
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
     }
     if (cmd === "app.aitherone") { openStandaloneApp("https://app.aitherium.com/solo?app=aitherone", /aitherone/i, { width: 1320, height: 860 }); return; }
-    if (cmd === "app.calendar") { openStandaloneApp("https://app.aitherium.com/solo?app=aitherone&tab=calendar", /calendar|aitherone/i, { width: 1200, height: 820 }); return; }
+    if (cmd === "app.calendar") { toggleCalendar(); return; }
     if (cmd === "app.mail") { openStandaloneApp("https://mail.aitherium.com/", /aithermail|mail\.aitherium/i, { width: 1260, height: 840 }); return; }
     if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
     if (cmd === "app.artcraft") { openStandaloneApp("https://getartcraft.com/", /artcraft/i, { width: 1360, height: 880 }); return; }
@@ -1683,6 +1685,43 @@ function createEncasingShell({
     bubbleWin.on("closed", () => { bubbleWin = null; });
   }
 
+  function closeCalendar() {
+    if (calendarWin && !calendarWin.isDestroyed()) {
+      calendarWin.close();
+      calendarWin = null;
+    }
+  }
+
+  function toggleCalendar() {
+    if (!BrowserWindow || !screen) return;
+    if (calendarWin && !calendarWin.isDestroyed()) {
+      closeCalendar();
+      return;
+    }
+    wireIpc();
+    const disp = screen.getPrimaryDisplay();
+    const b = disp.bounds;
+    const w = 316;
+    const h = 346;
+    const x = Math.round(b.x + (b.width - w) / 2);
+    const y = b.y + TOPBAR_HEIGHT + 6;
+    calendarWin = new BrowserWindow({
+      x, y, width: w, height: h,
+      frame: false, transparent: true, resizable: false, movable: false,
+      skipTaskbar: true, alwaysOnTop: true, hasShadow: false, focusable: true,
+      title: "AitherOS Calendar", backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true, nodeIntegration: false,
+      },
+    });
+    calendarWin.setAlwaysOnTop(true, "screen-saver");
+    calendarWin.loadFile(path.join(__dirname, "encasing-shell-calendar.html"));
+    calendarWin.once("ready-to-show", () => { try { calendarWin?.show(); calendarWin?.focus(); } catch {} });
+    calendarWin.on("blur", () => { setTimeout(() => closeCalendar(), 100); });
+    calendarWin.on("closed", () => { calendarWin = null; });
+  }
+
   function closeLauncher() {
     if (launcherWin && !launcherWin.isDestroyed()) {
       launcherWin.close();
@@ -1771,6 +1810,7 @@ function createEncasingShell({
     }
     closeDictate();
     closeBubble();
+    closeCalendar();
     if (qwertyWin && !qwertyWin.isDestroyed()) {
       qwertyWin.close();
       qwertyWin = null;
@@ -1807,6 +1847,8 @@ function createEncasingShell({
     closeRadial,
     toggleLauncher,
     closeLauncher,
+    toggleCalendar,
+    closeCalendar,
     shutdown,
     isActive: () => active || Boolean(leftWin && !leftWin.isDestroyed()),
   };
