@@ -2147,7 +2147,10 @@ function showOrb({ auto = false } = {}) {
   }
   suppressed = false;
   if (!win.isVisible()) win.showInactive();
-  try { win.setAlwaysOnTop(true, "screen-saver"); win.moveTop(); } catch { /* older Electron */ }
+  try { win.setAlwaysOnTop(true, "floating"); } catch { /* older Electron */ }
+  if (alive(nudgeWindow) && nudgeWindow.isVisible()) {
+    try { nudgeWindow.setAlwaysOnTop(true, "screen-saver", 2); nudgeWindow.moveTop(); } catch { /* gone */ }
+  }
   if (attach) showVeil();
   placeSwarm(swarmCompanions, { raise: true });
   if (!was) {
@@ -2201,17 +2204,20 @@ function summonFairies({ at = null, swarm = true } = {}) {
     saveState();
   }
   if (alive(orbWindow)) {
-    try { orbWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* older Electron */ }
+    try { orbWindow.setAlwaysOnTop(true, "floating"); } catch { /* older Electron */ }
     if (!orbWindow.isVisible()) orbWindow.showInactive();
     try { orbWindow.moveTop(); } catch { /* older Electron */ }
   }
   sendFairy();
   placeSwarm(swarmCompanions, { raise: true });
   if (alive(swarmWindow)) {
-    try { swarmWindow.setAlwaysOnTop(true, "screen-saver"); } catch { /* older Electron */ }
+    try { swarmWindow.setAlwaysOnTop(true, "floating"); } catch { /* older Electron */ }
     if (!swarmWindow.isVisible() && swarmCompanions.length) swarmWindow.showInactive();
     try { swarmWindow.moveTop(); } catch { /* older Electron */ }
     raiseOrbOverSwarm();
+  }
+  if (alive(nudgeWindow) && nudgeWindow.isVisible()) {
+    try { nudgeWindow.setAlwaysOnTop(true, "screen-saver", 2); nudgeWindow.moveTop(); } catch { /* gone */ }
   }
   return { ok: true, visible: Boolean(alive(orbWindow) && orbWindow.isVisible()), swarm: Boolean(alive(swarmWindow) && swarmWindow.isVisible()), companions: swarmCompanions.length, base: res };
 }
@@ -5074,9 +5080,9 @@ function showWhisper() {
   // Re-assert non-click-through AFTER showInactive() so Win32 clears WS_EX_TRANSPARENT cleanly.
   try { win.setIgnoreMouseEvents(false); } catch { /* gone */ }
   if (alive(orbWindow)) {
-    try { orbWindow.setAlwaysOnTop(true, "screen-saver"); orbWindow.moveTop(); } catch { /* gone */ }
+    try { orbWindow.setAlwaysOnTop(true, "floating"); } catch { /* gone */ }
   }
-  try { win.moveTop(); } catch { /* gone */ }
+  try { win.setAlwaysOnTop(true, "screen-saver", 2); win.moveTop(); } catch { /* gone */ }
   if (nudging.pendingFlash) {
     sendNudge("orb:nudge-flash", nudging.pendingFlash);
   }
