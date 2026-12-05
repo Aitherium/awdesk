@@ -39,6 +39,7 @@ function harness(saved) {
     const COMPANION_FILE = ${JSON.stringify(file)};
     let avatarGrowing = false;
     const ensureAvatarOnScreen = () => {};
+    const deskPostureState = { customer: false };
     const avatarDock = { isDocked: () => false };
     const orbWindow = injectedOrb;
     ${grab("readCompanionFile")}

@@ -8172,15 +8172,14 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       }
     }
     // Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell), awconnect Sidecar & Multi-Ring Fairy Radial
-    globalShortcut.register("CommandOrControl+Alt+Shift+A", () => {
-      void encasingShell.toggleShell().then(() => refreshTrayMenu());
-    });
-    globalShortcut.register("CommandOrControl+Alt+Shift+C", () => {
-      void encasingShell.toggleRight("connect");
-    });
-    globalShortcut.register("CommandOrControl+Alt+R", () => {
-      void encasingShell.toggleRadial();
-    });
+    const encasingBindings = [
+      ["CommandOrControl+Alt+Shift+A", () => { void encasingShell.toggleShell().then(() => refreshTrayMenu()); }],
+      ["CommandOrControl+Alt+Shift+C", () => { void encasingShell.toggleRight("connect"); }],
+      ["CommandOrControl+Alt+R", () => { void encasingShell.toggleRadial(); }],
+    ];
+    for (const [accel, handler] of encasingBindings) {
+      globalShortcut.register(accel, handler);
+    }
     if (deadAccels.size) refreshTrayMenu();
     return { ok: true, dead: [...deadAccels] };
   }

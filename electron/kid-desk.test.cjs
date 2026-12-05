@@ -307,7 +307,7 @@ test("a second launch in kid mode only brings the classroom forward", () => {
   assert.match(second.slice(gate), /^if \(kidDeskMode\(\)\.enabled\) \{\s*openKidClassroom\(\);\s*return;/);
   // desk:// links (macOS open-url) and dock activation: never a desk window in kid mode.
   assert.match(handlerHead(src, "open-url"), /event\.preventDefault\(\);\s*if \(kidDeskMode\(\)\.enabled\) \{\s*openKidClassroom\(\);\s*return;/);
-  assert.match(handlerHead(src, "activate"), /kidDeskMode\(\)\.enabled \? openKidClassroom\(\) : showOverlay/);
+  assert.match(handlerHead(src, "activate"), /if \(kidDeskMode\(\)\.enabled\) \{\s*openKidClassroom\(\);\s*return;\s*\}/);
   // --smoke skips the single-instance lock; a child cannot use it to start a second desk.
   assert.match(src, /const smokeIsRequested = process\.argv\.includes\("--smoke"\) && !kidDeskMode\(\)\.enabled;/);
 });
