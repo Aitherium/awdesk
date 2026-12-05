@@ -757,7 +757,7 @@ function ensureOrb() {
       autoplayPolicy: "no-user-gesture-required",
     },
   });
-  orbWindow.setAlwaysOnTop(true, "screen-saver");
+  orbWindow.setAlwaysOnTop(true, "floating");
   try { orbWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* Windows: no-op */ }
   orbWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   orbWindow.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -845,7 +845,7 @@ function ensureSwarm() {
       backgroundThrottling: false,
     },
   });
-  swarmWindow.setAlwaysOnTop(true, "screen-saver");
+  swarmWindow.setAlwaysOnTop(true, "floating");
   try { swarmWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* no-op */ }
   swarmWindow.setIgnoreMouseEvents(true, { forward: true });
   swarmWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -1368,6 +1368,7 @@ function ensurePin(agent) {
   const have = pinWindows.get(agent);
   if (alive(have)) return have;
   const win = overlayWindow(`Aither pin ${agent}`, { focusable: false });
+  try { win.setAlwaysOnTop(true, "floating"); } catch { /* ignore */ }
   win.setBounds({ x: 0, y: 0, ...PIN_SIZE });
   win.on("closed", () => { if (pinWindows.get(agent) === win) pinWindows.delete(agent); });
   void win.loadFile(path.join(__dirname, "orb.html"), { query: { view: "pin", agent } });
