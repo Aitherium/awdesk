@@ -311,6 +311,8 @@ function createEncasingShell({
     if (cmd === "app.mediaforge") { openExternalUrl("https://forge.aitherium.com/"); return; }
     if (cmd === "app.eusyra") { openExternalUrl("https://app.aitherium.com/solo?app=eusyra"); return; }
     if (cmd === "app.gargbot") { openExternalUrl("https://garg.aitherium.com/"); return; }
+    if (cmd === "app.music") { openExternalUrl("https://music.youtube.com/"); return; }
+    if (cmd === "media.playpause") { void inputCtrl.sendKey("media_play_pause"); return; }
     if (cmd === "app.expeditions") { openExternalUrl("https://app.aitherium.com/expeditions"); return; }
     if (cmd === "app.decisions") { openExternalUrl("https://app.aitherium.com/workspace/agents?tab=decisions"); return; }
     if (cmd === "expedition.open") {
