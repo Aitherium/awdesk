@@ -723,7 +723,8 @@ function createEncasingShell({
 
   function railVerticalBand(disp) {
     const b = disp.bounds;
-    const top = b.y + TOPBAR_HEIGHT;
+    // When auto-hide is active, start Left Rail below the full-width Open-Window Strip so it never overlaps window pills
+    const top = b.y + TOPBAR_HEIGHT + (autoHideLeft ? WINSTRIP_HEIGHT : 0);
     const bottom = b.y + b.height - HOTBAR_HEIGHT - 4;
     const height = Math.max(400, bottom - top);
     return { top, height };
@@ -968,21 +969,22 @@ function createEncasingShell({
       const now = Date.now();
       if (autoHideLeft && leftWin && !leftWin.isDestroyed()) {
         const band = railVerticalBand(disp);
-        if (pt.x <= b.x + 8 && pt.y >= band.top) {
+        if (pt.x <= b.x + 6 && pt.y >= band.top && pt.y <= b.y + b.height - HOTBAR_HEIGHT) {
           leftHideAt = 0;
           if (!leftHovered) {
             leftHovered = true;
             leftWin.setBounds({ x: b.x, y: band.top, width: LEFT_WIDTH, height: band.height });
             leftWin.setAlwaysOnTop(true, "screen-saver");
             leftWin.webContents.send("aither-shell:tab", "__left_max");
+            leftWin.showInactive?.();
+            if (!leftWin.isVisible()) leftWin.show();
           }
-        } else if (leftHovered && pt.x > b.x + LEFT_WIDTH + 20) {
-          if (!leftHideAt) leftHideAt = now + 350;
+        } else if (leftHovered && pt.x > b.x + LEFT_WIDTH + 18) {
+          if (!leftHideAt) leftHideAt = now + 320;
           if (now >= leftHideAt) {
             leftHovered = false;
             leftHideAt = 0;
-            leftWin.setBounds({ x: b.x, y: band.top, width: LEFT_MINI_WIDTH, height: band.height });
-            leftWin.webContents.send("aither-shell:tab", "__left_min");
+            leftWin.hide();
           }
         } else {
           leftHideAt = 0;
@@ -990,21 +992,22 @@ function createEncasingShell({
       }
       if (autoHideRight && rightWin && !rightWin.isDestroyed()) {
         const rightEdge = b.x + b.width;
-        if (pt.x >= rightEdge - 8) {
+        if (pt.x >= rightEdge - 6) {
           rightHideAt = 0;
           if (!rightHovered) {
             rightHovered = true;
             rightWin.setBounds({ x: rightEdge - RIGHT_WIDTH, y: wa.y, width: RIGHT_WIDTH, height: wa.height });
             rightWin.setAlwaysOnTop(true, "screen-saver");
             rightWin.webContents.send("aither-shell:tab", "__right_max");
+            rightWin.showInactive?.();
+            if (!rightWin.isVisible()) rightWin.show();
           }
-        } else if (rightHovered && pt.x < rightEdge - RIGHT_WIDTH - 20) {
-          if (!rightHideAt) rightHideAt = now + 350;
+        } else if (rightHovered && pt.x < rightEdge - RIGHT_WIDTH - 18) {
+          if (!rightHideAt) rightHideAt = now + 320;
           if (now >= rightHideAt) {
             rightHovered = false;
             rightHideAt = 0;
-            rightWin.setBounds({ x: rightEdge - LEFT_MINI_WIDTH, y: wa.y, width: LEFT_MINI_WIDTH, height: wa.height });
-            rightWin.webContents.send("aither-shell:tab", "__right_min");
+            rightWin.hide();
           }
         } else {
           rightHideAt = 0;
@@ -1026,10 +1029,9 @@ function createEncasingShell({
           await appBar.unregisterWindow(leftWin);
           await appBar.refitWindows();
         }
-        leftWin.setBounds({ x: disp.bounds.x, y: band.top, width: LEFT_MINI_WIDTH, height: band.height });
-        leftWin.webContents.send("aither-shell:tab", "__left_min");
+        leftWin.hide();
         if (winStripWin && !winStripWin.isDestroyed()) {
-          const sr = { x: disp.bounds.x + LEFT_MINI_WIDTH, y: disp.bounds.y + TOPBAR_HEIGHT, width: disp.bounds.width - LEFT_MINI_WIDTH, height: WINSTRIP_HEIGHT };
+          const sr = { x: disp.bounds.x, y: disp.bounds.y + TOPBAR_HEIGHT, width: disp.bounds.width, height: WINSTRIP_HEIGHT };
           winStripWin.setBounds(sr);
           if (appBar.isSupported()) {
             await appBar.unregisterWindow(winStripWin);
@@ -1042,6 +1044,7 @@ function createEncasingShell({
         const dipRect = { x: disp.bounds.x, y: band.top, width: LEFT_WIDTH, height: band.height };
         leftWin.setBounds(dipRect);
         leftWin.webContents.send("aither-shell:tab", "__left_max");
+        leftWin.show();
         if (appBar.isSupported()) {
           const phys = toPhysicalRect(leftWin, dipRect, disp);
           await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
@@ -1076,13 +1079,13 @@ function createEncasingShell({
           await appBar.unregisterWindow(rightWin);
           await appBar.refitWindows();
         }
-        rightWin.setBounds({ x: rightEdge - LEFT_MINI_WIDTH, y: wa.y, width: LEFT_MINI_WIDTH, height: wa.height });
-        rightWin.webContents.send("aither-shell:tab", "__right_min");
+        rightWin.hide();
         ensureHoverWatcher();
       } else {
         const dipRect = { x: rightEdge - RIGHT_WIDTH, y: wa.y, width: RIGHT_WIDTH, height: wa.height };
         rightWin.setBounds(dipRect);
         rightWin.webContents.send("aither-shell:tab", "__right_max");
+        rightWin.show();
         if (appBar.isSupported()) {
           const phys = toPhysicalRect(rightWin, dipRect, disp);
           await appBar.registerWindow(rightWin, { edge: ABE_RIGHT, ...phys });
