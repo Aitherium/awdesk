@@ -8531,6 +8531,18 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       const hooked = ensureDesktopRightHook().start();
       if (!hooked.ok) console.warn(`[desk] desktop ring hook: ${hooked.error}`);
     }
+    // Room Ear Arbitration (UDP :47942): coordinates active mic/voice ownership across
+    // DESKTOP-EG38V5F, awnix0, and awnix-laptop so only one machine in the room answers.
+    try {
+      const roomEar = require("./room-ear.cjs").createRoomEar({
+        getIdleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return 0; } },
+        log: (m) => console.warn(m),
+      });
+      roomEar.start();
+      global.__aitherRoomEar = roomEar;
+    } catch (err) {
+      console.warn(`[desk] room-ear failed: ${err && err.message}`);
+    }
     // The Copilot key -> this bar (copilot-key.cjs), when the setting is on (default).
     if (intentBarMemory.copilotKey()) {
       const st = copilotKey().start();
@@ -10773,6 +10785,7 @@ app.on("before-quit", () => {
   try { orbWindow.stopOrb(); } catch { /* not started */ }
   // The native desktop right-click hook leaves too (its stdin close also ends it).
   try { if (desktopRightHook) desktopRightHook.stop(); } catch { /* not started */ }
+  try { if (global.__aitherRoomEar) global.__aitherRoomEar.stop(); } catch { /* ignore */ }
   try { if (assistMainInstance) { assistMainInstance.caret.stop(); assistMainInstance.utils.stop(); } } catch { /* no caret worker */ }
   // Windows: a verified installer waiting for this quit runs now, silently, no relaunch.
   deskUpdater?.installOnQuit({ sessionEnding });
