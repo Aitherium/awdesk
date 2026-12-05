@@ -18,47 +18,88 @@
     background: linear-gradient(180deg, #0B0E15 0%, #07080B 100%);
     border-bottom: 1px solid #1C2333;
   }
-  .grp { display: flex; align-items: center; gap: 6px; min-width: 0; }
-  .center { position: absolute; left: 50%; transform: translateX(-50%); color: #CBD5E1; font-weight: 600; font-size: 11.5px; letter-spacing: 0.2px; pointer-events: none; }
+  .grp { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .center {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    color: #E2E8F0; font-weight: 600; font-size: 11.5px; letter-spacing: 0.3px; pointer-events: none;
+  }
   button {
     all: unset; box-sizing: border-box; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 4px;
-    padding: 4px 7px; border-radius: 5px;
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 6px; border-radius: 5px;
     color: #CBD5E1; font-size: 11.5px; font-weight: 600;
     transition: background 90ms ease, color 90ms ease, border-color 90ms ease;
     border: 1px solid transparent;
   }
   button:hover { background: #141A28; color: #FFF; border-color: #25304A; }
-  .brand { color: #A78BFA; font-weight: 700; }
-  .brand .ic { color: #00E5FF; }
-  .ic-btn { padding: 4px 6px; color: #94A3B8; }
-  .ic-btn svg, .pill svg { width: 13px; height: 13px; display: block; flex: none; }
+  button svg { width: 13px; height: 13px; display: block; flex: none; }
+  .brand { color: #A78BFA; font-weight: 700; gap: 6px; }
+  .brand-orb {
+    width: 15px; height: 15px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #C4B5FD, #7C3AED);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #07080B; font-size: 9px; font-weight: 800; box-shadow: 0 0 8px rgba(139,92,246,0.55);
+  }
+  .ws { padding: 4px 7px; color: #64748B; border-radius: 0; border-bottom: 2px solid transparent; }
+  .ws.on { color: #00E5FF; border-bottom-color: #00E5FF; }
+  .ws:hover { background: transparent; border-color: transparent; border-bottom-color: rgba(0,229,255,0.45); color: #E2E8F0; }
+  .ic-btn { padding: 4px 5px; color: #CBD5E1; }
   .ic-btn:hover { color: #00E5FF; }
-  .pill { background: #0D111A; border: 1px solid #1C2333; padding: 3px 8px; border-radius: 5px; font-size: 11px; }
-  .pill.cyan { color: #00E5FF; border-color: rgba(0,229,255,0.38); }
-  .pill.green { color: #4ADE80; border-color: rgba(74,222,128,0.35); }
-  .pill.amber { color: #F59E0B; border-color: rgba(245,158,11,0.45); }
-  .sep { width: 1px; height: 14px; background: #1E2536; margin: 0 2px; }
+  .ic-violet { color: #A78BFA; }
+  .ic-green { color: #34D399; }
+  .stat { padding: 3px 6px; color: #E2E8F0; font-size: 11.5px; }
+  .stat.ok { color: #E2E8F0; }
+  .stat.warn { color: #F59E0B; }
+  .mode {
+    background: #0D111A; border: 1px solid rgba(0,229,255,0.38); color: #00E5FF;
+    padding: 3px 7px; border-radius: 5px; font-size: 10px; letter-spacing: 0.4px;
+  }
 </style>
 </head>
 <body>
 <div class="bar">
   <div class="grp">
-    <button class="brand" data-cmd="radial.open" title="AitherOS Radial Constellation (Alt+Space)"><span class="ic">✦</span> aitheros</button>
-    <button data-cmd="files.open" title="Open Files / Strata">▤ files</button>
-    <button data-cmd="terminal.open" title="Open Terminal / awsh">&gt;_ term</button>
+    <button class="brand" data-cmd="launcher.open" title="Aither Launcher (Super)"><span class="brand-orb">✦</span> aitheros</button>
+    <button data-cmd="files.open" title="AitherStrata Mesh File Manager (Win+E)">
+      <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M3 6a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z"/></svg>
+      <span>files</span>
+    </button>
+    <button data-cmd="terminal.open" title="Windows Terminal / awsh">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 11 12 7 15"/><line x1="13" y1="15" x2="17" y2="15"/></svg>
+      <span>term</span>
+    </button>
+    <button class="ws on" data-cmd="input.key.desktop_prev" title="Previous Virtual Desktop (Win+Ctrl+Left)">1</button>
+    <button class="ws" data-cmd="input.key.desktop_next" title="Next Virtual Desktop (Win+Ctrl+Right)">2</button>
   </div>
+
   <div class="center" id="clock">--</div>
+
   <div class="grp">
-    <button class="ic-btn" data-cmd="snip.region" title="Vision / Freeze-Frame Snip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
-    <button class="ic-btn" data-cmd="input.dictate" title="AI Voice Dictate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/></svg></button>
-    <button class="ic-btn" data-cmd="app.music" title="Music Player"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></button>
-    <button class="ic-btn" data-cmd="shell.sidecar" title="Toggle awcopilot Sidecar (Ctrl+Alt+Shift+C)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>
+    <button class="ic-btn" data-cmd="snip.region" title="Vision / Freeze-Frame Snip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+    <button class="ic-btn" data-cmd="input.dictate" title="AI Voice Dictate">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+    </button>
+    <button class="ic-btn ic-violet" data-cmd="app.eusyra" title="Eusyra Studio">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9 12h6M12 8v8"/></svg>
+    </button>
+    <button class="ic-btn ic-green" data-cmd="gargbot.open" title="GargBot">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="7" width="16" height="12" rx="3"/><circle cx="9.5" cy="13" r="1.3" fill="currentColor"/><circle cx="14.5" cy="13" r="1.3" fill="currentColor"/><line x1="12" y1="3" x2="12" y2="7"/></svg>
+    </button>
+    <button class="ic-btn" data-cmd="app.artcraft" title="ArtCraft / Theme">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 0-9h-4Z"/></svg>
+    </button>
+    <button class="stat" id="hwPill" data-cmd="shell.system" title="Local GPU VRAM · Temp · RAM">✦ --</button>
+    <button class="stat ok" id="pulsePill" data-cmd="app.pulse" title="Live Fleet Pulse (pulse.aitherium.com)">♡ --</button>
+    <button class="ic-btn" id="volBtn" data-cmd="input.key.volume_mute" title="Audio (Click: Mute · Scroll: Volume)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>
+    </button>
+    <button class="ic-btn" data-cmd="app.pulse" title="AitherMesh Online">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>
+    </button>
     <button class="ic-btn" data-cmd="inbox.open" title="Decision Cards Inbox" id="inboxBtn">✓</button>
-    <span class="sep"></span>
-    <button class="pill" id="hwPill" data-cmd="shell.system" title="Local GPU / VRAM / RAM telemetry">✦ --</button>
-    <button class="pill green" id="pulsePill" data-cmd="app.pulse" title="Live Fleet Pulse (pulse.aitherium.com)">♥ --</button>
-    <button class="pill cyan" id="modePill" data-cmd="shell.mouse-cycle" title="Cycle Mouse Hand Mode (M4+M5): BROWSE / TOUCHPAD / OFF">BROWSE</button>
+    <button class="mode" id="modePill" data-cmd="shell.mouse-cycle" title="Cycle Mouse Hand Mode (M4+M5): BROWSE / TOUCHPAD / OFF">BROWSE</button>
   </div>
 </div>
 <script>
@@ -67,11 +108,18 @@
   document.querySelectorAll("[data-cmd]").forEach((b) => {
     b.addEventListener("click", () => api.run?.(b.getAttribute("data-cmd")));
   });
+  document.getElementById("volBtn")?.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    api.run?.(e.deltaY < 0 ? "input.key.volume_up" : "input.key.volume_down");
+  }, { passive: false });
+
   function tickClock() {
     const d = new Date();
-    const s = d.toLocaleDateString("en-US", { weekday: "short", day: "2-digit", month: "short" })
-      + "  " + d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
-    document.getElementById("clock").textContent = s;
+    const wk = d.toLocaleDateString("en-US", { weekday: "short" });
+    const day = String(d.getDate()).padStart(2, "0");
+    const mon = d.toLocaleDateString("en-US", { month: "short" });
+    const tm = d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+    document.getElementById("clock").textContent = `${wk} ${day} ${mon}  ${tm}`;
   }
   tickClock();
   setInterval(tickClock, 10000);
@@ -88,8 +136,8 @@
       const pp = document.getElementById("pulsePill");
       if (p && Array.isArray(p.hosts) && p.hosts.length) {
         const up = p.hosts.filter((h) => !h.stale).length;
-        pp.textContent = `♥ ${up}/${p.hosts.length}`;
-        pp.className = "pill " + (up === p.hosts.length ? "green" : "amber");
+        pp.textContent = `♡ ${up}/${p.hosts.length}`;
+        pp.className = "stat " + (up === p.hosts.length ? "ok" : "warn");
       }
       const inb = await api.getInbox?.();
       const ib = document.getElementById("inboxBtn");
@@ -100,8 +148,7 @@
       const inp = await api.getInputState?.();
       const mp = document.getElementById("modePill");
       if (inp && mp) {
-        const m = String(inp.mouse_mode || "browse").toUpperCase();
-        mp.textContent = m;
+        mp.textContent = String(inp.mouse_mode || "browse").toUpperCase();
       }
     } catch {}
   }

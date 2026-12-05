@@ -21,7 +21,7 @@
   .win-btn {
     all: unset; box-sizing: border-box; cursor: pointer;
     display: inline-flex; align-items: center; gap: 6px;
-    height: 24px; max-width: 220px; min-width: 90px; flex: 0 1 190px;
+    height: 24px; max-width: 224px; min-width: 88px; flex: 0 1 196px;
     padding: 0 9px; border-radius: 6px;
     background: #0D111B; border: 1px solid #1C2436; color: #94A3B8;
     font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -30,12 +30,18 @@
   .win-btn:hover { background: #141B2B; color: #E2E8F0; border-color: #2C3A57; }
   .win-btn.active {
     background: rgba(0, 229, 255, 0.14);
-    border-color: rgba(0, 229, 255, 0.72);
-    color: #E8F9FF; font-weight: 600;
-    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.18);
+    border-color: rgba(0, 229, 255, 0.82);
+    color: #00E5FF; font-weight: 650;
+    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.22);
   }
-  .dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: #475569; }
-  .win-btn.active .dot { background: #00E5FF; box-shadow: 0 0 6px #00E5FF; }
+  .ic { width: 13px; height: 13px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; color: #64748B; }
+  .win-btn.active .ic { color: #00E5FF; }
+  .ic.browser { color: #38BDF8; }
+  .ic.code { color: #A78BFA; }
+  .ic.files { color: #F59E0B; }
+  .ic.term { color: #34D399; }
+  .ic.aither { color: #00E5FF; }
+  .ic svg { width: 13px; height: 13px; display: block; }
   .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .empty { color: #64748B; font-size: 11px; padding-left: 4px; }
 </style>
@@ -48,6 +54,25 @@
   const strip = document.getElementById("strip");
   let lastKey = "";
 
+  const ICONS = {
+    browser: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>',
+    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    aither: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>',
+    app: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>',
+  };
+
+  function iconKind(title) {
+    const t = String(title || "").toLowerCase();
+    if (/chrome|edge|firefox|brave|vivaldi|opera|chromium/.test(t)) return "browser";
+    if (/antigravity|visual studio|code|cursor|zed|windsurf/.test(t)) return "code";
+    if (/file explorer|aitherstrata|aither files/.test(t)) return "files";
+    if (/terminal|powershell|cmd|wsl|bash|awsh|ubuntu|awnix/.test(t)) return "term";
+    if (/aither|expedition|gargbot|iris/.test(t)) return "aither";
+    return "app";
+  }
+
   function render(wins) {
     const arr = Array.isArray(wins) ? wins : [];
     const key = arr.map((w) => `${w.hwnd}:${w.active ? 1 : 0}:${w.title}`).join("|");
@@ -59,10 +84,11 @@
       return;
     }
     for (const w of arr.slice(0, 14)) {
+      const k = iconKind(w.title);
       const b = document.createElement("button");
       b.className = "win-btn" + (w.active ? " active" : "");
       b.title = w.title;
-      b.innerHTML = `<span class="dot"></span><span class="lbl"></span>`;
+      b.innerHTML = `<span class="ic ${k}">${ICONS[k]}</span><span class="lbl"></span>`;
       b.querySelector(".lbl").textContent = w.title;
       b.addEventListener("click", () => api.focusWindow?.(w.hwnd));
       strip.appendChild(b);
