@@ -3389,6 +3389,73 @@ function secretPromptScript() {
  * of the open card, never from the renderer: a compromised page must not be
  * able to redirect a typed secret to a name of its choosing.
  */
+function storeSecretViaAdk(secretName, value) {
+  return new Promise((resolve) => {
+    if (!secretName || !/^[A-Za-z0-9_.@:-]{3,120}$/.test(secretName)) {
+      return resolve({ ok: false, error: "invalid secret name" });
+    }
+    const { spawn } = require("node:child_process");
+    const bin = process.platform === "win32" ? "adk.exe" : "adk";
+    let child;
+    try {
+      child = spawn(bin, ["secret", "set", secretName, "--stdin"], {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (err) {
+      return resolve({ ok: false, error: err && err.message ? err.message : "adk not available" });
+    }
+    let stderr = "";
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* ignore */ }
+      resolve({ ok: false, error: "adk secret set timed out" });
+    }, 20_000);
+    child.stderr.on("data", (d) => { stderr += String(d || ""); });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: err && err.message ? err.message : "adk spawn failed" });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) return resolve({ ok: true });
+      const clean = stderr.split(value).join("[redacted]").trim().slice(0, 180);
+      resolve({ ok: false, error: clean || `adk secret set exited ${code}` });
+    });
+    try {
+      child.stdin.write(String(value) + "\n");
+      child.stdin.end();
+    } catch { /* ignore */ }
+  });
+}
+
+async function storeFairyCardCredential(id, value, secretName) {
+  if (typeof value !== "string" || value.length === 0) return { ok: false, error: "nothing entered" };
+  const card = (openDecisions || []).find((c) => c && c.id === id);
+  if (card && String(card.kind || "").toLowerCase() === "credential") {
+    const res = await storeCardCredential(id, value);
+    if (res && res.ok) return res;
+    if (secretName) {
+      const fb = await storeSecretViaAdk(secretName, value);
+      if (fb && fb.ok) {
+        try { await decisionCards.cancelCard(id, `stored ${secretName} via AitherSecrets`); } catch { /* best-effort */ }
+        return { ok: true };
+      }
+    }
+    return res || { ok: false, error: "credential store failed" };
+  }
+  if (!secretName) return { ok: false, error: "no vault secret name on this card" };
+  const stored = await storeSecretViaAdk(secretName, value);
+  if (!stored || !stored.ok) return stored;
+  // Clear or retry the escalation card now that the secret is stored in AitherSecrets.
+  if (card && Array.isArray(card.options)) {
+    const retryOpt = card.options.find((o) => o && (o.key === "retry" || o.key === "mine"));
+    if (retryOpt) {
+      try { await answerDeckCard(id, retryOpt.key, `stored ${secretName} in AitherSecrets`); } catch { /* best-effort */ }
+    }
+  }
+  return { ok: true };
+}
+
 function storeCardCredential(id, value) {
   if (typeof id !== "string" || !/^d-[a-z0-9]{4,12}$/.test(id)) {
     return { ok: false, error: "not a card id" };
@@ -9334,6 +9401,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       // the mic is muted; "Read it to me" (force) is the owner asking, so it speaks.
       attention: {
         answer: (id, key) => answerDeckCard(id, key, null),
+        storeCredential: (id, value, secretName) => storeFairyCardCredential(id, value, secretName),
         open: (id) => openInbox(id || null),
         // "N more waiting ›" (owner, 2026-11-10): the whole queue as ONE searchable
         // list, not the Inbox on whatever card it last showed. Read-only; a row

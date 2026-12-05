@@ -846,6 +846,34 @@ function cardLinks(card) {
   return out.slice(0, 3).map(({ url, label }) => ({ url, label }));
 }
 
+/** Extract the vault secret name a credential card (or credential-blocked escalation card) needs. */
+function inferSecretName(card) {
+  if (!card || typeof card !== "object") return "";
+  const direct = String(
+    card.secret_name || card.secretName
+    || (card.credential && (card.credential.name || card.credential.secret_name || card.credential.secretName))
+    || (card.recipe_vars && (card.recipe_vars.secret_name || card.recipe_vars.secret))
+    || ""
+  ).trim();
+  if (direct && /^[A-Za-z0-9_.@:-]{3,120}$/.test(direct)) return direct;
+  const hay = [
+    String(card.title || ""),
+    String(card.summary || card.detail || ""),
+    ...(Array.isArray(card.facts) ? card.facts.map((f) => String(f || "")) : []),
+  ].join("\n");
+  if (!/vault|credential|secret|password|token|api[\s_-]?key|bridge/i.test(hay)) return "";
+  const patterns = [
+    /(?:stored in the vault as|vault (?:key|secret|as)|secret(?:_name)?\s*[:=]|needs\s+)([a-z0-9_]+(?:@[a-z0-9.-]+)?)/i,
+    /\b(proton_bridge_pw_[A-Za-z0-9_.@+-]+)\b/,
+    /\b([A-Z][A-Z0-9_]{3,}(?:_TOKEN|_API_KEY|_KEY|_SECRET|_PASSWORD|_PW))\b/,
+  ];
+  for (const re of patterns) {
+    const m = hay.match(re);
+    if (m && m[1] && m[1].length >= 4 && m[1].length <= 120) return m[1];
+  }
+  return "";
+}
+
 /** What the whisper shows: the card's own options (max 3), never invented ones. */
 function whisperView(decision, nowMs = Date.now()) {
   if (!decision || !decision.card) return null;
@@ -895,6 +923,7 @@ function whisperView(decision, nowMs = Date.now()) {
     links: kind === "credential" ? [] : cardLinks(card),
     options,
     credential: kind === "credential",
+    secretName: inferSecretName(card),
     more: Math.max(0, Number(decision.more) || 0),
     moreLabel: decision.older > 0
       ? backlogLabel(Math.max(0, (Number(decision.more) || 0) - (Number(decision.older) || 0)), decision.older)
@@ -1040,6 +1069,7 @@ module.exports = {
   nudgePlacement,
   flutterOffset,
   cardLinks,
+  inferSecretName,
   whisperView,
   chimePattern,
   chatContext,

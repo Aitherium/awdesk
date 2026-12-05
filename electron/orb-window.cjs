@@ -837,7 +837,7 @@ function ensureSwarm() {
     x: 0, y: 0, width: 160, height: 160,
     show: false, frame: false, transparent: true, resizable: false, movable: false,
     minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true,
-    alwaysOnTop: true, hasShadow: false, focusable: false, title: "Aither swarm",
+    alwaysOnTop: true, hasShadow: false, focusable: true, title: "Aither swarm",
     backgroundColor: "#00000000",
     webPreferences: {
       preload: path.join(__dirname, "orb-preload.cjs"),
@@ -5441,6 +5441,22 @@ async function nudgeAct(action, key) {
     if (opened === false) return { ok: false, error: "terminal unavailable" };
     if (nudging === n) endNudge("seen");
     return { ok: true, copied: true };
+  }
+  if (what === "credential") {
+    const val = String(key || "");
+    if (!val) return { ok: false, error: "nothing entered" };
+    const secretName = fairyAttention.inferSecretName(card);
+    let verdict;
+    try { verdict = await hookValue("storeCredential", card.id, val, secretName); } catch (err) {
+      verdict = { ok: false, error: err && err.message ? err.message : "credential store failed" };
+    }
+    if (nudging !== n) return { ok: Boolean(verdict && verdict.ok) };
+    if (!verdict || !verdict.ok) {
+      sendNudge("orb:nudge-flash", { text: (verdict && verdict.error) || "Could not store secret in AitherSecrets", error: true, keep: true });
+      return { ok: false, error: (verdict && verdict.error) || "credential store failed" };
+    }
+    confirmThenEnd(n, secretName ? `Stored ${secretName} in AitherSecrets` : "Stored in AitherSecrets", "acted");
+    return { ok: true };
   }
   if (what === "answer") {
     const opt = (Array.isArray(card.options) ? card.options : []).find((o) => o && o.key === String(key));
