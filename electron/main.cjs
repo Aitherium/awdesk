@@ -5325,7 +5325,40 @@ function trayTemplateNow() {
   // Radial Constellation + Switchable Encasing OS Shell + Freeze Snip + Voice + Inbox + All Tools submenu + Quit.
   const waitingCount = Array.isArray(needsYou) ? needsYou.length : 0;
   const quitRow = trayTemplate.find((r) => typeof r.label === "string" && r.label.startsWith("Quit "));
-  const restRows = trayTemplate.filter((r) => r !== quitRow);
+  const rawRest = trayTemplate.filter((r) => {
+    if (r === quitRow) return false;
+    const lbl = String(r.label || "");
+    if (process.platform !== "win32" && /windows sandbox/i.test(lbl)) return false;
+    return true;
+  });
+  // Group the 35+ flat rows into 4 clean submenus by natural home so the tray menu is never a wall of items.
+  const companionGroup = [];
+  const voiceGroup = [];
+  const decisionsGroup = [];
+  const systemGroup = [];
+  const otherGroup = [];
+  for (const row of rawRest) {
+    if (row.type === "separator") continue;
+    const lbl = String(row.label || "").toLowerCase();
+    if (/companion|avatar|spirit|orb|stage|character|sprite|safe mode|show aither/.test(lbl)) {
+      companionGroup.push(row);
+    } else if (/speak|microphone|voice|sound|mute/.test(lbl)) {
+      voiceGroup.push(row);
+    } else if (/inbox|quiet|card|now\s+[—-]/.test(lbl)) {
+      decisionsGroup.push(row);
+    } else if (/house|posture|local ai|awsh|system|mission|fleet|canvas|spaces|aitheros|desktop|settings|search|windows sandbox/.test(lbl)) {
+      systemGroup.push(row);
+    } else {
+      otherGroup.push(row);
+    }
+  }
+  const restRows = [
+    ...(companionGroup.length ? [{ label: "Companion && Avatar", submenu: companionGroup }] : []),
+    ...(voiceGroup.length ? [{ label: "Voice && Audio", submenu: voiceGroup }] : []),
+    ...(decisionsGroup.length ? [{ label: "Decisions && Quiet", submenu: decisionsGroup }] : []),
+    ...(systemGroup.length ? [{ label: "System && Fleet", submenu: systemGroup }] : []),
+    ...(otherGroup.length ? [{ type: "separator" }, ...otherGroup] : []),
+  ];
   const linuxLayoutRow = (() => {
     if (process.platform !== "linux") return null;
     const cfgPath = path.join(os.homedir(), ".config", "awnix", "desktop.json");
