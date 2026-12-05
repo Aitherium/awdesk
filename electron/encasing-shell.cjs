@@ -411,7 +411,22 @@ function createEncasingShell({
     if (cmd === "shell.sidecar-close") { void closeRight(); return; }
     if (cmd === "shell.spirits") { void openRight("spirits"); return; }
     if (cmd === "shell.system") { void openRight("system"); return; }
-    if (cmd === "console.open" || cmd === "browser.open") { openExternalUrl("https://app.aitherium.com/"); return; }
+    if (cmd === "console.open" || cmd === "browser.open") {
+      if (process.platform === "win32" && appBar.isSupported()) {
+        void appBar.listWindows().then((wins) => {
+          const re = /google chrome|microsoft.{0,2}edge|brave|mozilla firefox|chromium|vivaldi|opera/i;
+          const existing = Array.isArray(wins) ? wins.find((w) => w && re.test(String(w.title || ""))) : null;
+          if (existing && existing.hwnd) {
+            void appBar.focusWindow(existing.hwnd);
+          } else {
+            openExternalUrl("https://app.aitherium.com/");
+          }
+        }).catch(() => openExternalUrl("https://app.aitherium.com/"));
+        return;
+      }
+      openExternalUrl("https://app.aitherium.com/");
+      return;
+    }
     if (cmd === "chat.open") { void toggleRight("connect"); return; }
     if (cmd === "inbox.open") { openExternalUrl("https://app.aitherium.com/decisions"); return; }
     if (cmd === "settings.open") { openExternalUrl("https://app.aitherium.com/settings"); return; }
