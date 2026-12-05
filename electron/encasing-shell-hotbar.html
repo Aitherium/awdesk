@@ -38,7 +38,7 @@
   .deck {
     display: flex; align-items: center; gap: 5px; flex: 1; max-width: 1480px; margin: 0 auto;
     padding: 3px 6px; border-radius: 10px;
-    background: rgba(10, 13, 21, 0.92); border: 1px solid rgba(139, 92, 246, 0.28);
+    background: #07080B; border: 1px solid rgba(255, 255, 255, 0.08);
   }
   .pager {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -69,18 +69,18 @@
   .slots { display: flex; flex: 1; gap: 5px; min-width: 0; }
   .slot {
     flex: 1; min-width: 0; height: 40px; padding: 4px 6px 3px;
-    border-radius: 8px; background: linear-gradient(180deg, #101725 0%, #0A0F1A 100%);
-    border: 1px solid #1E293E; border-bottom: 2px solid var(--slot-rim, #22D3EE);
+    border-radius: 8px; background: #0C0E13;
+    border: 1px solid rgba(255, 255, 255, 0.08);
     flex-direction: column; gap: 2px; position: relative;
   }
-  .slot:hover { background: linear-gradient(180deg, #162035 0%, #0E1524 100%); border-color: #334669; border-bottom-color: var(--slot-rim, #22D3EE); transform: translateY(-1px); }
-  .slot.hi { border-color: rgba(250, 204, 21, 0.72); border-bottom-color: #FACC15; box-shadow: inset 0 0 12px rgba(250,204,21,0.08); }
+  .slot:hover { background: #141822; border-color: rgba(255, 255, 255, 0.22); transform: translateY(-1px); }
+  .slot.hi { border-color: rgba(255, 255, 255, 0.28); background: #121620; }
   .slot .k {
     position: absolute; top: 3px; left: 4px;
-    font: 700 8px/1 var(--font-mono, monospace); color: #FACC15;
-    background: rgba(250,204,21,0.12); padding: 1px 3px; border-radius: 3px;
+    font: 700 8px/1 var(--font-mono, monospace); color: #94A3B8;
+    background: rgba(255,255,255,0.06); padding: 1px 3px; border-radius: 3px;
   }
-  .slot .ic { display: flex; align-items: center; justify-content: center; color: var(--slot-ic, #38BDF8); margin-top: 1px; }
+  .slot .ic { display: flex; align-items: center; justify-content: center; color: #CBD5E1; margin-top: 1px; }
   .slot .ic svg { width: 16px; height: 16px; }
   .slot .lb { font-size: 10px; font-weight: 600; color: #E2E8F0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
   .right-dock {
@@ -207,31 +207,31 @@
     {
       cat: "apps", label: "APPS 2/2",
       items: [
-        { k: "F1", ic: "mail", lb: "AitherMail", cmd: "app.mail", c: "#38BDF8", hi: true },
-        { k: "F2", ic: "share", lb: "AitherRelay", cmd: "app.relay", c: "#A855F7" },
-        { k: "F3", ic: "compass", lb: "Expeditions", cmd: "app.expeditions", c: "#34D399" },
-        { k: "F4", ic: "image", lb: "MediaForge", cmd: "app.mediaforge", c: "#EC4899" },
-        { k: "F5", ic: "heart", lb: "Pulse", cmd: "app.pulse", c: "#22C55E" },
-        { k: "F6", ic: "sparkles", lb: "GargBot", cmd: "app.gargbot", c: "#F59E0B" },
-        { k: "F7", ic: "volume", lb: "Audio", cmd: "audio.settings", c: "#38BDF8" },
-        { k: "F8", ic: "edit", lb: "Notes", cmd: "note.new", c: "#FACC15" },
-        { k: "F9", ic: "grid", lb: "HUD", cmd: "shell.system", c: "#8B5CF6" },
-        { k: "F10", ic: "check", lb: "Decisions", cmd: "inbox.open", c: "#34D399" },
+        { k: "F1", ic: "mail", lb: "AitherMail", cmd: "app.mail", c: "#CBD5E1", hi: true },
+        { k: "F2", ic: "chat", lb: "Copilot", cmd: "shell.sidecar", c: "#CBD5E1" },
+        { k: "F3", ic: "eye", lb: "Vision", cmd: "snip.region", c: "#CBD5E1" },
+        { k: "F4", ic: "image", lb: "Studio", cmd: "spirit.iris", c: "#CBD5E1" },
+        { k: "F5", ic: "compass", lb: "Expeditions", cmd: "app.expeditions", c: "#CBD5E1" },
+        { k: "F6", ic: "heart", lb: "Pulse", cmd: "app.pulse", c: "#CBD5E1" },
+        { k: "F7", ic: "globe", lb: "openAW", cmd: "app.aitherone", c: "#CBD5E1" },
+        { k: "F8", ic: "sparkles", lb: "GargBot", cmd: "app.gargbot", c: "#CBD5E1" },
+        { k: "F9", ic: "edit", lb: "Notes", cmd: "note.new", c: "#CBD5E1" },
+        { k: "F10", ic: "check", lb: "Decisions", cmd: "inbox.open", c: "#CBD5E1" },
       ],
     },
     {
       cat: "skills", label: "SKL·WEB 1/3", ctx: "web",
       items: [
-        { k: "F1", ic: "search", lb: "Research", cmd: "spirit.lyra", c: "#38BDF8" },
-        { k: "F2", ic: "mic", lb: "Dictate", cmd: "input.dictate", c: "#FB7185" },
-        { k: "F3", ic: "eye", lb: "ScreenAI", cmd: "snip.region", c: "#38BDF8" },
-        { k: "F4", ic: "keyboard", lb: "TouchKeys", cmd: "input.qwerty", c: "#22D3EE" },
-        { k: "F5", ic: "brain", lb: "6-Pillars", cmd: "app.aitherone", c: "#34D399" },
-        { k: "F6", ic: "users", lb: "Council", cmd: "app.relay", c: "#22D3EE", hi: true },
-        { k: "F7", ic: "share", lb: "SkillHub", cmd: "app.expeditions", c: "#FACC15" },
-        { k: "F8", ic: "image", lb: "MediaGen", cmd: "app.mediaforge", c: "#EC4899" },
-        { k: "F9", ic: "volume", lb: "ReadCard", cmd: "talk.toggle", c: "#A855F7" },
-        { k: "F10", ic: "check", lb: "VeraSpec", cmd: "spirit.vera", c: "#34D399" },
+        { k: "F1", ic: "search", lb: "Research", cmd: "spirit.lyra", c: "#CBD5E1" },
+        { k: "F2", ic: "mic", lb: "Dictate", cmd: "input.dictate", c: "#CBD5E1" },
+        { k: "F3", ic: "eye", lb: "ScreenAI", cmd: "snip.region", c: "#CBD5E1" },
+        { k: "F4", ic: "keyboard", lb: "TouchKeys", cmd: "input.qwerty", c: "#CBD5E1" },
+        { k: "F5", ic: "brain", lb: "6-Pillars", cmd: "app.aitherone", c: "#CBD5E1" },
+        { k: "F6", ic: "users", lb: "Council", cmd: "spirit.aither", c: "#CBD5E1", hi: true },
+        { k: "F7", ic: "share", lb: "SkillHub", cmd: "app.expeditions", c: "#CBD5E1" },
+        { k: "F8", ic: "image", lb: "Studio", cmd: "spirit.iris", c: "#CBD5E1" },
+        { k: "F9", ic: "volume", lb: "ReadCard", cmd: "talk.toggle", c: "#CBD5E1" },
+        { k: "F10", ic: "check", lb: "VeraSpec", cmd: "spirit.vera", c: "#CBD5E1" },
       ],
     },
     {
@@ -254,7 +254,7 @@
       items: [
         { k: "F1", ic: "music", lb: "Music", cmd: "app.music", c: "#F43F5E", hi: true },
         { k: "F2", ic: "volume", lb: "Play/Pause", cmd: "media.playpause", c: "#38BDF8" },
-        { k: "F3", ic: "image", lb: "MediaGen", cmd: "app.mediaforge", c: "#EC4899" },
+        { k: "F3", ic: "image", lb: "Studio", cmd: "spirit.iris", c: "#CBD5E1" },
         { k: "F4", ic: "sparkles", lb: "Iris", cmd: "spirit.iris", c: "#C084FC" },
         { k: "F5", ic: "scissors", lb: "Snip/Vis", cmd: "snip.region", c: "#22D3EE" },
         { k: "F6", ic: "mic", lb: "Dictate", cmd: "input.dictate", c: "#FB7185" },
