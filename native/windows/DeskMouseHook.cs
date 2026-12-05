@@ -63,6 +63,7 @@ internal static class DeskMouseHook
     private const ushort VK_TAB = 0x09;
     private const ushort VK_SHIFT_U = 0x10;
     private const ushort VK_CONTROL = 0x11;
+    private const ushort VK_LCONTROL = 0xA2;
     private const ushort VK_MENU = 0x12;
     private const ushort VK_LWIN = 0x5B;
     private const ushort VK_LEFT = 0x25;
@@ -321,28 +322,31 @@ internal static class DeskMouseHook
     private static void SendKeyCombo(params ushort[] vks)
     {
         int n = vks.Length;
-        var inp = new INPUT[n * 2];
+        var down = new INPUT[n];
+        var up = new INPUT[n];
         for (int i = 0; i < n; i++)
         {
             ushort vk = vks[i];
             uint ext = IsExtendedKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0u;
-            inp[i].type = INPUT_KEYBOARD;
-            inp[i].u.ki.wVk = vk;
-            inp[i].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
-            inp[i].u.ki.dwFlags = ext;
-            inp[i].u.ki.dwExtraInfo = AITHER_EXTRA;
+            down[i].type = INPUT_KEYBOARD;
+            down[i].u.ki.wVk = vk;
+            down[i].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+            down[i].u.ki.dwFlags = ext;
+            down[i].u.ki.dwExtraInfo = AITHER_EXTRA;
         }
         for (int i = 0; i < n; i++)
         {
             ushort vk = vks[n - 1 - i];
             uint ext = IsExtendedKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0u;
-            inp[n + i].type = INPUT_KEYBOARD;
-            inp[n + i].u.ki.wVk = vk;
-            inp[n + i].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
-            inp[n + i].u.ki.dwFlags = ext | KEYEVENTF_KEYUP;
-            inp[n + i].u.ki.dwExtraInfo = AITHER_EXTRA;
+            up[i].type = INPUT_KEYBOARD;
+            up[i].u.ki.wVk = vk;
+            up[i].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+            up[i].u.ki.dwFlags = ext | KEYEVENTF_KEYUP;
+            up[i].u.ki.dwExtraInfo = AITHER_EXTRA;
         }
-        SendInput((uint)inp.Length, inp, Marshal.SizeOf(typeof(INPUT)));
+        SendInput((uint)down.Length, down, Marshal.SizeOf(typeof(INPUT)));
+        Thread.Sleep(25);
+        SendInput((uint)up.Length, up, Marshal.SizeOf(typeof(INPUT)));
     }
 
     private static void FlushQueue()
@@ -472,10 +476,10 @@ internal static class DeskMouseHook
         {
             if (dir == "right") EnqueueInput(() =>
             {
-                if (IsOnLastVirtualDesktop()) SendKeyCombo(VK_LWIN, VK_CONTROL, VK_D);
-                else SendKeyCombo(VK_LWIN, VK_CONTROL, VK_RIGHT);
+                if (IsOnLastVirtualDesktop()) SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_D);
+                else SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_RIGHT);
             });
-            else if (dir == "left") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_LEFT));
+            else if (dir == "left") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_LEFT));
             else if (dir == "up") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_UP));
             else if (dir == "down") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN));
         }
