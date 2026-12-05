@@ -53,6 +53,9 @@ internal static class DeskMouseHook
     private const int VK_CTRL_I = 0x11;
     private const int VK_ALT_I = 0x12;
     private const uint VK_SPACE = 0x20;
+    private const uint VK_Q_U = 0x51;
+    private const uint VK_S_U = 0x53;
+    private const ushort VK_F4 = 0x73;
     private const uint VK_LWIN_U = 0x5B;
     private const uint VK_RWIN_U = 0x5C;
     private const ushort VK_MASK_NONE = 0xE8;
@@ -234,7 +237,7 @@ internal static class DeskMouseHook
     private static RECT _superDragStartRect;
 
     // Keyboard hook state
-    private static bool _lwinDown, _rwinDown, _winChorded, _winShiftAtDown, _swallowSpaceUp;
+    private static bool _lwinDown, _rwinDown, _winChorded, _winShiftAtDown, _swallowSpaceUp, _swallowSUp, _swallowQUp;
 
     private static LowLevelHookProc _mouseProc;
     private static LowLevelHookProc _kbdProc;
@@ -514,6 +517,27 @@ internal static class DeskMouseHook
                         Emit("{\"type\":\"key\",\"combo\":\"alt_space\",\"action\":\"" + _altSpaceAction + "\"}");
                         return (IntPtr)1;
                     }
+                }
+            }
+            if (vk == VK_Q_U)
+            {
+                if (isUp && _swallowQUp) { _swallowQUp = false; return (IntPtr)1; }
+                if (isDown && winHeld && !shift && !ctrl && !alt)
+                {
+                    _winChorded = true; _swallowQUp = true; SendMaskKeySync();
+                    EnqueueInput(() => SendKeyCombo(VK_MENU, VK_F4));
+                    Emit("{\"type\":\"key\",\"combo\":\"super_q\",\"action\":\"close_window\"}");
+                    return (IntPtr)1;
+                }
+            }
+            if (vk == VK_S_U)
+            {
+                if (isUp && _swallowSUp) { _swallowSUp = false; return (IntPtr)1; }
+                if (isDown && winHeld && !shift && !ctrl && !alt && _superSpaceAction != "off")
+                {
+                    _winChorded = true; _swallowSUp = true; SendMaskKeySync();
+                    Emit("{\"type\":\"key\",\"combo\":\"super_s\",\"action\":\"" + _superSpaceAction + "\"}");
+                    return (IntPtr)1;
                 }
             }
             if (isDown && winHeld && vk != VK_MASK_NONE) _winChorded = true;

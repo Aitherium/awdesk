@@ -645,12 +645,12 @@ function createEncasingShell({
       setTimeout(() => { void appBar.pinAll(); }, ms);
     }
     if (!pinTimer) {
-      // Guard against Chromium clamping frameless AppBar windows back into WorkArea on display change
+      // Guard against Chromium clamping frameless AppBar windows AND track auto-hidden Windows taskbar slide-up smoothly
       pinTimer = setInterval(() => {
         if ((leftWin && !leftWin.isDestroyed()) || (hotbarWin && !hotbarWin.isDestroyed()) || (rightWin && !rightWin.isDestroyed())) {
           void appBar.pinAll();
         }
-      }, 2500);
+      }, 300);
       if (pinTimer.unref) pinTimer.unref();
     }
   }
@@ -739,6 +739,10 @@ function createEncasingShell({
     //   2. Bottom 2D MMO Hotbar (0, bottom-52, fullW, 52)
     //   3. Left Rail (0, 30, 236, remainingH)
     //   4. Top Open-Window Strip (236, 30, fullW-236, 30)
+    // Auto-hide Windows taskbar while AitherOS shell is active (hotbar tracks it cleanly if hovered up)
+    if (appBar.isSupported()) {
+      try { await appBar.setTaskbarAutoHide(true); } catch { /* ignore */ }
+    }
     await openTopBar();
     await new Promise((r) => setTimeout(r, 70));
     await openHotbar({ dockBottom: true });

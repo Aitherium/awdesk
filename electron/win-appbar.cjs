@@ -173,14 +173,44 @@ public static class AitherAppBar {
     public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     public const uint SWP_NOOWNERZORDER = 0x0200;
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+    public const uint ABM_SETSTATE = 0x0000000A;
+    public const int ABS_AUTOHIDE = 0x00000001;
+    public static long BottomBarHwnd = 0;
+
+    public static void SetTaskbarAutoHide(bool autoHide) {
+        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        if (tray == IntPtr.Zero) return;
+        APPBARDATA abd = new APPBARDATA();
+        abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        abd.hWnd = tray;
+        abd.lParam = autoHide ? ABS_AUTOHIDE : 0;
+        SHAppBarMessage(ABM_SETSTATE, ref abd);
+    }
+
     public static void PinWindow(long hwndVal) {
         RECT rc;
         if (!Granted.TryGetValue(hwndVal, out rc)) return;
         IntPtr h = new IntPtr(hwndVal);
         int w = rc.right - rc.left;
         int ht = rc.bottom - rc.top;
-        SetWindowPos(h, HWND_TOPMOST, rc.left, rc.top, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        MoveWindow(h, rc.left, rc.top, w, ht, true);
+        int top = rc.top;
+        if (hwndVal == BottomBarHwnd) {
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            int screenH = GetSystemMetrics(1);
+            if (tray != IntPtr.Zero && screenH > 0) {
+                RECT tr;
+                if (GetWindowRect(tray, out tr)) {
+                    int trayTop = tr.top;
+                    top = (trayTop > 0 && trayTop < screenH - 4) ? Math.Max(0, trayTop - ht) : Math.Max(0, screenH - ht);
+                }
+            }
+        }
+        SetWindowPos(h, HWND_TOPMOST, rc.left, top, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        MoveWindow(h, rc.left, top, w, ht, true);
     }
 
     public static void PinAll() {
@@ -206,12 +236,14 @@ public static class AitherAppBar {
         else if (edge == 3) abd.rc.top = abd.rc.bottom - h;
         SHAppBarMessage(ABM_SETPOS, ref abd);
         Granted[hwndVal] = abd.rc;
+        if (edge == 3) BottomBarHwnd = hwndVal;
         PinWindow(hwndVal);
         return abd.rc.left + "," + abd.rc.top + "," + abd.rc.right + "," + abd.rc.bottom;
     }
 
     public static void Unregister(long hwndVal) {
         Granted.Remove(hwndVal);
+        if (BottomBarHwnd == hwndVal) BottomBarHwnd = 0;
         APPBARDATA abd = new APPBARDATA();
         abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
         abd.hWnd = new IntPtr(hwndVal);
@@ -302,6 +334,12 @@ try {
                 $n = [AitherAppBar]::RefitWindows($registered)
                 [AitherAppBar]::PinAll()
                 [Console]::Out.WriteLine("OK $n")
+            } elseif ($cmd -eq "TASKBAR_AUTOHIDE_ON") {
+                [AitherAppBar]::SetTaskbarAutoHide($true)
+                [Console]::Out.WriteLine("OK")
+            } elseif ($cmd -eq "TASKBAR_AUTOHIDE_OFF") {
+                [AitherAppBar]::SetTaskbarAutoHide($false)
+                [Console]::Out.WriteLine("OK")
             } elseif ($cmd -eq "QUIT") {
                 break
             } else {
@@ -455,6 +493,11 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     return send("REFIT");
   }
 
+  async function setTaskbarAutoHide(on) {
+    if (platform !== "win32") return { ok: false };
+    return send(on ? "TASKBAR_AUTOHIDE_ON" : "TASKBAR_AUTOHIDE_OFF");
+  }
+
   return {
     ABE_LEFT,
     ABE_TOP,
@@ -468,6 +511,7 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     focusWindow,
     pinAll,
     refitWindows,
+    setTaskbarAutoHide,
     isSupported: () => platform === "win32",
   };
 }
