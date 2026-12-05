@@ -148,8 +148,8 @@
     </div>
     <div class="av-img-wrap" id="avWrap"><div class="av-fallback">✦</div></div>
     <div class="btn-row">
-      <button class="pill-cyan" data-cmd="radial.open">✦ Radial</button>
-      <button class="pill-dim" data-cmd="shell.sidecar">✦ awcopilot</button>
+      <button class="pill-cyan" data-cmd="input.dictate" title="AI Voice Dictation / Talk to Aither">◉ Voice</button>
+      <button class="pill-dim" data-cmd="shell.sidecar" title="Toggle awcopilot sidecar">✦ awcopilot</button>
     </div>
   </div>
 
@@ -163,8 +163,8 @@
     <div class="grid-2">
       <button class="mini-btn" data-cmd="app.aitherone">● Profile</button>
       <button class="mini-btn" data-cmd="settings.open">✦ Settings</button>
-      <button class="mini-btn" data-cmd="shell.system">● Telemetry</button>
-      <button class="mini-btn" data-cmd="search.universal">✦ Command</button>
+      <button class="mini-btn" data-cmd="app.awsettings">✦ awSettings</button>
+      <button class="mini-btn" data-cmd="search.universal">◈ Command</button>
     </div>
   </div>
 
@@ -309,7 +309,7 @@
           const card = document.createElement("div");
           card.className = "d-card";
           card.style.cursor = "pointer";
-          card.title = item.url ? `Open ${item.title} in browser` : String(item.title || "");
+          card.title = `Inspect ${item.title || "Expedition"} natively`;
           const title = document.createElement("div");
           title.className = "d-title";
           const dot = document.createElement("span");
@@ -323,7 +323,7 @@
           sub.textContent = `${item.status || "active"}${item.id ? " · " + item.id : ""}`;
           card.append(title, sub);
           card.addEventListener("click", () => {
-            if (item.url) api.run?.("expedition.open", item.url);
+            if (item.fullId || item.kind === "expedition") api.run?.("expedition.open", item.fullId || item.id || "");
             else if (item.kind === "run") api.run?.("terminal.open");
             else api.run?.("inbox.open");
           });

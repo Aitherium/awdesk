@@ -2216,9 +2216,11 @@ function openModelBrowser() {
  *  2026-08-25: "STILL just opens a terminal tab instead of a chat window right
  *  there". One chat surface, in the app, no terminal. */
 function openTalkWindow() {
-  // "Talk to Aither" used to open the deck panel — a list of buttons, not a
-  // conversation. The conversation is the console's Chat pane.
-  openConsole("chat");
+  if (encasingShell && typeof encasingShell.openRight === "function") {
+    void encasingShell.openRight("connect");
+    return;
+  }
+  shell.openExternal("https://app.aitherium.com/");
 }
 
 /** The ONE way to the inbox (decision cards + agent messages): the detached
@@ -7168,7 +7170,7 @@ function browserAskAgent(prompt) {
 /** ONE entry point for every command surface (window, bridge, MCP): the request
  *  lands on the single CommandAgent so history and queue are consistent. */
 async function commandAction(text, { source = "unknown" } = {}) {
-  createCommandWindow(getFleetControl(), { createFleetWindow });
+  // Run through the shared CommandAgent WITHOUT spawning the legacy monochrome Electron Command popup
   const agentInstance = getCommandAgent(getFleetControl());
   return agentInstance.run(text, { source });
 }
@@ -7194,10 +7196,25 @@ async function commandAction(text, { source = "unknown" } = {}) {
  * @returns truthy when a surface is showing that pane
  */
 function openConsole(pane = null, param = null) {
-  const legacy = browserInternal.legacyConsole();
-  wireConsoleHost(legacy);
-  if (legacy) return pane ? focusConsolePane(pane, param) : true;
-  return browserWindow.openInternal(pane || "cards", param, { askAgent: browserAskAgent });
+  if (pane === "files" || pane === "strata") {
+    createFilesWindow();
+    return true;
+  }
+  if (pane === "chat") {
+    if (encasingShell && typeof encasingShell.openRight === "function") {
+      void encasingShell.openRight("connect");
+      return true;
+    }
+  }
+  const map = {
+    cards: "https://app.aitherium.com/decisions",
+    settings: "https://app.aitherium.com/settings",
+    fleet: "https://pulse.aitherium.com/",
+    spend: "https://app.aitherium.com/workspace/spend",
+    sessions: "https://app.aitherium.com/workspace/agents",
+  };
+  shell.openExternal(map[pane] || "https://app.aitherium.com/");
+  return true;
 }
 
 function wireConsoleHost(legacy) {
@@ -9653,7 +9670,11 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         // The two control-plane windows, one click from the deck (owner,
         // 2026-09-08: "no way for me to easily launch aither command").
         case "command":
-          createCommandWindow(getFleetControl(), { createFleetWindow });
+          if (encasingShell && typeof encasingShell.toggleLauncher === "function") {
+            encasingShell.toggleLauncher();
+          } else {
+            openTalkWindow();
+          }
           return true;
         case "fleet":
           createFleetWindow();
@@ -10141,7 +10162,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // kid desk whatever the adult gate says.
     try {
       require("./pins-window.cjs").configurePins({
-        openInBrowser: (url) => { browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url }); return { ok: true, url }; },
+        openInBrowser: (url) => { shell.openExternal(url); return { ok: true, url }; },
         launchApp: (src) => launchPinnedApp(src),
         onChange: () => { if (tray) refreshTrayMenu(); },
       });

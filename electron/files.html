@@ -2,1128 +2,892 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' file:; script-src 'unsafe-inline'; img-src data:; frame-src file:;" />
-<title>Files</title>
-<link rel="stylesheet" href="aither-tokens.css" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' file:; script-src 'unsafe-inline'; img-src data: file:; media-src file:; frame-src file:;" />
+<title>AitherStrata — Mesh File Manager</title>
 <style>
-  /* Colours come from aither-tokens.css (generated from Veil's tokens). */
-  :root { --amber: var(--warning); --red: var(--destructive); --green: var(--success); }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
-    font: 13px/1.45 var(--font-sans); }
-  body { display: grid; grid-template-rows: 44px auto auto auto 1fr; height: 100vh; }
-  .bar { display: flex; align-items: center; gap: 10px; padding: 0 14px;
-    border-bottom: 1px solid var(--line); min-width: 0; }
-  .embedded .bar .title { display: none; }
-  .bar .title { font-weight: 600; }
-  .bar .state { color: var(--muted); font-size: 12px; flex: 1; min-width: 0;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .bar .say { font-size: 12px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .say.err { color: var(--red); } .say.ok { color: var(--green); }
-  .chip { appearance: none; border: 1px solid var(--line); background: var(--btn);
-    color: var(--muted); border-radius: 6px; padding: 5px 10px; cursor: pointer; font: inherit; white-space: nowrap; }
-  .chip:hover { background: var(--btn-hi); color: var(--fg); }
-  .chip:disabled { opacity: .5; cursor: default; }
-  .chip.primary { color: var(--fg); border-color: color-mix(in oklch, var(--brand), var(--background) 50%); }
-  .chip.small { padding: 2px 8px; font-size: 11px; }
-  .chip.on { color: var(--fg); background: var(--panel); }
-  .chip.danger:hover { color: var(--red); }
-  /* tabs */
-  .tabs { display: flex; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
-  .tab { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid var(--line);
-    border-bottom: 0; border-radius: 6px 6px 0 0; color: var(--muted); cursor: pointer; max-width: 200px; font-size: 12px; }
-  .tab.active { background: var(--panel); color: var(--fg); }
-  .tab .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tab button { appearance: none; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 4px; font: inherit; }
-  .tab button:hover { color: var(--fg); }
-  /* nav: back/forward/up + breadcrumb/address + filter */
-  .nav { display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); }
-  .crumbs { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; overflow: hidden; gap: 2px; align-items: center;
-    border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; cursor: text; min-height: 28px; font-size: 12px; }
-  .crumbs button { appearance: none; background: none; border: 0; color: var(--muted); cursor: pointer;
-    font: inherit; padding: 2px 4px; border-radius: 4px; white-space: nowrap; }
-  .crumbs button:hover { color: var(--fg); background: var(--btn); }
-  .crumbs .sep { color: var(--surface-400); }
-  .crumbs .grow { flex: 1; min-width: 12px; align-self: stretch; }
-  input.field { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
-    padding: 5px 8px; font: inherit; font-size: 12px; min-width: 0; }
-  input.field:focus, textarea.field:focus { outline: 1px solid var(--brand); }
-  #address { flex: 1; display: none; }
-  #filter { width: 180px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 10px;
-    border-bottom: 1px solid var(--line); }
-  .actions .sp { flex: 1; }
-  .actions select { background: var(--btn); color: var(--muted); border: 1px solid var(--line); border-radius: 6px; font: inherit; padding: 4px; }
-  main { display: grid; grid-template-columns: minmax(220px, 22%) 1fr; min-height: 0; }
-  main.with-preview { grid-template-columns: minmax(220px, 22%) 1fr minmax(260px, 30%); }
-  .col { overflow-y: auto; min-height: 0; }
-  .col + .col { border-left: 1px solid var(--line); }
-  #previewCol { display: none; padding: 12px; }
-  main.with-preview #previewCol { display: block; }
-  section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
-  h3 { margin: 0 0 8px; font-size: 10px; font-weight: 650; letter-spacing: .09em;
-    text-transform: uppercase; color: var(--surface-400); display: flex; gap: 8px; align-items: center; }
-  h3 .grow { flex: 1; }
-  .root { padding: 7px 8px; border-radius: 8px; cursor: pointer; display: grid; gap: 3px; margin-bottom: 4px;
-    border: 1px solid transparent; }
-  .root:hover, .root.drop { background: var(--btn); }
-  .root.active { background: var(--panel); border-color: var(--line); }
-  .root .top { display: flex; align-items: center; gap: 8px; }
-  .root .label { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .root .where { color: var(--muted); font-size: 11px; word-break: break-all; }
-  .root.missing .label { color: var(--muted); text-decoration: line-through; }
-  .grant { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); cursor: pointer; }
-  .grant input { margin: 0; accent-color: var(--brand); }
-  .grant.on { color: var(--amber); }
-  .more { appearance: none; background: none; border: 0; color: var(--brand); cursor: pointer; font: inherit; font-size: 12px; padding: 4px 0; }
-  .list { position: relative; }
-  .list.drop { outline: 2px dashed var(--brand); outline-offset: -4px; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 8px; position: sticky; top: 0;
-    background: var(--bg); border-bottom: 1px solid var(--line); cursor: pointer; user-select: none; white-space: nowrap; }
-  th:hover { color: var(--fg); }
-  td { padding: 5px 8px; border-bottom: 1px solid var(--btn); white-space: nowrap; }
-  td.name { width: 100%; white-space: normal; word-break: break-all; }
-  tr.entry { cursor: default; }
-  tr.entry:hover, .tile:hover { background: var(--btn); }
-  tr.entry.sel, .tile.sel { background: var(--panel); outline: 1px solid var(--line); }
-  tr.entry.cut, .tile.cut { opacity: .5; }
-  tr.entry.drop, .tile.drop { outline: 2px solid var(--brand); }
-  .hidden-file .nm { color: var(--muted); }
-  .glyph { display: inline-block; width: 18px; color: var(--muted); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; padding: 10px; }
-  .tile { display: grid; justify-items: center; gap: 4px; padding: 8px 4px; border-radius: 8px; text-align: center; }
-  .tile .th { width: 96px; height: 80px; display: grid; place-items: center; font-size: 34px; color: var(--muted); }
-  .tile .th img { max-width: 96px; max-height: 80px; border-radius: 4px; }
-  .tile .nm { font-size: 11px; word-break: break-all; max-height: 3em; overflow: hidden; }
-  .muted { color: var(--muted); }
-  .summary.bad { color: var(--red); word-break: break-word; padding: 12px 14px; }
-  .note { color: var(--amber); font-size: 12px; }
-  .ok-note { color: var(--green); font-size: 12px; }
-  .placeholder { color: var(--muted); padding: 12px 14px; }
-  #report { display: none; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
-  #report.show { display: block; }
-  #report .bad { color: var(--red); }
-  #report li { color: var(--muted); }
-  .pv-title { font-weight: 600; word-break: break-all; margin-bottom: 8px; }
-  .pv img { max-width: 100%; border-radius: 6px; }
-  .pv pre { white-space: pre-wrap; word-break: break-word; font: 11px/1.4 var(--font-mono, monospace);
-    background: var(--panel); padding: 8px; border-radius: 6px; max-height: 70vh; overflow: auto; margin: 0; }
-  .pv iframe { width: 100%; height: 72vh; border: 0; border-radius: 6px; background: #fff; }
-  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 12px; }
-  .kv .k { color: var(--muted); } .kv .v { word-break: break-all; }
-  /* menu + modal */
-  #menu { position: fixed; display: none; z-index: 20; background: var(--panel); border: 1px solid var(--line);
-    border-radius: 8px; padding: 4px; min-width: 200px; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
-  #menu button { display: flex; width: 100%; justify-content: space-between; gap: 16px; appearance: none; border: 0;
-    background: none; color: var(--fg); font: inherit; font-size: 12px; padding: 6px 10px; border-radius: 5px; cursor: pointer; text-align: left; }
-  #menu button:hover { background: var(--btn-hi); }
-  #menu button:disabled { color: var(--muted); cursor: default; background: none; }
-  #menu .kb { color: var(--muted); }
-  #menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
-  #modal { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0,0,0,.45); z-index: 30; }
+  :root {
+    --bg: #06080E;
+    --panel: #0A0E18;
+    --card: #0F1524;
+    --card-h: #151E33;
+    --line: rgba(148,163,184,0.14);
+    --line-hi: rgba(0,229,255,0.42);
+    --text: #E8F0F8;
+    --muted: #8B9BB4;
+    --cyan: #00E5FF;
+    --violet: #8B5CF6;
+    --green: #34D399;
+    --amber: #F59E0B;
+    --red: #FB7185;
+  }
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: rgba(148,163,184,0.28) #06080E; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: #06080E; }
+  ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.28); border-radius: 4px; border: 2px solid #06080E; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(148,163,184,0.48); }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font: 13px/1.4 "Inter", "Segoe UI", system-ui, sans-serif;
+  }
+  .mono { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; }
+  .app {
+    display: grid; grid-template-columns: 248px 1fr 324px; grid-template-rows: 48px 1fr 28px;
+    height: 100vh; border: 1px solid #1B2538;
+  }
+  .topbar {
+    grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; padding: 0 10px 0 12px;
+    background: linear-gradient(180deg, #0D1322 0%, #090D17 100%);
+    border-bottom: 1px solid var(--line); -webkit-app-region: drag; user-select: none;
+  }
+  .topbar button, .topbar input, .topbar .crumbs { -webkit-app-region: no-drag; }
+  .brand { display: flex; align-items: center; gap: 8px; padding-right: 10px; border-right: 1px solid var(--line); white-space: nowrap; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: radial-gradient(circle, var(--cyan), #0284C7); box-shadow: 0 0 10px rgba(0,229,255,0.7); }
+  .brand-title { font-weight: 700; letter-spacing: 0.04em; color: #F8FAFC; font-size: 13px; }
+  .brand-sub { font-size: 9.5px; color: var(--cyan); letter-spacing: 0.14em; text-transform: uppercase; }
+  .btn {
+    background: rgba(255,255,255,0.04); color: var(--text); border: 1px solid var(--line);
+    border-radius: 7px; padding: 5px 9px; font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; transition: all .12s ease; white-space: nowrap;
+  }
+  .btn svg { width: 13px; height: 13px; flex: none; }
+  .btn:hover:not(:disabled) { background: rgba(0,229,255,0.10); border-color: var(--line-hi); color: #FFF; }
+  .btn:disabled { opacity: 0.42; cursor: default; }
+  .btn.primary { background: rgba(0,229,255,0.14); border-color: rgba(0,229,255,0.45); color: var(--cyan); }
+  .btn.primary:hover:not(:disabled) { background: rgba(0,229,255,0.24); }
+  .btn.violet { background: rgba(139,92,246,0.16); border-color: rgba(139,92,246,0.48); color: #C4B5FD; }
+  .btn.violet:hover:not(:disabled) { background: rgba(139,92,246,0.28); }
+  .btn.danger:hover:not(:disabled) { background: rgba(251,113,133,0.16); border-color: rgba(251,113,133,0.5); color: var(--red); }
+  .btn.active { background: rgba(0,229,255,0.18); border-color: var(--cyan); color: var(--cyan); }
+  .win-ctrls { display: flex; gap: 4px; margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--line); }
+  .wbtn { width: 26px; height: 26px; padding: 0; justify-content: center; border-radius: 6px; font-size: 12px; }
+
+  .crumbs {
+    flex: 1; min-width: 120px; display: flex; align-items: center; gap: 2px;
+    background: #060911; border: 1px solid var(--line); border-radius: 8px;
+    padding: 3px 8px; overflow-x: auto; scrollbar-width: none; cursor: text; min-height: 30px;
+  }
+  .crumb { padding: 2px 6px; border-radius: 5px; cursor: pointer; color: #CBD5E1; white-space: nowrap; font-size: 12px; }
+  .crumb:hover { background: rgba(0,229,255,0.12); color: var(--cyan); }
+  .crumb-sep { color: #475569; font-size: 11px; }
+  .path-edit { flex: 1; background: transparent; border: none; color: var(--cyan); outline: none; font-family: "JetBrains Mono", monospace; font-size: 12px; width: 100%; }
+  .search {
+    width: 176px; background: #060911; border: 1px solid var(--line); border-radius: 8px;
+    color: var(--text); padding: 6px 10px; font-size: 12px; outline: none;
+  }
+  .search:focus { border-color: var(--cyan); }
+
+  .sidebar {
+    background: var(--panel); border-right: 1px solid var(--line);
+    overflow-y: auto; padding: 10px 8px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .sec-hdr {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--muted); padding: 0 6px 4px; display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  }
+  .place {
+    display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 7px;
+    cursor: pointer; color: #CBD5E1; font-size: 12px; border: 1px solid transparent; transition: background .1s;
+  }
+  .place:hover { background: rgba(255,255,255,0.05); color: #FFF; }
+  .place.active { background: rgba(0,229,255,0.13); color: var(--cyan); border-color: rgba(0,229,255,0.28); }
+  .place-ic { width: 15px; height: 15px; color: var(--cyan); opacity: 0.9; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+  .place-lbl { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ag-pill {
+    font: 600 9px/1 "JetBrains Mono", monospace; padding: 2px 5px; border-radius: 4px;
+    border: 1px solid var(--line); color: var(--muted); background: rgba(255,255,255,0.03); cursor: pointer;
+  }
+  .ag-pill.on { color: var(--amber); border-color: rgba(245,158,11,0.5); background: rgba(245,158,11,0.14); }
+
+  .peer-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 9px; margin: 0 2px 6px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .peer-top { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px rgba(52,211,153,0.7); }
+  .dot.off { background: #475569; }
+  .peer-meta { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; }
+  .peer-actions { display: flex; gap: 4px; margin-top: 2px; }
+  .peer-btn {
+    flex: 1; font-size: 10.5px; padding: 3px 6px; border-radius: 5px;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--line); color: #CBD5E1; cursor: pointer; text-align: center;
+  }
+  .peer-btn:hover { border-color: var(--cyan); color: var(--cyan); background: rgba(0,229,255,0.1); }
+
+  .disk-box { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 2px; }
+  .disk-bar { height: 5px; background: #1E293B; border-radius: 4px; overflow: hidden; margin: 5px 0; }
+  .disk-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--violet)); }
+
+  .main {
+    display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+    background: radial-gradient(circle at 20% 0%, rgba(0,229,255,0.04), transparent 45%), var(--bg);
+  }
+  .subbar {
+    display: flex; align-items: center; gap: 5px; padding: 6px 10px;
+    border-bottom: 1px solid var(--line); background: rgba(10,14,24,0.78); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  }
+  .content { flex: 1; overflow-y: auto; padding: 12px; position: relative; }
+  .content.drop-over { outline: 2px dashed var(--cyan); outline-offset: -8px; background: rgba(0,229,255,0.06); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 10px; }
+  .tile {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px; cursor: pointer; display: flex; flex-direction: column; gap: 6px;
+    transition: all .12s ease; user-select: none;
+  }
+  .tile:hover { background: var(--card-h); border-color: rgba(0,229,255,0.35); transform: translateY(-1px); }
+  .tile.sel { background: rgba(0,229,255,0.12); border-color: var(--cyan); box-shadow: 0 0 0 1px rgba(0,229,255,0.28); }
+  .tile.cut, .row.cut { opacity: 0.45; }
+  .thumb {
+    height: 86px; border-radius: 7px; background: #070B14;
+    display: flex; align-items: center; justify-content: center; overflow: hidden; color: var(--cyan); position: relative;
+  }
+  .thumb svg { width: 30px; height: 30px; opacity: 0.88; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .thumb-badge {
+    position: absolute; bottom: 4px; right: 4px; font-size: 9px; padding: 1px 5px;
+    border-radius: 4px; background: rgba(6,8,14,0.86); border: 1px solid var(--line); color: #CBD5E1; text-transform: uppercase;
+  }
+  .tile-name { font-size: 12px; color: #F1F5F9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile-sub { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; }
+
+  .list { display: flex; flex-direction: column; gap: 2px; }
+  .row-hdr, .row {
+    display: grid; grid-template-columns: 24px 1fr 86px 142px 72px; align-items: center; gap: 8px;
+  }
+  .row-hdr {
+    padding: 4px 10px 8px; font-size: 10.5px; color: var(--muted); text-transform: uppercase;
+    letter-spacing: 0.1em; border-bottom: 1px solid var(--line); margin-bottom: 4px;
+  }
+  .row { padding: 7px 10px; border-radius: 7px; cursor: pointer; border: 1px solid transparent; user-select: none; }
+  .row:hover { background: rgba(255,255,255,0.04); }
+  .row.sel { background: rgba(0,229,255,0.12); border-color: rgba(0,229,255,0.4); }
+  .row svg { width: 15px; height: 15px; color: var(--cyan); }
+
+  .inspector {
+    background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .insp-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 11px; }
+  .preview-box {
+    background: #05070D; border: 1px solid var(--line); border-radius: 10px;
+    min-height: 185px; max-height: 280px; display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .preview-box img, .preview-box video { max-width: 100%; max-height: 275px; object-fit: contain; }
+  .preview-box iframe { width: 100%; height: 270px; border: 0; background: #fff; }
+  .preview-box pre {
+    width: 100%; height: 250px; margin: 0; padding: 10px; overflow: auto;
+    font-size: 11px; color: #CBD5E1; font-family: "JetBrains Mono", monospace; white-space: pre-wrap; word-break: break-word;
+  }
+  .kv { display: grid; grid-template-columns: 76px 1fr; gap: 5px 8px; font-size: 11.5px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: #E2E8F0; word-break: break-all; }
+  .act-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .mesh-send {
+    background: var(--card); border: 1px solid var(--line); border-radius: 9px;
+    padding: 10px; display: flex; flex-direction: column; gap: 8px;
+  }
+  select {
+    background: #060911; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 8px; font-size: 12px; width: 100%;
+  }
+  .statusbar {
+    grid-column: 1 / -1; background: #080B14; border-top: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 11px; color: var(--muted);
+  }
+  .toast {
+    position: fixed; bottom: 38px; left: 50%; transform: translateX(-50%);
+    background: #0F172A; border: 1px solid var(--cyan); color: #F8FAFC;
+    padding: 8px 14px; border-radius: 8px; font-size: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.6); display: none; z-index: 99;
+  }
+  #modal { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0,0,0,0.55); z-index: 100; }
   #modal.show { display: grid; }
-  .dlg { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 16px; width: min(560px, 92vw);
-    max-height: 86vh; overflow: auto; display: grid; gap: 10px; }
-  .dlg h2 { margin: 0; font-size: 14px; }
+  .dlg {
+    background: #0B101C; border: 1px solid var(--line-hi); border-radius: 11px;
+    padding: 16px; width: min(520px, 92vw); display: flex; flex-direction: column; gap: 10px;
+  }
+  .dlg h2 { margin: 0; font-size: 14px; color: #F8FAFC; }
+  .dlg input, .dlg textarea {
+    background: #060911; border: 1px solid var(--line); border-radius: 7px; color: var(--text);
+    padding: 7px 10px; font: inherit; outline: none; width: 100%;
+  }
+  .dlg input:focus, .dlg textarea:focus { border-color: var(--cyan); }
   .dlg .btns { display: flex; justify-content: flex-end; gap: 8px; }
-  textarea.field { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
-    padding: 6px 8px; font: inherit; min-height: 70px; resize: vertical; }
-  .answer { white-space: pre-wrap; background: var(--panel); border-radius: 6px; padding: 8px; }
-  .ev { font-size: 11px; color: var(--muted); border-left: 2px solid var(--line); padding-left: 8px; margin: 4px 0; white-space: pre-wrap; }
+  .answer { white-space: pre-wrap; background: #060911; border: 1px solid var(--line); border-radius: 7px; padding: 10px; max-height: 260px; overflow-y: auto; font-size: 12px; }
 </style>
 </head>
 <body>
-  <div class="bar">
-    <span class="title">Files</span>
-    <span class="state" id="state">loading…</span>
-    <span class="say" id="say"></span>
-    <button class="chip" id="refresh" title="Refresh (F5)">Refresh</button>
-  </div>
-  <div class="tabs" id="tabs"></div>
-  <div class="nav">
-    <button class="chip small" id="back" title="Back (Alt+Left)">←</button>
-    <button class="chip small" id="fwd" title="Forward (Alt+Right)">→</button>
-    <button class="chip small" id="up" title="Up (Alt+Up)">↑</button>
-    <div class="crumbs" id="crumbs" title="Click to type a path (Ctrl+L)"></div>
-    <input class="field" id="address" spellcheck="false" placeholder="C:\Users\you\Documents — Enter to go, Esc to cancel" />
-    <input class="field" id="filter" spellcheck="false" placeholder="Filter (Ctrl+F)" />
-  </div>
-  <div class="actions">
-    <button class="chip" id="newFolder" title="New folder (Ctrl+Shift+N)">New folder</button>
-    <button class="chip" id="open" disabled>Open</button>
-    <button class="chip" id="rename" disabled title="Rename (F2)">Rename</button>
-    <button class="chip" id="cut" disabled title="Cut (Ctrl+X)">Cut</button>
-    <button class="chip" id="copy" disabled title="Copy (Ctrl+C)">Copy</button>
-    <button class="chip" id="paste" disabled title="Paste (Ctrl+V)">Paste</button>
-    <button class="chip danger" id="trash" disabled title="Move to the Recycle Bin (Del)">Delete</button>
-    <button class="chip" id="props" title="Properties (Alt+Enter)">Properties</button>
-    <button class="chip" id="send" disabled title="Upload to your Aitherium files">Send to Aitherium</button>
-    <button class="chip primary" id="ask" disabled title="Ask Aither about this file">Ask Aither</button>
-    <span class="sp"></span>
-    <button class="chip" id="reveal" title="Show in Windows Explorer">Explorer</button>
-    <button class="chip" id="hand" title="Post the path into the chat">Hand to agent</button>
-    <label class="grant"><input type="checkbox" id="showHidden" /> hidden</label>
-    <select id="sort" title="Sort">
-      <option value="name">Name</option><option value="modified">Modified</option>
-      <option value="size">Size</option><option value="type">Type</option>
-    </select>
-    <button class="chip small" id="sortDir" title="Reverse the sort">↑</button>
-    <button class="chip small" id="viewList" title="List view">List</button>
-    <button class="chip small" id="viewGrid" title="Grid view with thumbnails">Grid</button>
-    <button class="chip small" id="previewToggle" title="Preview pane (Alt+P)">Preview</button>
-  </div>
-  <div id="report"></div>
-  <main id="main">
-    <div class="col">
-      <section>
-        <h3>Places <span class="grow"></span><button class="chip small" id="addRoot">Add folder</button></h3>
-        <div id="roots"><div class="placeholder">loading places…</div></div>
-      </section>
-      <section>
-        <h3>Aitherium <span class="grow"></span><button class="chip small" id="cloudRefresh">Refresh</button></h3>
-        <div id="cloud" class="muted" style="font-size:12px">Send to Aitherium puts a file in your online files.</div>
-      </section>
-      <section>
-        <h3>Win+E</h3>
-        <div id="wine" class="muted" style="font-size:12px">checking…</div>
-      </section>
-      <section>
-        <h3>Agent access</h3>
-        <div class="muted" style="font-size:12px">Agents can read a place only when its switch is on —
-          read-only, text files, never keys or .env files. Agents can never rename, move or delete anything:
-          those buttons are yours alone.</div>
-      </section>
+<div class="app">
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <div class="brand-title">AitherStrata</div>
+        <div class="brand-sub mono">Mesh File Plane</div>
+      </div>
     </div>
-    <div class="col list" id="list"><div class="placeholder">Pick a place.</div></div>
-    <div class="col" id="previewCol"><div class="placeholder">Pick a file to preview it.</div></div>
+    <button class="btn" id="btnBack" title="Back (Alt+Left)">←</button>
+    <button class="btn" id="btnUp" title="Up (Alt+Up)">↑</button>
+    <button class="btn" id="btnRefresh" title="Refresh (F5)">↻</button>
+    <div class="crumbs" id="crumbs" title="Click to type a path (Ctrl+L)"></div>
+    <input class="search" id="search" placeholder="Filter files… (Ctrl+F)" />
+    <button class="btn" id="btnGrid">Grid</button>
+    <button class="btn" id="btnList">List</button>
+    <button class="btn" id="btnHidden" title="Show hidden files">Hidden</button>
+    <div class="win-ctrls">
+      <button class="btn wbtn" id="wMin" title="Minimize">—</button>
+      <button class="btn wbtn" id="wMax" title="Maximize">□</button>
+      <button class="btn wbtn danger" id="wClose" title="Close">×</button>
+    </div>
+  </div>
+
+  <aside class="sidebar">
+    <div>
+      <div class="sec-hdr">
+        <span>This Node</span>
+        <span class="mono" id="selfIp" style="color:var(--cyan)"></span>
+      </div>
+      <div id="places"></div>
+      <div style="display:flex;gap:5px;padding:4px 2px 0">
+        <button class="peer-btn" id="btnAddRoot">+ Add Folder</button>
+        <button class="peer-btn" id="btnWinE">Win+E</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="sec-hdr">
+        <span>AitherMesh Peers</span>
+        <button class="peer-btn" style="flex:0;padding:1px 7px" id="btnProbe">Probe</button>
+      </div>
+      <div id="peers"></div>
+      <button class="btn primary" style="width:100%;justify-content:center;margin-top:4px" id="btnPullInbox">
+        ↓ Pull Taildrop Inbox <span id="inboxBadge" class="mono"></span>
+      </button>
+    </div>
+
+    <div>
+      <div class="sec-hdr"><span>Strata Cloud &amp; AI</span></div>
+      <div style="display:flex;flex-direction:column;gap:5px;padding:0 2px">
+        <button class="btn violet" id="btnCloud">AitherStrata Cloud</button>
+        <button class="btn" id="btnDirector">Aither &amp; Iris Director</button>
+        <button class="btn" id="btnTermHere">&gt;_ Terminal Here</button>
+      </div>
+    </div>
+
+    <div class="disk-box" style="margin-top:auto">
+      <div style="display:flex;justify-content:space-between;font-size:11px">
+        <span style="color:var(--muted)">Local NVMe</span>
+        <span class="mono" id="diskPct" style="color:var(--cyan)">—</span>
+      </div>
+      <div class="disk-bar"><div class="disk-fill" id="diskFill" style="width:0%"></div></div>
+      <div class="mono" style="font-size:10px;color:var(--muted)" id="diskText">Loading…</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="subbar">
+      <button class="btn primary" id="btnMkdir">+ New Folder</button>
+      <button class="btn" id="btnRename" disabled>Rename</button>
+      <button class="btn" id="btnCopy" disabled>Copy</button>
+      <button class="btn" id="btnPaste" disabled>Paste</button>
+      <button class="btn danger" id="btnTrash" disabled>Trash</button>
+      <button class="btn violet" id="btnAsk" disabled>Ask Aither</button>
+      <button class="btn" id="btnHand" disabled>Hand to Agent</button>
+      <span style="flex:1"></span>
+      <span style="font-size:11px;color:var(--muted)">Sort:</span>
+      <button class="btn" data-sort="name">Name</button>
+      <button class="btn" data-sort="modified">Modified</button>
+      <button class="btn" data-sort="size">Size</button>
+      <button class="btn" data-sort="type">Type</button>
+    </div>
+    <div class="content" id="content"></div>
   </main>
-  <div id="menu"></div>
-  <div id="modal"><div class="dlg" id="dlg"></div></div>
+
+  <aside class="inspector">
+    <div class="subbar" style="justify-content:space-between">
+      <span style="font-weight:650;color:#F8FAFC">Inspector</span>
+      <span class="mono" id="inspKind" style="font-size:10.5px;color:var(--cyan)">—</span>
+    </div>
+    <div class="insp-body">
+      <div class="preview-box" id="previewBox"><span style="color:var(--muted)">Select a file to inspect</span></div>
+      <div id="inspName" style="font-weight:700;font-size:14px;word-break:break-word">No selection</div>
+      <div class="kv" id="inspKv"></div>
+      <div class="act-grid">
+        <button class="btn primary" id="actOpen" disabled>↗ Open</button>
+        <button class="btn" id="actReveal" disabled>Explorer</button>
+        <button class="btn violet" id="actSendCloud" disabled>Send to Cloud</button>
+        <button class="btn" id="actTerm">&gt;_ Term</button>
+      </div>
+      <div class="mesh-send">
+        <div style="font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--cyan)">
+          Send Across AitherMesh
+        </div>
+        <select id="peerSelect"><option value="">Loading mesh peers…</option></select>
+        <button class="btn primary" id="actSendPeer" style="justify-content:center">⇄ Send via Taildrop</button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="statusbar">
+    <div id="statusLeft" class="mono">Ready</div>
+    <div id="statusRight" class="mono">AitherStrata · Live AitherMesh</div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<div id="modal"><div class="dlg" id="dlg"></div></div>
+
 <script>
 "use strict";
-// The Files page: the owner's file explorer. Everything is rendered with
-// textContent; file names are DATA, never markup. Write verbs act through
-// files-ops.cjs (owner only, delete = Recycle Bin); the switch on each place is
-// the only way an agent ever READS a file (desk MCP files_read).
 const files = window.aitherFiles;
-const $ = (id) => document.getElementById(id);
-const CAP = 5;          // ux-shape law 4: sidebar/report lists show five, then "+N more"
-const PAGE = 200;       // the folder grid pages 200 at a time, "+N more" reveals the rest
-const prefs = (() => { try { return JSON.parse(localStorage.getItem("aither-files") || "{}"); } catch { return {}; } })();
+const SVG = {
+  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
+  video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="23 7 17 12 23 17 23 7"/></svg>',
+  audio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+};
+const IMG_EXT = new Set(["png","jpg","jpeg","webp","gif","bmp","svg","ico","avif"]);
+const VID_EXT = new Set(["mp4","mkv","webm","mov","avi","m4v"]);
+const AUD_EXT = new Set(["mp3","wav","flac","ogg","m4a","opus"]);
+const TXT_EXT = new Set(["txt","md","py","js","cjs","mjs","ts","tsx","jsx","json","yaml","yml","toml","ini","conf","sh","ps1","css","html","xml","csv","log","rs","go","c","h","cpp","cs","sql"]);
+
 const state = {
-  roots: [], tabs: [], active: 0, listing: null, sel: new Set(), anchor: null,
-  clip: null, view: prefs.view === "grid" ? "grid" : "list", sort: prefs.sort || "name", dir: prefs.dir === -1 ? -1 : 1,
-  preview: prefs.preview === true, filter: "", shown: PAGE, placesOpen: false, cloud: null, cloudOpen: false,
-  dragging: null, wine: null,
+  roots: [], rootId: "", rel: "", history: [], items: [], selected: null,
+  clip: null, view: localStorage.getItem("strata_win_view") || "grid",
+  hidden: false, sort: "name", desc: false, query: "", wine: null,
 };
 const thumbs = new Map();
-function savePrefs() {
-  try { localStorage.setItem("aither-files", JSON.stringify({ view: state.view, sort: state.sort, dir: state.dir, preview: state.preview })); } catch { /* private mode */ }
-}
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text != null) e.textContent = String(text);
-  return e;
-}
-function size(n) {
-  if (n == null) return "";
-  const u = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0; let x = Number(n);
-  while (x >= 1024 && i < u.length - 1) { x /= 1024; i += 1; }
-  return (i ? x.toFixed(x >= 100 ? 0 : 1) : String(x)) + " " + u[i];
-}
-function when(ms) { return ms ? new Date(ms).toLocaleString() : ""; }
-function ext(name) { const i = name.lastIndexOf("."); return i <= 0 ? "" : name.slice(i + 1).toLowerCase(); }
-function tab() { return state.tabs[state.active]; }
-function rootById(id) { return state.roots.find((r) => r.id === id) || null; }
-function plural(n, one, many) { return n + " " + (n === 1 ? one : (many || one + "s")); }
-function why(res) { return (res && (res.reason || res.error)) || "no answer from the desk — restart the Files window"; }
 
-// ── status line (law 3) + result line (law 5) ─────────────────────────────────
-function renderState() {
-  const t = tab();
-  const root = t && rootById(t.rootId);
-  const parts = [];
-  if (root) parts.push(root.label + (t.rel ? "/" + t.rel : ""));
-  if (state.listing) parts.push(plural(state.listing.total, "item"));
-  if (state.sel.size) parts.push(state.sel.size + " selected");
-  if (state.filter) parts.push("filter “" + state.filter + "”");
-  parts.push("sorted by " + state.sort + (state.dir === 1 ? " ↑" : " ↓"));
-  if (state.clip) parts.push(plural(state.clip.rels.length, "item") + " to " + state.clip.mode + " — Ctrl+V");
-  if (root) parts.push(root.agentRead ? "shared with agents" : "private");
-  $("state").textContent = parts.join(" · ");
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
 }
-function say(text, kind) {
-  const e = $("say");
-  e.textContent = text || "";
-  e.className = "say" + (kind ? " " + kind : "");
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => { t.style.display = "none"; }, 2800);
 }
-/** A batch verdict: success names what now exists; failure is "<count> <thing> — <remedy>". */
-function report(verb, res) {
-  const box = $("report");
-  box.replaceChildren();
-  box.classList.remove("show");
-  if (!res) { say("1 " + verb + " got no answer — restart the Files window", "err"); return; }
-  const done = (res.done || []).length;
-  const failed = res.failed || [];
-  if (!failed.length && res.ok === false) { say("1 " + verb + " refused — " + why(res), "err"); return; }
-  if (done) say(plural(done, "item") + " " + verb + (failed.length ? "" : " — done"), "ok");
-  if (!failed.length) return;
-  say(plural(failed.length, "item") + " not " + verb + " — " + failed[0].reason, "err");
-  if (failed.length < 2) return;
-  box.classList.add("show");
-  const ul = el("ul");
-  ul.style.margin = "0";
-  const draw = (all) => {
-    ul.replaceChildren();
-    for (const f of (all ? failed : failed.slice(0, CAP))) ul.appendChild(el("li", "", f.name + " — " + f.reason));
-    if (!all && failed.length > CAP) {
-      const more = el("button", "more", "+" + (failed.length - CAP) + " more");
-      more.addEventListener("click", () => draw(true));
-      ul.appendChild(more);
-    }
-  };
-  draw(false);
-  box.appendChild(ul);
+function humanSize(n) {
+  if (n == null) return "—";
+  const u = ["B","KB","MB","GB","TB"];
+  let v = Number(n), i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i ? v.toFixed(1) : String(Math.round(v))) + " " + u[i];
 }
+function fmtDate(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  return d.toISOString().slice(0, 16).replace("T", " ");
+}
+function extOf(name) {
+  const i = String(name || "").lastIndexOf(".");
+  return i > 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+function kindOf(it) {
+  if (it.kind === "dir" || it.isDir) return "dir";
+  const e = extOf(it.name);
+  if (IMG_EXT.has(e)) return "image";
+  if (VID_EXT.has(e)) return "video";
+  if (AUD_EXT.has(e)) return "audio";
+  if (TXT_EXT.has(e)) return "code";
+  return "file";
+}
+function iconSvg(it) {
+  const k = kindOf(it);
+  return k === "dir" ? SVG.folder : (SVG[k] || SVG.file);
+}
+function currentRoot() { return state.roots.find((r) => r.id === state.rootId) || null; }
+function relJoin(a, b) { return a ? `${a}/${b}` : b; }
 
-// ── tabs ──────────────────────────────────────────────────────────────────────
-function newTab(rootId, rel, select) {
-  state.tabs.push({ rootId, rel: rel || "", back: [], fwd: [] });
-  state.active = state.tabs.length - 1;
-  renderTabs();
-  // `select` is a dropped file already in this folder: open it SELECTED (dock-in slice 2).
-  return go(rootId, rel || "", { push: false, select: select || null });
-}
-function closeTab(i) {
-  if (state.tabs.length < 2) return;
-  state.tabs.splice(i, 1);
-  if (state.active >= state.tabs.length) state.active = state.tabs.length - 1;
-  renderTabs();
-  void go(tab().rootId, tab().rel, { push: false });
-}
-function renderTabs() {
-  const box = $("tabs");
-  box.replaceChildren();
-  state.tabs.forEach((t, i) => {
-    const root = rootById(t.rootId);
-    const label = t.rel ? t.rel.split("/").pop() : (root ? root.label : "—");
-    const e = el("div", "tab" + (i === state.active ? " active" : ""));
-    e.title = root ? root.path + (t.rel ? "/" + t.rel : "") : "";
-    e.appendChild(el("span", "t", label));
-    if (state.tabs.length > 1) {
-      const x = el("button", "", "×");
-      x.title = "Close tab (Ctrl+W)";
-      x.addEventListener("click", (ev) => { ev.stopPropagation(); closeTab(i); });
-      e.appendChild(x);
+function showModal(title, bodyHtml, buttons) {
+  return new Promise((resolve) => {
+    const m = document.getElementById("modal");
+    const d = document.getElementById("dlg");
+    d.innerHTML = `<h2>${esc(title)}</h2><div>${bodyHtml}</div><div class="btns" id="mBtns"></div>`;
+    const btnRow = document.getElementById("mBtns");
+    const close = (val) => { m.classList.remove("show"); resolve(val); };
+    for (const b of buttons) {
+      const el = document.createElement("button");
+      el.className = "btn " + (b.cls || "");
+      el.textContent = b.label;
+      el.onclick = () => close(typeof b.value === "function" ? b.value() : b.value);
+      btnRow.appendChild(el);
     }
-    e.addEventListener("click", () => { state.active = i; renderTabs(); void go(t.rootId, t.rel, { push: false }); });
-    e.addEventListener("auxclick", (ev) => { if (ev.button === 1) closeTab(i); });
-    box.appendChild(e);
+    m.classList.add("show");
+    const inp = d.querySelector("input,textarea");
+    if (inp) { inp.focus(); inp.select?.(); inp.onkeydown = (e) => { if (e.key === "Enter" && inp.tagName === "INPUT") btnRow.lastChild?.click(); if (e.key === "Escape") close(null); }; }
   });
-  const add = el("button", "chip small", "+");
-  add.title = "New tab (Ctrl+T)";
-  add.addEventListener("click", () => { const t = tab(); void newTab(t ? t.rootId : (state.roots.find((r) => r.exists) || {}).id, t ? t.rel : ""); });
-  box.appendChild(add);
 }
 
-// ── places (capped at five) ───────────────────────────────────────────────────
-function renderRoots() {
-  const box = $("roots");
-  box.replaceChildren();
-  if (!state.roots.length) { box.appendChild(el("div", "placeholder", "0 places — add a folder")); return; }
-  const t = tab();
-  const ordered = [...state.roots].sort((a, b) => (b.id === (t && t.rootId)) - (a.id === (t && t.rootId)));
-  const visible = state.placesOpen ? ordered : ordered.slice(0, CAP);
-  for (const r of visible) {
-    const row = el("div", "root" + (t && r.id === t.rootId ? " active" : "") + (r.exists ? "" : " missing"));
-    const top = el("div", "top");
-    top.appendChild(el("span", "label", r.label));
-    const rm = el("button", "chip small", "Remove");
-    rm.title = "Remove this place from the list (the folder is not touched)";
-    rm.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      const res = await files.removeRoot(r.id);
-      if (!res || !res.ok) say("1 place not removed — " + why(res), "err");
-      await loadRoots();
-    });
-    top.appendChild(rm);
-    row.appendChild(top);
-    row.appendChild(el("div", "where", r.exists ? r.path : r.path + " (not on this machine)"));
-    const grant = el("label", "grant" + (r.agentRead ? " on" : ""));
-    const box2 = document.createElement("input");
-    box2.type = "checkbox";
-    box2.checked = Boolean(r.agentRead);
-    box2.addEventListener("click", (ev) => ev.stopPropagation());
-    box2.addEventListener("change", async () => {
-      box2.disabled = true;
-      const res = await files.grant(r.id, box2.checked);
-      if (!res || !res.ok) say("1 grant not changed — " + why(res), "err");
-      else say(box2.checked ? "agents may now read " + r.label + " (read-only)" : "agents can no longer read " + r.label, "ok");
-      await loadRoots();
-    });
-    grant.appendChild(box2);
-    grant.appendChild(document.createTextNode(r.agentRead ? "Agents can read (read-only)" : "Agents cannot read"));
-    grant.addEventListener("click", (ev) => ev.stopPropagation());
-    row.appendChild(grant);
-    if (r.exists) {
-      row.addEventListener("click", (ev) => (ev.ctrlKey ? void newTab(r.id, "") : void go(r.id, "")));
-      dropTarget(row, () => ({ rootId: r.id, rel: "" }));
-    }
+function updateActionButtons() {
+  const has = Boolean(state.selected);
+  document.getElementById("btnRename").disabled = !has;
+  document.getElementById("btnCopy").disabled = !has;
+  document.getElementById("btnPaste").disabled = !state.clip;
+  document.getElementById("btnTrash").disabled = !has;
+  document.getElementById("btnAsk").disabled = !has || kindOf(state.selected) === "dir";
+  document.getElementById("btnHand").disabled = !has;
+  document.getElementById("actOpen").disabled = !has;
+  document.getElementById("actReveal").disabled = !has;
+  document.getElementById("actSendCloud").disabled = !has || kindOf(state.selected) === "dir";
+}
+
+function renderPlaces() {
+  const box = document.getElementById("places");
+  box.innerHTML = "";
+  for (const r of state.roots) {
+    const row = document.createElement("div");
+    row.className = "place" + (r.id === state.rootId ? " active" : "");
+    row.title = r.path;
+    row.innerHTML = `<span class="place-ic">${SVG.folder}</span><span class="place-lbl">${esc(r.label)}</span>`;
+    const ag = document.createElement("button");
+    ag.className = "ag-pill" + (r.agentRead ? " on" : "");
+    ag.textContent = r.agentRead ? "AI:R" : "PRIV";
+    ag.title = r.agentRead ? "Agents can read text files here (click to revoke)" : "Private to you (click to grant read-only agent access)";
+    ag.onclick = async (e) => {
+      e.stopPropagation();
+      const res = await files.grant(r.id, !r.agentRead);
+      if (res?.ok) { r.agentRead = !r.agentRead; renderPlaces(); toast(r.agentRead ? `Agents can read ${r.label}` : `${r.label} is now private`); }
+      else toast(res?.error || "Grant failed");
+    };
+    row.appendChild(ag);
+    row.onclick = () => navigate(r.id, "");
     box.appendChild(row);
   }
-  if (ordered.length > CAP) {
-    const more = el("button", "more", state.placesOpen ? "show fewer" : "+" + (ordered.length - CAP) + " more");
-    more.addEventListener("click", () => { state.placesOpen = !state.placesOpen; renderRoots(); });
-    box.appendChild(more);
-  }
 }
 
-// ── breadcrumb + address bar ──────────────────────────────────────────────────
 function renderCrumbs() {
-  const box = $("crumbs");
-  box.replaceChildren();
-  const t = tab();
-  const root = t && rootById(t.rootId);
-  if (!root) { box.appendChild(el("span", "muted", "No place picked")); return; }
-  const top = el("button", "", root.label);
-  top.addEventListener("click", (ev) => { ev.stopPropagation(); void go(root.id, ""); });
-  dropTarget(top, () => ({ rootId: root.id, rel: "" }));
-  box.appendChild(top);
-  const parts = t.rel ? t.rel.split("/") : [];
-  parts.forEach((part, i) => {
-    box.appendChild(el("span", "sep", "›"));
-    const b = el("button", "", part);
-    const rel = parts.slice(0, i + 1).join("/");
-    b.addEventListener("click", (ev) => { ev.stopPropagation(); void go(root.id, rel); });
-    dropTarget(b, () => ({ rootId: root.id, rel }));
-    box.appendChild(b);
-  });
-  box.appendChild(el("span", "grow"));
-  $("back").disabled = !t.back.length;
-  $("fwd").disabled = !t.fwd.length;
-  $("up").disabled = !t.rel;
-}
-function editAddress() {
-  const t = tab();
-  const root = t && rootById(t.rootId);
-  const input = $("address");
-  input.value = root ? root.path + (t.rel ? "\\" + t.rel.replace(/\//g, "\\") : "") : "";
-  $("crumbs").style.display = "none";
-  input.style.display = "block";
-  input.focus();
-  input.select();
-}
-function closeAddress() {
-  $("address").style.display = "none";
-  $("crumbs").style.display = "";
-}
-async function submitAddress() {
-  const res = await files.address($("address").value);
-  if (!res || !res.ok) { say("1 path not opened — " + why(res), "err"); return; }
-  closeAddress();
-  await go(res.rootId, res.rel, { select: res.select });
-}
-
-// ── the folder: sort, filter, page ───────────────────────────────────────────
-function visibleEntries() {
-  if (!state.listing) return [];
-  const showHidden = $("showHidden").checked;
-  const needle = state.filter.toLowerCase();
-  const rows = state.listing.entries.filter((e) => (showHidden || !e.hidden) && (!needle || e.name.toLowerCase().includes(needle)));
-  const key = state.sort;
-  const cmp = (a, b) => {
-    if ((a.kind === "dir") !== (b.kind === "dir")) return a.kind === "dir" ? -1 : 1;
-    let d = 0;
-    if (key === "size") d = (a.size || 0) - (b.size || 0);
-    else if (key === "modified") d = (a.mtimeMs || 0) - (b.mtimeMs || 0);
-    else if (key === "type") d = ext(a.name).localeCompare(ext(b.name));
-    if (!d) d = a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
-    return d * state.dir;
-  };
-  return rows.sort(cmp);
-}
-function entryByRel(rel) { return state.listing ? state.listing.entries.find((e) => e.rel === rel) : null; }
-function selected() { return [...state.sel].map(entryByRel).filter(Boolean); }
-
-function onEntryClick(ev, e, rows) {
-  if (ev.shiftKey && state.anchor) {
-    const a = rows.findIndex((r) => r.rel === state.anchor);
-    const b = rows.findIndex((r) => r.rel === e.rel);
-    if (!ev.ctrlKey) state.sel.clear();
-    for (let i = Math.min(a, b); i <= Math.max(a, b); i += 1) if (i >= 0) state.sel.add(rows[i].rel);
-  } else if (ev.ctrlKey) {
-    if (state.sel.has(e.rel)) state.sel.delete(e.rel); else state.sel.add(e.rel);
-    state.anchor = e.rel;
-  } else {
-    state.sel = new Set([e.rel]);
-    state.anchor = e.rel;
+  const el = document.getElementById("crumbs");
+  el.innerHTML = "";
+  const r = currentRoot();
+  if (!r) return;
+  const segs = [{ label: r.label, rel: "" }];
+  let acc = "";
+  for (const p of state.rel.split("/").filter(Boolean)) {
+    acc = relJoin(acc, p);
+    segs.push({ label: p, rel: acc });
   }
-  paintSelection();
-}
-function activate(e) {
-  if (e.kind === "dir") void go(tab().rootId, e.rel);
-  else void act("open");
-}
-function wireEntry(node, e, rows) {
-  node.dataset.rel = e.rel;
-  node.draggable = true;
-  node.addEventListener("click", (ev) => onEntryClick(ev, e, rows));
-  node.addEventListener("dblclick", () => activate(e));
-  node.addEventListener("contextmenu", (ev) => {
-    ev.preventDefault();
-    if (!state.sel.has(e.rel)) { state.sel = new Set([e.rel]); state.anchor = e.rel; paintSelection(); }
-    openMenu(ev.clientX, ev.clientY);
+  segs.forEach((s, idx) => {
+    const sp = document.createElement("span");
+    sp.className = "crumb mono";
+    sp.textContent = s.label;
+    sp.onclick = () => navigate(state.rootId, s.rel);
+    el.appendChild(sp);
+    if (idx < segs.length - 1) {
+      const sep = document.createElement("span");
+      sep.className = "crumb-sep";
+      sep.textContent = "/";
+      el.appendChild(sep);
+    }
   });
-  node.addEventListener("dragstart", (ev) => {
-    ev.preventDefault(); // the desk starts a NATIVE drag, so Explorer and other apps accept it
-    if (!state.sel.has(e.rel)) { state.sel = new Set([e.rel]); paintSelection(); }
-    const drag = { rootId: tab().rootId, rels: [...state.sel], at: Date.now(), paths: null };
-    state.dragging = drag;
-    // dragOut answers the confined paths it handed the OS; a later drop is checked against them.
-    void files.dragOut(drag.rootId, drag.rels).then((r) => {
-      if (r && r.ok && r.data && Array.isArray(r.data.paths)) drag.paths = r.data.paths;
-    }, () => {});
-  });
-  node.addEventListener("dragend", () => { state.dragging = null; });
-  if (e.kind === "dir") dropTarget(node, () => ({ rootId: tab().rootId, rel: e.rel }));
+  el.ondblclick = openAddressEdit;
 }
-function renderList() {
-  const box = $("list");
-  box.replaceChildren();
-  if (!state.listing) return;
-  const rows = visibleEntries();
-  const page = rows.slice(0, state.shown);
+
+function openAddressEdit() {
+  const el = document.getElementById("crumbs");
+  const r = currentRoot();
+  const full = r ? (state.rel ? `${r.path}\\${state.rel.replace(/\//g, "\\")}` : r.path) : "";
+  el.innerHTML = "";
+  const inp = document.createElement("input");
+  inp.className = "path-edit";
+  inp.value = full;
+  inp.onkeydown = async (e) => {
+    if (e.key === "Escape") { renderCrumbs(); return; }
+    if (e.key !== "Enter") return;
+    const raw = inp.value.trim();
+    if (!raw) { renderCrumbs(); return; }
+    const res = await files.openPath(raw);
+    if (res?.ok && res.data?.rootId) {
+      await loadRoots();
+      await navigate(res.data.rootId, res.data.rel || "");
+    } else {
+      toast(res?.error || res?.reason || "Path not found");
+      renderCrumbs();
+    }
+  };
+  inp.onblur = () => renderCrumbs();
+  el.appendChild(inp);
+  inp.focus();
+  inp.select();
+}
+
+function sortedItems() {
+  const q = state.query.trim().toLowerCase();
+  const list = state.items.filter((it) => {
+    if (!state.hidden && it.name.startsWith(".")) return false;
+    if (q && !it.name.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const dir = state.desc ? -1 : 1;
+  list.sort((a, b) => {
+    const ad = kindOf(a) === "dir" ? 0 : 1;
+    const bd = kindOf(b) === "dir" ? 0 : 1;
+    if (ad !== bd) return ad - bd;
+    if (state.sort === "modified") return ((b.mtimeMs || 0) - (a.mtimeMs || 0)) * dir;
+    if (state.sort === "size") return ((b.size || 0) - (a.size || 0)) * dir;
+    if (state.sort === "type") return extOf(a.name).localeCompare(extOf(b.name)) * dir || a.name.localeCompare(b.name);
+    return a.name.localeCompare(b.name) * dir;
+  });
+  return list;
+}
+
+function renderItems() {
+  const el = document.getElementById("content");
+  el.innerHTML = "";
+  document.getElementById("btnGrid").classList.toggle("active", state.view === "grid");
+  document.getElementById("btnList").classList.toggle("active", state.view === "list");
+  document.getElementById("btnHidden").classList.toggle("active", state.hidden);
+  document.querySelectorAll("[data-sort]").forEach((b) => b.classList.toggle("active", b.dataset.sort === state.sort));
+
+  const items = sortedItems();
+  if (!items.length) {
+    el.innerHTML = `<div style="padding:44px;text-align:center;color:var(--muted)">Empty folder — drag &amp; drop files here</div>`;
+    return;
+  }
+
   if (state.view === "grid") {
-    const grid = el("div", "grid");
-    for (const e of page) {
-      const tile = el("div", "tile" + (e.hidden ? " hidden-file" : ""));
-      const th = el("div", "th", e.kind === "dir" ? "📁" : "📄");
-      tile.appendChild(th);
-      tile.appendChild(el("div", "nm", e.name));
-      tile.title = e.name + (e.kind === "file" ? " · " + size(e.size) : "") + " · " + when(e.mtimeMs);
-      wireEntry(tile, e, rows);
-      if (e.kind === "file") watchThumb(th, e);
-      grid.appendChild(tile);
+    const g = document.createElement("div");
+    g.className = "grid";
+    for (const it of items.slice(0, 400)) {
+      const k = kindOf(it);
+      const t = document.createElement("div");
+      t.className = "tile" + (state.selected && state.selected.rel === it.rel ? " sel" : "");
+      const badge = k === "dir" ? "DIR" : (extOf(it.name) || k).toUpperCase();
+      const tk = `${state.rootId}:${it.rel}`;
+      const cached = thumbs.get(tk);
+      const thumbInner = cached ? `<img src="${cached}" alt="" />` : iconSvg(it);
+      t.innerHTML = `
+        <div class="thumb">${thumbInner}<span class="thumb-badge mono">${esc(badge)}</span></div>
+        <div class="tile-name" title="${esc(it.name)}">${esc(it.name)}</div>
+        <div class="tile-sub mono"><span>${k === "dir" ? "—" : humanSize(it.size)}</span><span>${fmtDate(it.mtimeMs).slice(5,10)}</span></div>
+      `;
+      if (!cached && (k === "image" || k === "video")) {
+        files.thumb(state.rootId, it.rel, 128).then((res) => {
+          if (res?.ok && res.dataUrl) {
+            thumbs.set(tk, res.dataUrl);
+            const th = t.querySelector(".thumb");
+            if (th) th.innerHTML = `<img src="${res.dataUrl}" alt="" /><span class="thumb-badge mono">${esc(badge)}</span>`;
+          }
+        }).catch(() => {});
+      }
+      t.onclick = () => selectItem(it);
+      t.ondblclick = () => openItem(it);
+      g.appendChild(t);
     }
-    box.appendChild(grid);
+    el.appendChild(g);
   } else {
-    const table = el("table");
-    const head = el("tr");
-    for (const [label, key] of [["Name", "name"], ["Size", "size"], ["Type", "type"], ["Modified", "modified"]]) {
-      const th = el("th", "", label + (state.sort === key ? (state.dir === 1 ? " ↑" : " ↓") : ""));
-      th.addEventListener("click", () => setSort(key, state.sort === key ? -state.dir : 1));
-      head.appendChild(th);
+    const hdr = document.createElement("div");
+    hdr.className = "row-hdr mono";
+    hdr.innerHTML = `<span></span><span>Name</span><span>Size</span><span>Modified</span><span>Type</span>`;
+    el.appendChild(hdr);
+    const l = document.createElement("div");
+    l.className = "list";
+    for (const it of items.slice(0, 500)) {
+      const k = kindOf(it);
+      const r = document.createElement("div");
+      r.className = "row" + (state.selected && state.selected.rel === it.rel ? " sel" : "");
+      r.innerHTML = `
+        <span>${iconSvg(it)}</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.name)}</span>
+        <span class="mono" style="color:var(--muted);font-size:11.5px">${k === "dir" ? "—" : humanSize(it.size)}</span>
+        <span class="mono" style="color:var(--muted);font-size:11.5px">${fmtDate(it.mtimeMs)}</span>
+        <span class="mono" style="color:#64748B;font-size:10.5px">${esc(k === "dir" ? "folder" : (extOf(it.name) || "file"))}</span>
+      `;
+      r.onclick = () => selectItem(it);
+      r.ondblclick = () => openItem(it);
+      l.appendChild(r);
     }
-    table.appendChild(head);
-    for (const e of page) {
-      const tr = el("tr", "entry" + (e.hidden ? " hidden-file" : ""));
-      const name = el("td", "name");
-      name.appendChild(el("span", "glyph", e.kind === "dir" ? "▸" : "·"));
-      name.appendChild(el("span", "nm", e.name));
-      tr.appendChild(name);
-      tr.appendChild(el("td", "muted", e.kind === "file" ? size(e.size) : ""));
-      tr.appendChild(el("td", "muted", e.kind === "dir" ? "folder" : (ext(e.name) || "file")));
-      tr.appendChild(el("td", "muted", when(e.mtimeMs)));
-      wireEntry(tr, e, rows);
-      table.appendChild(tr);
-    }
-    box.appendChild(table);
-  }
-  if (rows.length > page.length) {
-    const more = el("button", "more", "+" + (rows.length - page.length) + " more");
-    more.style.margin = "8px 14px";
-    more.addEventListener("click", () => { state.shown += PAGE; renderList(); });
-    box.appendChild(more);
-  }
-  if (!rows.length) {
-    const hiddenOnly = state.listing.entries.length && !state.filter;
-    box.appendChild(el("div", "placeholder", state.filter ? "0 matches for “" + state.filter + "” — clear the filter (Esc)"
-      : hiddenOnly ? "Only hidden files here — tick “hidden” to see them." : "This folder is empty — drop files here or make a New folder."));
-  }
-  if (state.listing.truncated) box.appendChild(el("div", "placeholder", "The desk read the first " + state.listing.entries.length + " of " + state.listing.total + " — open it in Explorer for the rest."));
-  paintSelection();
-}
-function paintSelection() {
-  const cut = state.clip && state.clip.mode === "move" && state.clip.rootId === (tab() || {}).rootId ? new Set(state.clip.rels) : null;
-  for (const n of document.querySelectorAll("#list [data-rel]")) {
-    n.classList.toggle("sel", state.sel.has(n.dataset.rel));
-    n.classList.toggle("cut", Boolean(cut && cut.has(n.dataset.rel)));
-  }
-  const picks = selected();
-  const one = picks.length === 1 ? picks[0] : null;
-  const anyFile = picks.some((e) => e.kind === "file");
-  $("open").disabled = !picks.length;
-  $("rename").disabled = !one;
-  $("cut").disabled = !picks.length;
-  $("copy").disabled = !picks.length;
-  $("paste").disabled = !state.clip;
-  $("trash").disabled = !picks.length;
-  $("send").disabled = !anyFile;
-  $("ask").disabled = !(one && one.kind === "file");
-  renderState();
-  void renderPreview(one);
-}
-
-// ── thumbnails (grid), lazily, four at a time ────────────────────────────────
-let thumbBusy = 0;
-const thumbQueue = [];
-const observer = new IntersectionObserver((items) => {
-  for (const it of items) {
-    if (!it.isIntersecting) continue;
-    observer.unobserve(it.target);
-    thumbQueue.push(it.target);
-  }
-  pumpThumbs();
-}, { root: $("list"), rootMargin: "200px" });
-function watchThumb(node, e) {
-  const key = tab().rootId + "|" + e.rel + "|" + e.mtimeMs;
-  node.dataset.key = key;
-  node.dataset.thumbRel = e.rel;
-  if (thumbs.has(key)) { if (thumbs.get(key)) setThumb(node, thumbs.get(key)); return; }
-  observer.observe(node);
-}
-function setThumb(node, url) {
-  const img = document.createElement("img");
-  img.src = url;
-  img.alt = "";
-  node.replaceChildren(img);
-}
-function pumpThumbs() {
-  while (thumbBusy < 4 && thumbQueue.length) {
-    const node = thumbQueue.shift();
-    if (!node.isConnected) continue;
-    thumbBusy += 1;
-    const key = node.dataset.key;
-    files.thumb(tab().rootId, node.dataset.thumbRel, 96).then((res) => {
-      const url = res && res.ok && res.dataUrl ? res.dataUrl : null;
-      thumbs.set(key, url);
-      if (url && node.isConnected) setThumb(node, url);
-    }).finally(() => { thumbBusy -= 1; pumpThumbs(); });
+    el.appendChild(l);
   }
 }
 
-// ── preview pane ──────────────────────────────────────────────────────────────
-let previewSeq = 0;
-async function renderPreview(entry) {
-  if (!state.preview) return;
-  const box = $("previewCol");
-  const seq = ++previewSeq;
-  if (!entry) { box.replaceChildren(el("div", "placeholder", "Pick one file to preview it.")); return; }
-  const wrap = el("div", "pv");
-  wrap.appendChild(el("div", "pv-title", entry.name));
-  if (entry.kind === "dir") {
-    wrap.appendChild(el("div", "muted", "Folder — Enter opens it."));
-    box.replaceChildren(wrap);
+async function selectItem(it) {
+  state.selected = it;
+  updateActionButtons();
+  renderItems();
+  const k = kindOf(it);
+  const root = currentRoot();
+  document.getElementById("inspName").textContent = it.name;
+  document.getElementById("inspKind").textContent = k === "dir" ? "FOLDER" : (extOf(it.name) || k).toUpperCase();
+  const fullPath = root ? `${root.path}\\${it.rel.replace(/\//g, "\\")}` : it.rel;
+  document.getElementById("inspKv").innerHTML = `
+    <div class="k">Path</div><div class="v mono">${esc(fullPath)}</div>
+    <div class="k">Size</div><div class="v mono">${k === "dir" ? "—" : humanSize(it.size)}</div>
+    <div class="k">Modified</div><div class="v mono">${esc(fmtDate(it.mtimeMs))}</div>
+    <div class="k">Access</div><div class="v mono" style="color:${root?.agentRead ? "var(--amber)" : "var(--green)"}">${root?.agentRead ? "Agents read-only" : "Private"}</div>
+  `;
+  const pb = document.getElementById("previewBox");
+  if (k === "dir") {
+    pb.innerHTML = `<div style="color:var(--cyan);width:48px;height:48px">${SVG.folder}</div>`;
     return;
   }
-  wrap.appendChild(el("div", "muted", size(entry.size) + " · " + when(entry.mtimeMs)));
-  box.replaceChildren(wrap);
-  const res = await files.preview(tab().rootId, entry.rel);
-  if (seq !== previewSeq) return;
-  const body = el("div");
-  body.style.marginTop = "10px";
-  if (!res || !res.ok) body.appendChild(el("div", "summary bad", "1 preview unavailable — " + why(res)));
-  else if (res.kind === "image") { const img = document.createElement("img"); img.src = res.dataUrl; img.alt = entry.name; body.appendChild(img); }
-  else if (res.kind === "text") {
-    body.appendChild(el("pre", "", res.text));
-    if (res.truncated) body.appendChild(el("div", "muted", "Showing the first 256 KB — Open for the rest."));
-  } else if (res.kind === "pdf") {
-    const f = document.createElement("iframe");
-    f.src = res.url;
-    f.title = entry.name;
-    body.appendChild(f);
-  } else body.appendChild(el("div", "muted", "No preview: " + (res.why || "unsupported type") + "."));
-  wrap.appendChild(body);
+  pb.innerHTML = `<span style="color:var(--muted)">Loading preview…</span>`;
+  try {
+    const pv = await files.preview(state.rootId, it.rel);
+    if (pv?.ok) {
+      if (pv.kind === "image" && pv.dataUrl) { pb.innerHTML = `<img src="${pv.dataUrl}" alt="" />`; return; }
+      if (pv.kind === "text") { const pre = document.createElement("pre"); pre.textContent = pv.text || "(empty)"; pb.replaceChildren(pre); return; }
+      if (pv.kind === "pdf" && pv.url) { pb.innerHTML = `<iframe src="${pv.url}"></iframe>`; return; }
+    }
+  } catch {}
+  pb.innerHTML = `<div style="color:var(--cyan);width:44px;height:44px">${iconSvg(it)}</div>`;
 }
 
-// ── navigation ────────────────────────────────────────────────────────────────
-async function go(rootId, rel, { push = true, select = null } = {}) {
-  const t = tab();
-  if (!t || !rootId) return;
-  if (push && (t.rootId !== rootId || t.rel !== (rel || ""))) { t.back.push({ rootId: t.rootId, rel: t.rel }); t.fwd = []; }
-  t.rootId = rootId;
-  t.rel = rel || "";
-  state.sel = new Set(select ? [select] : []);
-  state.anchor = select;
-  state.shown = PAGE;
-  renderTabs();
-  renderRoots();
+async function openItem(it) {
+  if (kindOf(it) === "dir") { navigate(state.rootId, it.rel); return; }
+  const r = await files.open(state.rootId, it.rel);
+  toast(r?.ok ? `Opened ${it.name}` : (r?.error || "Open failed"));
+}
+
+async function loadDir(rootId, rel) {
+  const res = await files.list(rootId, rel);
+  if (!res?.ok) { toast(res?.error || "Failed to list directory"); return; }
+  state.rootId = rootId;
+  state.rel = rel || "";
+  state.items = (res.data?.entries || []).map((e) => ({ ...e, rel: relJoin(state.rel, e.name) }));
+  state.selected = null;
+  renderPlaces();
   renderCrumbs();
-  $("list").replaceChildren(el("div", "placeholder", "reading…"));
-  const res = await files.list(rootId, t.rel);
-  if (tab() !== t) return;
-  if (!res || !res.ok) {
-    state.listing = null;
-    $("list").replaceChildren(el("div", "summary bad", "1 folder unreadable — " + why(res) + ". Pick another place or Refresh."));
-    renderState();
-    return;
+  renderItems();
+  updateActionButtons();
+  const r = currentRoot();
+  document.getElementById("statusLeft").textContent = `${state.items.length} items · ${r ? r.path : ""}${state.rel ? "\\" + state.rel.replace(/\//g, "\\") : ""}`;
+}
+
+function navigate(rootId, rel) {
+  if (state.rootId && (state.rootId !== rootId || state.rel !== rel)) {
+    state.history.push({ rootId: state.rootId, rel: state.rel });
   }
-  state.listing = res.data;
-  renderList();
-}
-function goBack() { const t = tab(); const p = t && t.back.pop(); if (!p) return; t.fwd.push({ rootId: t.rootId, rel: t.rel }); void go(p.rootId, p.rel, { push: false }); }
-function goFwd() { const t = tab(); const p = t && t.fwd.pop(); if (!p) return; t.back.push({ rootId: t.rootId, rel: t.rel }); void go(p.rootId, p.rel, { push: false }); }
-function goUp() { const t = tab(); if (!t || !t.rel) return; const parent = t.rel.split("/").slice(0, -1).join("/"); void go(t.rootId, parent, { select: t.rel }); }
-async function reload() { const t = tab(); if (t) await go(t.rootId, t.rel, { push: false }); }
-
-// ── verbs ─────────────────────────────────────────────────────────────────────
-async function act(verb) {
-  const t = tab();
-  const root = t && rootById(t.rootId);
-  if (!root) return;
-  const picks = selected();
-  const rels = picks.length ? picks.map((e) => e.rel) : [t.rel];
-  if (verb === "open") {
-    for (const rel of rels.slice(0, 10)) {
-      const res = await files.open(root.id, rel);
-      if (!res || !res.ok) { say("1 item not opened — " + why(res), "err"); return; }
-    }
-    say("opened " + (picks.length === 1 ? picks[0].name : plural(Math.min(rels.length, 10), "item")), "ok");
-    return;
-  }
-  const res = await files[verb](root.id, rels[0]);
-  if (!res || !res.ok) { say("1 " + verb + " failed — " + why(res), "err"); return; }
-  if (verb === "hand") say(res.data.agentRead ? "posted to the chat — agents can read it" : "posted to the chat — its place is NOT shared with agents", "ok");
-  else say("shown in Explorer", "ok");
-}
-async function newFolder() {
-  const t = tab();
-  if (!t) return;
-  const name = await promptBox("New folder", { value: "New folder", ok: "Create" });
-  if (name == null) return;
-  const res = await files.mkdir(t.rootId, t.rel, name);
-  if (!res || !res.ok) { say("1 folder not created — " + why(res), "err"); return; }
-  await go(t.rootId, t.rel, { push: false, select: res.created });
-  say("created " + res.name, "ok");
-}
-async function renameSel() {
-  const [e] = selected();
-  if (!e) return;
-  const name = await promptBox("Rename", { value: e.name, ok: "Rename", selectStem: true });
-  if (name == null || name === e.name) return;
-  const res = await files.rename(tab().rootId, e.rel, name);
-  if (!res || !res.ok) { say("1 item not renamed — " + why(res), "err"); return; }
-  await go(tab().rootId, tab().rel, { push: false, select: res.rel });
-  say("renamed to " + res.name, "ok");
-}
-function clipSel(mode) {
-  const picks = selected();
-  if (!picks.length) return;
-  state.clip = { mode, rootId: tab().rootId, rels: picks.map((e) => e.rel) };
-  paintSelection();
-  say(plural(picks.length, "item") + (mode === "move" ? " cut" : " copied") + " — Ctrl+V pastes", "ok");
-}
-async function paste(into) {
-  const t = tab();
-  if (!state.clip || !t) return;
-  const dst = into || { rootId: t.rootId, rel: t.rel };
-  const c = state.clip;
-  const res = await files[c.mode === "move" ? "move" : "copy"](c.rootId, c.rels, dst.rootId, dst.rel);
-  report(c.mode === "move" ? "moved" : "copied", res);
-  if (c.mode === "move" && res && res.ok) state.clip = null;
-  await reload();
-}
-async function trashSel() {
-  const picks = selected();
-  if (!picks.length) return;
-  const label = picks.length === 1 ? "“" + picks[0].name + "”" : plural(picks.length, "item");
-  const yes = await confirmBox("Move " + label + " to the Recycle Bin?", "You can restore it from the Recycle Bin.", "Move to Recycle Bin");
-  if (!yes) return;
-  const res = await files.trash(tab().rootId, picks.map((e) => e.rel));
-  report("moved to the Recycle Bin", res);
-  await reload();
-}
-async function sendSel() {
-  const picks = selected().filter((e) => e.kind === "file");
-  if (!picks.length) { say("0 files picked — pick a file to send (folders are not sent)", "err"); return; }
-  say("sending " + plural(picks.length, "file") + " to Aitherium…");
-  const res = await files.send(tab().rootId, picks.map((e) => e.rel));
-  report("sent to Aitherium", res);
-  if (res && (res.done || []).length) await loadCloud();
-}
-async function propsSel() {
-  const t = tab();
-  if (!t) return;
-  const picks = selected();
-  const rel = picks.length ? picks[0].rel : t.rel;
-  const res = await files.props(t.rootId, rel);
-  if (!res || !res.ok) { say("1 item unreadable — " + why(res), "err"); return; }
-  const kv = el("div", "kv");
-  const row = (k, v) => { if (v == null || v === "") return; kv.appendChild(el("span", "k", k)); kv.appendChild(el("span", "v", v)); };
-  row("Name", res.name);
-  row("Type", res.kind === "dir" ? "Folder" : (res.ext ? res.ext.toUpperCase() + " file" : "File"));
-  row("Location", res.path);
-  row("Place", res.root + (res.agentRead ? " (shared with agents, read-only)" : " (private)"));
-  if (res.kind === "file") row("Size", size(res.size) + " (" + Number(res.size).toLocaleString() + " bytes)");
-  if (res.contents) row("Contains", plural(res.contents.files, "file") + ", " + plural(res.contents.folders, "folder") + " · " + size(res.contents.bytes) + (res.contents.partial ? " (counted part — too large to finish)" : ""));
-  row("Created", when(res.createdMs));
-  row("Modified", when(res.modifiedMs));
-  row("Accessed", when(res.accessedMs));
-  row("Attributes", [res.readOnly ? "read-only" : null, res.hidden ? "hidden" : null].filter(Boolean).join(", ") || "normal");
-  if (picks.length > 1) row("Selection", "showing 1 of " + picks.length + " selected");
-  row("Link to", res.link);
-  await modal("Properties", kv, [{ label: "Close", value: true, primary: true }]);
-}
-async function askSel() {
-  const [e] = selected();
-  if (!e || e.kind !== "file") return;
-  const q = el("textarea", "field");
-  q.placeholder = "What do you want to know about " + e.name + "?";
-  const out = el("div");
-  const dlg = modal("Ask Aither about " + e.name, [q, out], [
-    { label: "Close", value: null },
-    { label: "Ask", primary: true, keep: true, onClick: async (btn) => {
-      const question = q.value.trim();
-      if (!question) { out.replaceChildren(el("div", "note", "Type a question first.")); return; }
-      btn.disabled = true;
-      out.replaceChildren(el("div", "muted", "reading " + e.name + "…"));
-      const res = await files.ask(tab().rootId, e.rel, question);
-      btn.disabled = false;
-      if (!res || !res.ok) { out.replaceChildren(el("div", "summary bad", "1 answer unavailable — " + why(res))); return; }
-      const nodes = [el("div", "answer", res.answer), el("div", "muted", res.reader_label + (res.note ? " · " + res.note : ""))];
-      const ev = res.evidence || [];
-      const evBox = el("div");
-      const draw = (all) => {
-        evBox.replaceChildren();
-        for (const x of (all ? ev : ev.slice(0, CAP))) evBox.appendChild(el("div", "ev", x.text));
-        if (!all && ev.length > CAP) { const m = el("button", "more", "+" + (ev.length - CAP) + " more"); m.addEventListener("click", () => draw(true)); evBox.appendChild(m); }
-      };
-      draw(false);
-      if (ev.length) nodes.push(el("h3", "", "Evidence (" + ev.length + ")"), evBox);
-      out.replaceChildren(...nodes);
-    } },
-  ]);
-  q.focus();
-  await dlg;
+  void loadDir(rootId, rel);
 }
 
-// ── drag and drop ─────────────────────────────────────────────────────────────
-function dropTarget(node, where) {
-  node.addEventListener("dragover", (ev) => { ev.preventDefault(); ev.stopPropagation(); node.classList.add("drop"); ev.dataTransfer.dropEffect = ev.ctrlKey ? "copy" : "move"; });
-  node.addEventListener("dragleave", () => node.classList.remove("drop"));
-  node.addEventListener("drop", (ev) => { ev.preventDefault(); ev.stopPropagation(); node.classList.remove("drop"); void dropInto(ev, where()); });
-}
-// DROP-PLAN:BEGIN -- pure; files-ops.test.cjs evaluates this block.
-const DRAG_FRESH_MS = 30000;
-/**
- * Was this drop the drag THIS page started, or something from outside?
- * A remembered drag goes stale when its rows were dropped in Explorer (no
- * mousedown/dragend here clears it), so it counts only when the dropped files
- * ARE its located paths -- or, for a drop that carries no files, while fresh.
- * @returns {"mine"|"import"|"empty"}
- */
-function dropPlan(mine, dropped, nowMs) {
-  const list = Array.isArray(dropped) ? dropped.filter(Boolean) : [];
-  if (!mine) return list.length ? "import" : "empty";
-  if (list.length) {
-    if (!Array.isArray(mine.paths) || !mine.paths.length) return "import"; // cannot prove it -- copy, never move
-    const key = (p) => String(p).replace(/[\\/]+$/, "").toLowerCase();
-    const want = new Set(mine.paths.map(key));
-    return list.length === want.size && list.every((p) => want.has(key(p))) ? "mine" : "import";
-  }
-  return Number(nowMs) - Number(mine.at || 0) <= DRAG_FRESH_MS ? "mine" : "empty";
-}
-// DROP-PLAN:END
-async function dropInto(ev, dst) {
-  if (!dst || !dst.rootId) return;
-  const mine = state.dragging;
-  state.dragging = null;
-  const dropped = files.pathsOf(ev.dataTransfer.files);
-  const plan = dropPlan(mine, dropped, Date.now());
-  if (plan === "mine") {
-    // From this window: move by default (Ctrl = copy), through the confined verbs.
-    const verb = ev.ctrlKey ? "copy" : "move";
-    if (verb === "move" && mine.rootId === dst.rootId && mine.rels.includes(dst.rel)) return;
-    const res = await files[verb](mine.rootId, mine.rels, dst.rootId, dst.rel);
-    report(verb === "move" ? "moved" : "copied", res);
-    await reload();
-    return;
-  }
-  if (plan === "empty") { say("0 files in that drop — drag files or folders from Explorer", "err"); return; }
-  // From outside: copy by default like Explorer across apps (Shift = move). The preload
-  // resolves the dropped File objects itself; page script never names a source path.
-  const res = await files.importFiles(ev.dataTransfer.files, dst.rootId, dst.rel, ev.shiftKey);
-  report(ev.shiftKey ? "moved here" : "copied here", res);
-  await reload();
-}
-dropTarget($("list"), () => tab() && { rootId: tab().rootId, rel: tab().rel });
-document.addEventListener("mousedown", () => { state.dragging = null; });
-
-// ── context menu ──────────────────────────────────────────────────────────────
-function openMenu(x, y) {
-  const m = $("menu");
-  m.replaceChildren();
-  const picks = selected();
-  const one = picks.length === 1 ? picks[0] : null;
-  const item = (label, kb, fn, enabled = true) => {
-    const b = el("button");
-    b.appendChild(el("span", "", label));
-    b.appendChild(el("span", "kb", kb || ""));
-    b.disabled = !enabled;
-    b.addEventListener("click", () => { closeMenu(); fn(); });
-    m.appendChild(b);
-  };
-  if (picks.length) {
-    item("Open", "Enter", () => void act("open"));
-    if (one && one.kind === "dir") item("Open in new tab", "Ctrl+click", () => void newTab(tab().rootId, one.rel));
-    item("Ask Aither about this", "", () => void askSel(), Boolean(one && one.kind === "file"));
-    item("Send to Aitherium", "", () => void sendSel(), picks.some((e) => e.kind === "file"));
-    m.appendChild(el("hr"));
-    item("Cut", "Ctrl+X", () => clipSel("move"));
-    item("Copy", "Ctrl+C", () => clipSel("copy"));
-    if (one && one.kind === "dir") item("Paste into folder", "", () => void paste({ rootId: tab().rootId, rel: one.rel }), Boolean(state.clip));
-    item("Rename", "F2", () => void renameSel(), Boolean(one));
-    item("Delete (Recycle Bin)", "Del", () => void trashSel());
-    m.appendChild(el("hr"));
-    item("Show in Explorer", "", () => void act("reveal"));
-    item("Hand to agent", "", () => void act("hand"));
-    item("Properties", "Alt+Enter", () => void propsSel());
-  } else {
-    item("New folder", "Ctrl+Shift+N", () => void newFolder());
-    item("Paste", "Ctrl+V", () => void paste(), Boolean(state.clip));
-    item("Refresh", "F5", () => void reload());
-    item("Properties", "Alt+Enter", () => void propsSel());
-  }
-  m.style.display = "block";
-  const r = m.getBoundingClientRect();
-  m.style.left = Math.min(x, innerWidth - r.width - 6) + "px";
-  m.style.top = Math.min(y, innerHeight - r.height - 6) + "px";
-}
-function closeMenu() { $("menu").style.display = "none"; }
-document.addEventListener("click", (ev) => { if (!$("menu").contains(ev.target)) closeMenu(); });
-$("list").addEventListener("contextmenu", (ev) => {
-  if (ev.target.closest("[data-rel]")) return;
-  ev.preventDefault();
-  state.sel.clear();
-  paintSelection();
-  openMenu(ev.clientX, ev.clientY);
-});
-$("list").addEventListener("click", (ev) => { if (!ev.target.closest("[data-rel]") && !ev.target.closest("button")) { state.sel.clear(); paintSelection(); } });
-
-// ── modal (window.prompt does not exist in Electron) ─────────────────────────
-let modalDone = null;
-function modal(title, content, buttons) {
-  const dlg = $("dlg");
-  dlg.replaceChildren(el("h2", "", title));
-  for (const c of [].concat(content)) if (c) dlg.appendChild(c);
-  const row = el("div", "btns");
-  return new Promise((resolve) => {
-    modalDone = (v) => { $("modal").classList.remove("show"); modalDone = null; resolve(v); };
-    for (const b of buttons) {
-      const btn = el("button", "chip" + (b.primary ? " primary" : ""), b.label);
-      btn.addEventListener("click", () => (b.onClick ? b.onClick(btn) : modalDone(b.value)));
-      row.appendChild(btn);
-    }
-    dlg.appendChild(row);
-    $("modal").classList.add("show");
-  });
-}
-function promptBox(title, { value = "", ok = "OK", selectStem = false } = {}) {
-  const input = el("input", "field");
-  input.value = value;
-  input.spellcheck = false;
-  const p = modal(title, input, [{ label: "Cancel", value: null }, { label: ok, primary: true, onClick: () => modalDone(input.value.trim() || null) }]);
-  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") modalDone(input.value.trim() || null); });
-  input.focus();
-  const dot = value.lastIndexOf(".");
-  if (selectStem && dot > 0) input.setSelectionRange(0, dot); else input.select();
-  return p;
-}
-function confirmBox(title, body, ok) {
-  return modal(title, el("div", "muted", body), [{ label: "Cancel", value: false }, { label: ok, primary: true, value: true }]);
-}
-
-// ── Aitherium (cloud) list, capped at five ───────────────────────────────────
-async function loadCloud() {
-  const box = $("cloud");
-  const res = await files.cloud();
-  box.replaceChildren();
-  if (!res || !res.ok) { box.appendChild(el("div", "note", "1 Aitherium list unavailable — " + why(res))); return; }
-  const list = res.files || [];
-  const name = (f) => String(f.name || f.filename || f.path || f.key || "file").split("/").pop();
-  box.appendChild(el("div", "muted", plural(list.length, "file") + " in Aitherium files"));
-  const draw = () => {
-    for (const n of box.querySelectorAll(".cf, .more")) n.remove();
-    for (const f of (state.cloudOpen ? list : list.slice(0, CAP))) box.appendChild(el("div", "cf", "· " + name(f)));
-    if (list.length > CAP) {
-      const more = el("button", "more", state.cloudOpen ? "show fewer" : "+" + (list.length - CAP) + " more");
-      more.addEventListener("click", () => { state.cloudOpen = !state.cloudOpen; draw(); });
-      box.appendChild(more);
-    }
-  };
-  draw();
-}
-
-// ── Win+E takeover (owner-consented, reversible) ─────────────────────────────
-async function loadWine() {
-  const box = $("wine");
-  const res = await files.wineStatus();
-  box.replaceChildren();
-  if (!res || !res.ok) { box.appendChild(el("div", "muted", res && res.supported === false ? "Windows only." : "1 check failed — " + why(res))); return; }
-  state.wine = res;
-  if (res.enabled && res.ours) {
-    box.appendChild(el("div", "ok-note", "Win+E opens Aither Files."));
-    const b = el("button", "chip small", "Restore Windows Explorer");
-    b.addEventListener("click", async () => {
-      const r = await files.wineRestore();
-      if (!r || !r.ok) say("1 restore failed — " + why(r), "err"); else say("Win+E opens Windows Explorer again", "ok");
-      await loadWine();
-    });
-    box.appendChild(b);
-  } else if (res.enabled) {
-    box.appendChild(el("div", "note", "Another tool already overrides Win+E — left as it is."));
-  } else if (res.routed !== true) {
-    // The desk does not yet open Files from a `--files` launch: offering the switch would break Win+E.
-    box.appendChild(el("div", "muted", "Win+E opens Windows Explorer. Taking it over needs a desk update — this build cannot open Files from Win+E yet."));
-  } else {
-    box.appendChild(el("div", "muted", "Win+E opens Windows Explorer."));
-    const b = el("button", "chip small", "Make Win+E open Aither Files");
-    b.addEventListener("click", async () => {
-      const yes = await confirmBox("Make Win+E open Aither Files?",
-        "This writes one per-user registry key (no admin, nothing else changes). “Restore Windows Explorer” here deletes it again.",
-        "Yes, take over Win+E");
-      if (!yes) return;
-      const r = await files.wineEnable(true);
-      if (!r || !r.ok) say("1 Win+E change refused — " + why(r), "err"); else say("Win+E now opens Aither Files — press it to see", "ok");
-      await loadWine();
-    });
-    box.appendChild(b);
-  }
-}
-
-// ── roots + boot ─────────────────────────────────────────────────────────────
 async function loadRoots() {
   const res = await files.roots();
-  if (!res || !res.ok) {
-    $("roots").replaceChildren(el("div", "summary bad", "1 place list unreadable — " + why(res) + ". Check cast.json, then Refresh."));
-    return false;
+  if (res?.ok && Array.isArray(res.data?.roots)) {
+    state.roots = res.data.roots.filter((r) => r && r.exists !== false);
   }
-  state.roots = res.data.roots || [];
-  renderRoots();
-  renderCrumbs();
-  if (res.data.error) say(res.data.error, "err");
-  else if ((res.data.problems || []).length) say("1 cast.json files problem — " + res.data.problems[0].reason, "err");
-  return true;
+  renderPlaces();
 }
-async function refresh() {
-  say("refreshing…");
-  if (!(await loadRoots())) return;
-  if (!state.tabs.length) {
-    const first = state.roots.find((r) => r.exists);
-    if (!first) { say("0 places on this machine — Add folder", "err"); return; }
-    await newTab(first.id, "");
+
+async function loadWinE() {
+  const b = document.getElementById("btnWinE");
+  try {
+    const st = await files.wineStatus();
+    state.wine = st;
+    if (st?.active) { b.textContent = "Win+E: Strata"; b.style.color = "var(--green)"; b.title = "Win+E opens AitherStrata (click to restore Windows Explorer)"; }
+    else { b.textContent = "Win+E: Off"; b.style.color = ""; b.title = "Make Win+E open AitherStrata"; }
+  } catch {}
+}
+
+async function loadMesh(force = false) {
+  const res = await files.mesh(force);
+  const d = res?.data;
+  if (!d) return;
+  document.getElementById("selfIp").textContent = d.self?.ip || "";
+  document.getElementById("diskPct").textContent = `${d.disk?.pct ?? 0}%`;
+  document.getElementById("diskFill").style.width = `${d.disk?.pct ?? 0}%`;
+  document.getElementById("diskText").textContent = `${d.disk?.used_h} / ${d.disk?.total_h} (${d.disk?.free_h} free)`;
+  document.getElementById("inboxBadge").textContent = d.inbox_count ? `(${d.inbox_count})` : "";
+
+  const peersEl = document.getElementById("peers");
+  const selEl = document.getElementById("peerSelect");
+  peersEl.innerHTML = "";
+  selEl.innerHTML = "";
+  for (const p of (d.peers || [])) {
+    const c = document.createElement("div");
+    c.className = "peer-card";
+    const portsStr = p.ports?.length ? p.ports.map((x) => ":" + x).join(" ") : (p.live ? "tailnet" : "offline");
+    c.innerHTML = `
+      <div class="peer-top">
+        <span class="dot ${p.live ? "on" : "off"}"></span>
+        <span>${esc(p.hostname)}</span>
+        <span style="margin-left:auto;font-size:10px;color:var(--muted)">${esc(p.os)}</span>
+      </div>
+      <div class="peer-meta mono"><span>${esc(p.ip)}</span><span style="color:${p.live ? "var(--green)" : "#64748B"}">${esc(portsStr)}</span></div>
+      <div class="peer-actions">
+        <button class="peer-btn" data-ssh="${esc(p.ip)}">SSH</button>
+        <button class="peer-btn" data-send="${esc(p.hostname)}">Send Sel</button>
+      </div>`;
+    c.querySelector("[data-ssh]").onclick = async () => {
+      const r = await files.sshPeer(p.ip, p.hostname);
+      toast(r?.data?.msg || r?.error || `Opened SSH to ${p.hostname}`);
+    };
+    c.querySelector("[data-send]").onclick = () => sendToPeer(p.hostname);
+    peersEl.appendChild(c);
+
+    const opt = document.createElement("option");
+    opt.value = p.hostname;
+    opt.textContent = `${p.hostname} (${p.ip}) ${p.live ? "● online" : "○ offline"}`;
+    selEl.appendChild(opt);
+  }
+  if (!d.peers || !d.peers.length) {
+    peersEl.innerHTML = `<div style="padding:6px;color:var(--muted);font-size:11px">No active mesh peers</div>`;
+    selEl.innerHTML = `<option value="">No peers</option>`;
+  }
+}
+
+async function sendToPeer(host) {
+  if (!state.selected) return toast("Select a file first");
+  if (kindOf(state.selected) === "dir") return toast("Taildrop transfers files — select a file");
+  if (!host) return toast("Pick a mesh peer");
+  toast(`Sending ${state.selected.name} → ${host}…`);
+  const r = await files.taildropSend(state.rootId, state.selected.rel, host);
+  toast(r?.ok ? (r.data?.msg || `Sent to ${host}`) : (r?.error || "Transfer failed"));
+}
+
+// Window & Toolbar controls
+document.getElementById("wMin").onclick = () => files.winCtrl("minimize");
+document.getElementById("wMax").onclick = () => files.winCtrl("maximize");
+document.getElementById("wClose").onclick = () => files.winCtrl("close");
+document.getElementById("btnBack").onclick = () => { const prev = state.history.pop(); if (prev) loadDir(prev.rootId, prev.rel); };
+document.getElementById("btnUp").onclick = () => {
+  if (!state.rel) return;
+  const parts = state.rel.split("/").filter(Boolean);
+  parts.pop();
+  navigate(state.rootId, parts.join("/"));
+};
+document.getElementById("btnRefresh").onclick = () => { loadDir(state.rootId, state.rel); loadMesh(true); };
+document.getElementById("btnGrid").onclick = () => { state.view = "grid"; localStorage.setItem("strata_win_view", "grid"); renderItems(); };
+document.getElementById("btnList").onclick = () => { state.view = "list"; localStorage.setItem("strata_win_view", "list"); renderItems(); };
+document.getElementById("btnHidden").onclick = () => { state.hidden = !state.hidden; renderItems(); };
+document.getElementById("search").oninput = (e) => { state.query = e.target.value; renderItems(); };
+document.getElementById("btnProbe").onclick = () => { toast("Probing AitherMesh peers…"); loadMesh(true); };
+document.getElementById("btnPullInbox").onclick = async () => {
+  toast("Pulling Taildrop inbox…");
+  const r = await files.taildropGet();
+  toast(r?.ok ? (r.data?.msg || "Inbox synced") : (r?.error || "Pull failed"));
+  await loadMesh(true);
+};
+document.getElementById("btnCloud").onclick = () => files.openExternal("https://app.aitherium.com/workspace/files");
+document.getElementById("btnDirector").onclick = () => files.openExternal("https://forge.aitherium.com/");
+document.getElementById("btnTermHere").onclick = () => files.termHere(state.rootId, state.rel);
+document.getElementById("btnAddRoot").onclick = async () => {
+  const r = await files.addRoot();
+  if (r?.ok && r.data?.id) { await loadRoots(); navigate(r.data.id, ""); }
+};
+document.getElementById("btnWinE").onclick = async () => {
+  if (state.wine?.active) {
+    const r = await files.wineRestore();
+    toast(r?.ok ? "Win+E restored to Windows Explorer" : (r?.reason || "Restore failed"));
   } else {
-    for (const t of state.tabs) if (!rootById(t.rootId)) { const f = state.roots.find((r) => r.exists); if (f) { t.rootId = f.id; t.rel = ""; } }
-    await reload();
+    const r = await files.wineEnable(true);
+    toast(r?.ok ? "Win+E now opens AitherStrata" : (r?.reason || "Enable failed"));
   }
-  say("");
-  void loadCloud();
-  void loadWine();
-}
-function setSort(key, dir) { state.sort = key; state.dir = dir; $("sort").value = key; $("sortDir").textContent = dir === 1 ? "↑" : "↓"; savePrefs(); renderList(); }
-function setView(v) { state.view = v; $("viewList").classList.toggle("on", v === "list"); $("viewGrid").classList.toggle("on", v === "grid"); savePrefs(); renderList(); }
-function setPreview(on) { state.preview = on; $("main").classList.toggle("with-preview", on); $("previewToggle").classList.toggle("on", on); savePrefs(); if (on) { const p = selected(); void renderPreview(p.length === 1 ? p[0] : null); } }
+  await loadWinE();
+};
 
-$("open").addEventListener("click", () => void act("open"));
-$("reveal").addEventListener("click", () => void act("reveal"));
-$("hand").addEventListener("click", () => void act("hand"));
-$("newFolder").addEventListener("click", () => void newFolder());
-$("rename").addEventListener("click", () => void renameSel());
-$("cut").addEventListener("click", () => clipSel("move"));
-$("copy").addEventListener("click", () => clipSel("copy"));
-$("paste").addEventListener("click", () => void paste());
-$("trash").addEventListener("click", () => void trashSel());
-$("props").addEventListener("click", () => void propsSel());
-$("send").addEventListener("click", () => void sendSel());
-$("ask").addEventListener("click", () => void askSel());
-$("back").addEventListener("click", goBack);
-$("fwd").addEventListener("click", goFwd);
-$("up").addEventListener("click", goUp);
-$("crumbs").addEventListener("click", (ev) => { if (!ev.target.closest("button")) editAddress(); });
-$("address").addEventListener("keydown", (ev) => { if (ev.key === "Enter") void submitAddress(); if (ev.key === "Escape") closeAddress(); });
-$("address").addEventListener("blur", () => setTimeout(closeAddress, 150));
-$("filter").addEventListener("input", () => { state.filter = $("filter").value.trim(); state.shown = PAGE; renderList(); });
-$("filter").addEventListener("keydown", (ev) => { if (ev.key === "Escape") { $("filter").value = ""; state.filter = ""; renderList(); $("list").focus(); } });
-$("showHidden").addEventListener("change", renderList);
-$("sort").value = state.sort;
-$("sort").addEventListener("change", () => setSort($("sort").value, state.dir));
-$("sortDir").textContent = state.dir === 1 ? "↑" : "↓";
-$("sortDir").addEventListener("click", () => setSort(state.sort, -state.dir));
-$("viewList").addEventListener("click", () => setView("list"));
-$("viewGrid").addEventListener("click", () => setView("grid"));
-$("previewToggle").addEventListener("click", () => setPreview(!state.preview));
-$("refresh").addEventListener("click", () => void refresh());
-$("cloudRefresh").addEventListener("click", () => void loadCloud());
-$("addRoot").addEventListener("click", async () => {
-  const res = await files.addRoot();
-  if (!res || !res.ok) { say("1 folder not added — " + why(res), "err"); return; }
-  if (res.data && res.data.cancelled) return;
+document.getElementById("btnMkdir").onclick = async () => {
+  const name = await showModal("New Folder", `<input id="mIn" placeholder="Folder name" />`, [
+    { label: "Cancel", value: null },
+    { label: "Create", cls: "primary", value: () => document.getElementById("mIn").value.trim() },
+  ]);
+  if (!name) return;
+  const r = await files.mkdir(state.rootId, state.rel, name);
+  toast(r?.ok ? `Created ${name}` : (r?.reason || "Create failed"));
+  loadDir(state.rootId, state.rel);
+};
+document.getElementById("btnRename").onclick = async () => {
+  if (!state.selected) return;
+  const name = await showModal("Rename", `<input id="mIn" value="${esc(state.selected.name)}" />`, [
+    { label: "Cancel", value: null },
+    { label: "Rename", cls: "primary", value: () => document.getElementById("mIn").value.trim() },
+  ]);
+  if (!name || name === state.selected.name) return;
+  const r = await files.rename(state.rootId, state.selected.rel, name);
+  toast(r?.ok ? `Renamed to ${name}` : (r?.reason || "Rename failed"));
+  loadDir(state.rootId, state.rel);
+};
+document.getElementById("btnCopy").onclick = () => {
+  if (!state.selected) return;
+  state.clip = { rootId: state.rootId, rels: [state.selected.rel] };
+  updateActionButtons();
+  toast(`Copied ${state.selected.name} — click Paste in target folder`);
+};
+document.getElementById("btnPaste").onclick = async () => {
+  if (!state.clip) return;
+  const r = await files.copy(state.clip.rootId, state.clip.rels, state.rootId, state.rel);
+  toast(r?.ok ? "Pasted" : (r?.reason || "Paste failed"));
+  loadDir(state.rootId, state.rel);
+};
+document.getElementById("btnTrash").onclick = async () => {
+  if (!state.selected) return;
+  const ok = await showModal("Move to Recycle Bin", `<div style="color:var(--muted)">Move <b>${esc(state.selected.name)}</b> to Recycle Bin?</div>`, [
+    { label: "Cancel", value: false },
+    { label: "Move to Trash", cls: "danger", value: true },
+  ]);
+  if (!ok) return;
+  const r = await files.trash(state.rootId, [state.selected.rel]);
+  toast(r?.ok ? `Moved ${state.selected.name} to Recycle Bin` : (r?.reason || "Trash failed"));
+  loadDir(state.rootId, state.rel);
+};
+document.getElementById("btnAsk").onclick = async () => {
+  if (!state.selected) return;
+  const q = await showModal(`Ask Aither · ${state.selected.name}`, `<textarea id="mIn" rows="3" placeholder="What would you like to know about this file?"></textarea>`, [
+    { label: "Cancel", value: null },
+    { label: "Ask", cls: "primary", value: () => document.getElementById("mIn").value.trim() },
+  ]);
+  if (!q) return;
+  toast("Asking Aither…");
+  const r = await files.ask(state.rootId, state.selected.rel, q);
+  await showModal(`Aither · ${state.selected.name}`, `<div class="answer">${esc(r?.answer || r?.reason || r?.error || "No reply")}</div>`, [
+    { label: "Close", cls: "primary", value: true },
+  ]);
+};
+document.getElementById("btnHand").onclick = async () => {
+  if (!state.selected) return;
+  const r = await files.hand(state.rootId, state.selected.rel);
+  toast(r?.ok ? `Handed ${state.selected.name} to agent` : (r?.error || "Hand-off failed"));
+};
+
+document.querySelectorAll("[data-sort]").forEach((b) => {
+  b.onclick = () => {
+    if (state.sort === b.dataset.sort) state.desc = !state.desc;
+    else { state.sort = b.dataset.sort; state.desc = false; }
+    renderItems();
+  };
+});
+
+document.getElementById("actOpen").onclick = () => state.selected && openItem(state.selected);
+document.getElementById("actReveal").onclick = () => state.selected && files.reveal(state.rootId, state.selected.rel);
+document.getElementById("actSendCloud").onclick = async () => {
+  if (!state.selected) return;
+  toast(`Uploading ${state.selected.name} to Aitherium…`);
+  const r = await files.send(state.rootId, [state.selected.rel]);
+  toast(r?.ok ? `Sent ${state.selected.name} to Aitherium Cloud` : (r?.reason || "Upload failed"));
+};
+document.getElementById("actTerm").onclick = () => files.termHere(state.rootId, state.selected?.rel || state.rel);
+document.getElementById("actSendPeer").onclick = () => sendToPeer(document.getElementById("peerSelect").value);
+
+// Drag & Drop external files into current folder
+const contentEl = document.getElementById("content");
+contentEl.addEventListener("dragover", (e) => { e.preventDefault(); contentEl.classList.add("drop-over"); });
+contentEl.addEventListener("dragleave", () => contentEl.classList.remove("drop-over"));
+contentEl.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  contentEl.classList.remove("drop-over");
+  if (!e.dataTransfer?.files?.length) return;
+  const r = await files.importFiles(e.dataTransfer.files, state.rootId, state.rel, false);
+  toast(r?.ok ? `Imported ${(r.done || []).length} item(s)` : (r?.reason || "Import failed"));
+  loadDir(state.rootId, state.rel);
+});
+
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") { e.preventDefault(); document.getElementById("search").focus(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") { e.preventDefault(); openAddressEdit(); }
+  else if (e.key === "F2" && state.selected) { e.preventDefault(); document.getElementById("btnRename").click(); }
+  else if (e.key === "Delete" && state.selected && document.activeElement.tagName !== "INPUT") { e.preventDefault(); document.getElementById("btnTrash").click(); }
+  else if (e.key === "F5") { e.preventDefault(); document.getElementById("btnRefresh").click(); }
+});
+
+(async function boot() {
   await loadRoots();
-  if (res.data && res.data.id) await go(res.data.id, "");
-});
-
-document.addEventListener("keydown", (ev) => {
-  if ($("modal").classList.contains("show")) { if (ev.key === "Escape" && modalDone) modalDone(null); return; }
-  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
-  const k = ev.key;
-  if (ev.ctrlKey && k.toLowerCase() === "l") { ev.preventDefault(); editAddress(); return; }
-  if (ev.ctrlKey && k.toLowerCase() === "f") { ev.preventDefault(); $("filter").focus(); $("filter").select(); return; }
-  if (ev.ctrlKey && k.toLowerCase() === "t") { ev.preventDefault(); const t = tab(); if (t) void newTab(t.rootId, t.rel); return; }
-  if (ev.ctrlKey && k.toLowerCase() === "w") { ev.preventDefault(); closeTab(state.active); return; }
-  if (ev.ctrlKey && k === "Tab") { ev.preventDefault(); if (state.tabs.length > 1) { state.active = (state.active + (ev.shiftKey ? state.tabs.length - 1 : 1)) % state.tabs.length; renderTabs(); void go(tab().rootId, tab().rel, { push: false }); } return; }
-  if (k === "F5") { ev.preventDefault(); void reload(); return; }
-  if (ev.altKey && k === "ArrowLeft") { ev.preventDefault(); goBack(); return; }
-  if (ev.altKey && k === "ArrowRight") { ev.preventDefault(); goFwd(); return; }
-  if (ev.altKey && k === "ArrowUp") { ev.preventDefault(); goUp(); return; }
-  if (ev.altKey && k.toLowerCase() === "p") { ev.preventDefault(); setPreview(!state.preview); return; }
-  if (typing) return;
-  if (ev.ctrlKey && ev.shiftKey && k.toLowerCase() === "n") { ev.preventDefault(); void newFolder(); return; }
-  if (ev.ctrlKey && k.toLowerCase() === "a") { ev.preventDefault(); state.sel = new Set(visibleEntries().map((e) => e.rel)); paintSelection(); return; }
-  if (ev.ctrlKey && k.toLowerCase() === "c") { clipSel("copy"); return; }
-  if (ev.ctrlKey && k.toLowerCase() === "x") { clipSel("move"); return; }
-  if (ev.ctrlKey && k.toLowerCase() === "v") { void paste(); return; }
-  if (k === "F2") { ev.preventDefault(); void renameSel(); return; }
-  if (k === "Delete") { void trashSel(); return; }
-  if (k === "Enter" && ev.altKey) { ev.preventDefault(); void propsSel(); return; }
-  if (k === "Enter") { const p = selected(); if (p.length === 1) activate(p[0]); else if (p.length) void act("open"); return; }
-  if (k === "Backspace") { goUp(); return; }
-  if (k === "ArrowDown" || k === "ArrowUp") {
-    ev.preventDefault();
-    const rows = visibleEntries().slice(0, state.shown);
-    if (!rows.length) return;
-    const i = rows.findIndex((r) => r.rel === state.anchor);
-    const next = rows[Math.max(0, Math.min(rows.length - 1, i < 0 ? 0 : i + (k === "ArrowDown" ? 1 : -1)))];
-    state.sel = new Set([next.rel]); state.anchor = next.rel; paintSelection();
-    const node = document.querySelector('#list [data-rel="' + CSS.escape(next.rel) + '"]');
-    if (node) node.scrollIntoView({ block: "nearest" });
-  }
-});
-document.addEventListener("mouseup", (ev) => { if (ev.button === 3) goBack(); if (ev.button === 4) goFwd(); });
-
-setView(state.view);
-setPreview(state.preview);
-// A dropped folder/file (dock-in slice 2) arrives as aither://files/?root=<path>&select=<name>.
-// Main resolves the path to a configured (or newly added) root; the page then opens it.
-async function startFromUrl() {
-  const q = new URLSearchParams(location.search);
-  const rootPath = q.get("root");
-  if (!rootPath) return false;
-  if (!(await loadRoots())) return false;
-  const res = await files.openPath(rootPath);
-  if (!res || !res.ok) { say("1 dropped folder not opened — " + why(res), "err"); return false; }
-  const d = res.data || {};
-  if (!rootById(d.rootId)) await loadRoots();
-  if (!rootById(d.rootId)) { say("1 dropped folder is not in the places list — open it from Files", "err"); return false; }
-  await newTab(d.rootId, d.rel || "", d.select || q.get("select") || null);
-  return true;
-}
-
-if (!files) say("1 files bridge missing in this frame — reopen Files from the console", "err");
-else if (!new URLSearchParams(location.search).get("root")) void refresh();
-else void startFromUrl().then((opened) => { if (!opened) void refresh(); });
+  await loadWinE();
+  if (state.roots.length) await loadDir(state.roots[0].id, "");
+  void loadMesh(false);
+  setInterval(() => void loadMesh(false), 20000);
+})();
 </script>
 </body>
 </html>

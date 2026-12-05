@@ -63,5 +63,12 @@ contextBridge.exposeInMainWorld("aitherFiles", {
   wineStatus: () => ipcRenderer.invoke("desk:files-wine-status"),
   wineEnable: (consent) => ipcRenderer.invoke("desk:files-wine-enable", consent === true),
   wineRestore: () => ipcRenderer.invoke("desk:files-wine-restore"),
+  mesh: (force) => ipcRenderer.invoke("desk:files-mesh", force === true),
+  taildropSend: (rootId, rel, host) => ipcRenderer.invoke("desk:files-taildrop-send", s(rootId), s(rel), s(host)),
+  taildropGet: () => ipcRenderer.invoke("desk:files-taildrop-get"),
+  sshPeer: (host, label) => ipcRenderer.invoke("desk:files-ssh", s(host), s(label)),
+  termHere: (rootId, rel) => ipcRenderer.invoke("desk:files-term", s(rootId), s(rel)),
+  openExternal: (url) => ipcRenderer.invoke("desk:files-open-external", s(url)),
+  winCtrl: (action) => ipcRenderer.invoke("desk:files-window-ctrl", s(action)),
   pathsOf: (fileList) => pathsOfFiles(fileList),
 });

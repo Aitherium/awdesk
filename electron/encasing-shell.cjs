@@ -191,7 +191,10 @@ function createEncasingShell({
   let rightWin = null;
   let radialWin = null;
   let launcherWin = null;
+  let expeditionWin = null;
   let hotbarWin = null;
+  let installedAppsCache = { ts: 0, apps: [] };
+  let installedAppsPending = null;
   let gargbotWin = null;
   let dictateWin = null;
   let qwertyWin = null;
@@ -279,11 +282,122 @@ function createEncasingShell({
     shell?.openExternal?.(url);
   }
 
+  async function listInstalledApps(force = false) {
+    if (process.platform !== "win32") return [];
+    const now = Date.now();
+    if (!force && installedAppsCache.apps.length && (now - installedAppsCache.ts) < 300_000) {
+      return installedAppsCache.apps;
+    }
+    if (installedAppsPending) return installedAppsPending;
+    installedAppsPending = (async () => {
+      const byName = new Map();
+      const skipRe = /^(uninstall|readme|help|manual|documentation|release notes|license|changelog|website|visit |register )/i;
+      const walk = (dir, depth = 0) => {
+        if (depth > 4) return;
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) { walk(full, depth + 1); continue; }
+          if (!/\.(lnk|url|appref-ms)$/i.test(ent.name)) continue;
+          const name = ent.name.replace(/\.(lnk|url|appref-ms)$/i, "").trim();
+          if (!name || skipRe.test(name)) continue;
+          const key = name.toLowerCase();
+          if (!byName.has(key)) {
+            byName.set(key, { name, kind: "lnk", target: full, sub: "Start Menu App" });
+          }
+        }
+      };
+      const dirs = [
+        path.join(process.env.ProgramData || "C:\\ProgramData", "Microsoft", "Windows", "Start Menu", "Programs"),
+        path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs"),
+        path.join(os.homedir(), "Desktop"),
+        "C:\\Users\\Public\\Desktop",
+      ];
+      for (const d of dirs) walk(d, 0);
+      try {
+        const psOut = await runCmdAsync("powershell.exe", [
+          "-NoProfile", "-Command",
+          "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress",
+        ], 4500);
+        if (psOut) {
+          const arr = JSON.parse(psOut);
+          for (const row of (Array.isArray(arr) ? arr : [arr])) {
+            const name = String(row?.Name || "").trim();
+            const appId = String(row?.AppID || "").trim();
+            if (!name || !appId || skipRe.test(name)) continue;
+            const key = name.toLowerCase();
+            if (!byName.has(key)) {
+              byName.set(key, { name, kind: "uwp", target: appId, sub: "Windows App" });
+            }
+          }
+        }
+      } catch { /* keep Start Menu scan */ }
+      const apps = Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
+      installedAppsCache = { ts: Date.now(), apps };
+      installedAppsPending = null;
+      return apps;
+    })();
+    return installedAppsPending;
+  }
+
+  function closeExpeditionInspector() {
+    if (expeditionWin && !expeditionWin.isDestroyed()) {
+      expeditionWin.close();
+      expeditionWin = null;
+    }
+  }
+
+  function openExpeditionInspector(expId = "") {
+    if (!BrowserWindow || !screen) return;
+    wireIpc();
+    let cleanId = String(expId || "").trim();
+    const m = cleanId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mirror-[a-z0-9_-]+)/i);
+    if (m) cleanId = m[1];
+    if (expeditionWin && !expeditionWin.isDestroyed()) {
+      expeditionWin.show();
+      expeditionWin.focus();
+      if (cleanId) expeditionWin.webContents.send("aither-shell:tab", `__exp:${cleanId}`);
+      return;
+    }
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea;
+    const w = Math.min(1140, Math.max(820, Math.round(wa.width * 0.74)));
+    const h = Math.min(760, Math.max(540, Math.round(wa.height * 0.78)));
+    const x = Math.round(wa.x + (wa.width - w) / 2);
+    const y = Math.round(wa.y + (wa.height - h) / 2);
+    expeditionWin = new BrowserWindow({
+      x, y, width: w, height: h,
+      minWidth: 720, minHeight: 460,
+      frame: false, resizable: true, movable: true,
+      skipTaskbar: false, alwaysOnTop: false,
+      title: "AitherOS Expeditions", backgroundColor: "#06080E",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true, nodeIntegration: false,
+      },
+    });
+    const qs = cleanId ? { id: cleanId } : {};
+    expeditionWin.loadFile(path.join(__dirname, "encasing-shell-expedition.html"), { query: qs });
+    expeditionWin.on("closed", () => { expeditionWin = null; });
+  }
+
   function dispatchAction(cmd, arg) {
     if (!cmd) return;
     if (cmd === "radial.open") { toggleRadial(); return; }
     if (cmd === "launcher.open" || cmd === "search.universal") { toggleLauncher(); return; }
     if (cmd === "launcher.close") { closeLauncher(); return; }
+    if (cmd === "expedition.close") { closeExpeditionInspector(); return; }
+    if (cmd === "app.launch" && arg && typeof arg === "object") {
+      try {
+        if (arg.kind === "uwp" && arg.target) {
+          spawn("explorer.exe", [`shell:AppsFolder\\${String(arg.target)}`], { detached: true, stdio: "ignore" }).unref();
+        } else if (arg.target) {
+          void shell?.openPath?.(String(arg.target));
+        }
+      } catch { /* ignore */ }
+      return;
+    }
     if (cmd === "shell.toggle") { void toggleShell(); return; }
     if (cmd === "shell.off") { void closeShell(); return; }
     if (cmd === "shell.minimize-left") { void toggleMinimizeLeft(); return; }
@@ -298,10 +412,17 @@ function createEncasingShell({
     if (cmd === "shell.spirits") { void openRight("spirits"); return; }
     if (cmd === "shell.system") { void openRight("system"); return; }
     if (cmd === "console.open" || cmd === "browser.open") { openExternalUrl("https://app.aitherium.com/"); return; }
+    if (cmd === "chat.open") { void toggleRight("connect"); return; }
     if (cmd === "inbox.open") { openExternalUrl("https://app.aitherium.com/decisions"); return; }
     if (cmd === "settings.open") { openExternalUrl("https://app.aitherium.com/settings"); return; }
-    if (cmd === "files.open" && process.platform === "win32") {
-      try { spawn("explorer.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+    if (cmd === "app.awsettings" && process.platform === "win32") {
+      try {
+        spawn("wt.exe", ["powershell.exe", "-NoExit", "-Command", "awsettings status; Write-Host ''; awsettings domains"], { detached: true, stdio: "ignore" }).unref();
+        return;
+      } catch { /* fall through */ }
+    }
+    if ((cmd === "files.open" || cmd === "strata.open") && process.platform === "win32") {
+      try { require("./files-window.cjs").createFilesWindow(); return; } catch { /* fall through */ }
     }
     if (cmd === "terminal.open" && process.platform === "win32") {
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
@@ -316,13 +437,10 @@ function createEncasingShell({
     if (cmd === "app.gargbot") { openExternalUrl("https://garg.aitherium.com/"); return; }
     if (cmd === "app.music") { openExternalUrl("https://music.youtube.com/"); return; }
     if (cmd === "media.playpause") { void inputCtrl.sendKey("media_play_pause"); return; }
-    if (cmd === "app.expeditions") { openExternalUrl("https://app.aitherium.com/expeditions"); return; }
+    if (cmd === "app.expeditions") { openExpeditionInspector(""); return; }
     if (cmd === "app.decisions") { openExternalUrl("https://app.aitherium.com/workspace/agents?tab=decisions"); return; }
     if (cmd === "expedition.open") {
-      const target = typeof arg === "string" ? arg.trim() : "";
-      if (target.startsWith("https://app.aitherium.com/expeditions/")) { openExternalUrl(target); return; }
-      if (/^[a-zA-Z0-9_-]{8,64}$/.test(target)) { openExternalUrl(`https://app.aitherium.com/expeditions/${encodeURIComponent(target)}`); return; }
-      openExternalUrl("https://app.aitherium.com/expeditions");
+      openExpeditionInspector(typeof arg === "string" ? arg : "");
       return;
     }
     if (cmd === "input.dictate") { void openDictate("once"); return; }
@@ -389,6 +507,65 @@ function createEncasingShell({
       try {
         const res = await Promise.resolve(answerCard(id, key));
         return { ok: Boolean(res && res !== false && res.ok !== false), result: res };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:installed-apps", async () => {
+      try { return await listInstalledApps(false); } catch { return []; }
+    });
+    ipcMain.handle("aither-shell:expedition-detail", async (_e, expeditionId) => {
+      const id = String(expeditionId || "").trim();
+      if (!id) return { ok: false, error: "missing expedition id" };
+      let mcp = null;
+      try { mcp = require("./gateway-mcp.cjs"); } catch { return { ok: false, error: "gateway unavailable" }; }
+      try {
+        const parse = (raw) => { try { return JSON.parse(String(raw || "{}")); } catch { return {}; } };
+        const [stRaw, tkRaw, decRaw] = await Promise.all([
+          mcp.callTool("expedition_status", { expedition_id: id }).catch(() => "{}"),
+          mcp.callTool("expedition_tasks", { expedition_id: id }).catch(() => "{}"),
+          mcp.callTool("expedition_decisions", { expedition_id: id }).catch(() => "{}"),
+        ]);
+        const status = parse(stRaw);
+        const tasks = parse(tkRaw);
+        const dec = parse(decRaw);
+        const gates = Array.isArray(status?.pending_gates) ? status.pending_gates
+          : Array.isArray(status?.gates) ? status.gates.filter((g) => String(g?.status || "").toLowerCase() === "pending")
+          : Array.isArray(dec?.gates) ? dec.gates.filter((g) => String(g?.status || "").toLowerCase() === "pending")
+          : Array.isArray(dec?.decisions) ? dec.decisions.filter((g) => String(g?.status || "").toLowerCase() === "pending")
+          : [];
+        return { ok: true, status, tasks, gates };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:expedition-gate", async (_e, { gateId, approved, note } = {}) => {
+      if (!gateId) return { ok: false, error: "missing gate id" };
+      try {
+        const mcp = require("./gateway-mcp.cjs");
+        const raw = await mcp.callTool("expedition_gate_respond", { gate_id: String(gateId), approved: Boolean(approved), note: String(note || "") });
+        return { ok: true, result: raw };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:expedition-steer", async (_e, { id, instruction } = {}) => {
+      if (!id || !instruction) return { ok: false, error: "missing id or instruction" };
+      try {
+        const mcp = require("./gateway-mcp.cjs");
+        const raw = await mcp.callTool("expedition_steer", { expedition_id: String(id), instruction: String(instruction) });
+        return { ok: true, result: raw };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:expedition-action", async (_e, { id, action } = {}) => {
+      if (!id) return { ok: false, error: "missing id" };
+      const tool = action === "cancel" ? "expedition_cancel" : "expedition_execute";
+      try {
+        const mcp = require("./gateway-mcp.cjs");
+        const raw = await mcp.callTool(tool, { expedition_id: String(id) });
+        return { ok: true, result: raw };
       } catch (err) {
         return { ok: false, error: String(err?.message || err) };
       }
@@ -546,10 +723,9 @@ function createEncasingShell({
 
   function railVerticalBand(disp) {
     const b = disp.bounds;
-    const wa = disp.workArea;
-    const top = Math.max(wa.y, b.y + TOPBAR_HEIGHT);
-    const bottom = Math.min(wa.y + wa.height, b.y + b.height - 30 - HOTBAR_HEIGHT);
-    const height = Math.max(400, (bottom > top + 300 ? bottom : (wa.y + wa.height)) - top);
+    const top = b.y + TOPBAR_HEIGHT;
+    const bottom = b.y + b.height - HOTBAR_HEIGHT - 4;
+    const height = Math.max(400, bottom - top);
     return { top, height };
   }
 
@@ -650,7 +826,7 @@ function createEncasingShell({
         if ((leftWin && !leftWin.isDestroyed()) || (hotbarWin && !hotbarWin.isDestroyed()) || (rightWin && !rightWin.isDestroyed())) {
           void appBar.pinAll();
         }
-      }, 300);
+      }, 120);
       if (pinTimer.unref) pinTimer.unref();
     }
   }
@@ -756,6 +932,8 @@ function createEncasingShell({
       await appBar.refitWindows();
       schedulePinSettle();
     }
+    // Pre-warm installed Windows apps cache asynchronously so Super Launcher returns Steam/Discord/etc. in 0ms
+    setTimeout(() => { void listInstalledApps(false); }, 1500);
     notifyState();
     return getState();
   }
@@ -771,6 +949,9 @@ function createEncasingShell({
     }
     await closeHotbar();
     await closeRight();
+    if (appBar.isSupported()) {
+      try { await appBar.setTaskbarAutoHide(false); } catch { /* ignore */ }
+    }
     notifyState();
     return getState();
   }
@@ -1063,7 +1244,7 @@ function createEncasingShell({
         nodeIntegration: false,
       },
     });
-    hotbarWin.setAlwaysOnTop(true, "screen-saver");
+    hotbarWin.setAlwaysOnTop(true, "floating");
     hotbarWin.loadFile(path.join(__dirname, "encasing-shell-hotbar.html"));
     hotbarWin.on("moved", () => { if (docked) setTimeout(() => { void appBar.pinAll(); }, 30); });
     hotbarWin.on("closed", () => { hotbarWin = null; });

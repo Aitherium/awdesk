@@ -33,9 +33,130 @@
  */
 
 const fs = require("node:fs");
+const os = require("node:os");
+const net = require("node:net");
 const path = require("node:path");
+const { execFile, spawn } = require("node:child_process");
 const { fileURLToPath } = require("node:url");
 const dockIn = require("./dock-in-model.cjs");
+
+let meshCache = { ts: 0, data: null };
+
+function execText(cmd, args, timeout = 4000) {
+  return new Promise((resolve) => {
+    try {
+      execFile(cmd, args, { timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, stdout) => {
+        resolve(err ? "" : String(stdout || "").trim());
+      });
+    } catch { resolve(""); }
+  });
+}
+
+function tcpOpen(ip, port, timeout = 350) {
+  return new Promise((resolve) => {
+    const s = new net.Socket();
+    let done = false;
+    const fin = (ok) => { if (!done) { done = true; try { s.destroy(); } catch {} resolve(ok); } };
+    s.setTimeout(timeout);
+    s.once("connect", () => fin(true));
+    s.once("timeout", () => fin(false));
+    s.once("error", () => fin(false));
+    try { s.connect(port, ip); } catch { fin(false); }
+  });
+}
+
+function humanSize(n) {
+  if (n == null || n < 0) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let v = Number(n);
+  let i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i += 1; }
+  return (i ? v.toFixed(1) : String(Math.round(v))) + " " + u[i];
+}
+
+function toWslPath(winPath) {
+  const m = String(winPath || "").match(/^([A-Za-z]):[\\/](.*)$/);
+  if (!m) return String(winPath || "");
+  return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
+}
+
+async function getTailscaleStatusJson() {
+  const winCand = "C:\\Program Files\\Tailscale\\tailscale.exe";
+  for (const [cmd, args] of [
+    [fs.existsSync(winCand) ? winCand : "tailscale", ["status", "--json"]],
+    ["wsl.exe", ["-e", "tailscale", "status", "--json"]],
+  ]) {
+    const raw = await execText(cmd, args, 4000);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.BackendState === "Running") {
+        return { st: parsed, viaWsl: cmd === "wsl.exe" };
+      }
+    } catch { /* try next */ }
+  }
+  return { st: null, viaWsl: false };
+}
+
+async function getMeshPeers(force = false) {
+  const now = Date.now();
+  if (!force && meshCache.data && (now - meshCache.ts) < 12_000) return meshCache.data;
+  let selfInfo = { hostname: os.hostname(), ip: "127.0.0.1", os: process.platform, online: false, viaWsl: false };
+  const peers = [];
+  const { st, viaWsl } = await getTailscaleStatusJson();
+  if (st) {
+    const me = st.Self || {};
+    const meIps = me.TailscaleIPs || [];
+    selfInfo = {
+      hostname: me.HostName || os.hostname(),
+      dns: String(me.DNSName || "").replace(/\.$/, ""),
+      ip: meIps[0] || "127.0.0.1",
+      os: me.OS || process.platform,
+      online: true,
+      viaWsl,
+    };
+    const peerMap = st.Peer || {};
+    const rawPeers = Object.values(peerMap).filter((p) => p && Array.isArray(p.TailscaleIPs) && p.TailscaleIPs[0]);
+    const probed = await Promise.all(rawPeers.slice(0, 16).map(async (p) => {
+      const ip = p.TailscaleIPs[0];
+      const checks = await Promise.all([22, 443, 8001, 8310, 9445].map(async (pt) => ((await tcpOpen(ip, pt, 320)) ? pt : 0)));
+      const ports = checks.filter(Boolean);
+      return {
+        hostname: p.HostName || ip,
+        dns: String(p.DNSName || "").replace(/\.$/, ""),
+        ip,
+        os: p.OS || "",
+        live: ports.length > 0 || Boolean(p.Online),
+        ports,
+      };
+    }));
+    probed.sort((a, b) => Number(b.live) - Number(a.live) || a.hostname.localeCompare(b.hostname));
+    peers.push(...probed);
+  }
+  let disk = { pct: 0, used_h: "?", total_h: "?", free_h: "?" };
+  try {
+    if (typeof fs.statfsSync === "function") {
+      const sfs = fs.statfsSync(os.homedir());
+      const total = Number(sfs.blocks) * Number(sfs.bsize);
+      const free = Number(sfs.bavail) * Number(sfs.bsize);
+      const used = Math.max(0, total - free);
+      disk = {
+        total, used, free,
+        pct: total ? Math.round((used / total) * 1000) / 10 : 0,
+        total_h: humanSize(total), used_h: humanSize(used), free_h: humanSize(free),
+      };
+    }
+  } catch { /* ignore */ }
+  const inboxDir = path.join(os.homedir(), "Downloads", "StrataInbox");
+  let inboxCount = 0;
+  try {
+    fs.mkdirSync(inboxDir, { recursive: true });
+    inboxCount = fs.readdirSync(inboxDir).length;
+  } catch { /* ignore */ }
+  const data = { self: selfInfo, peers, disk, inbox_dir: inboxDir, inbox_count: inboxCount, ts: now };
+  meshCache = { ts: now, data };
+  return data;
+}
 
 const PAGE_FILE = path.join(__dirname, "files.html");
 function electron() {
@@ -277,6 +398,66 @@ function filesHandlers({
     "desk:files-wine-status": () => w().status(),
     "desk:files-wine-enable": (_e, consent) => w().enable({ consent: consent === true }),
     "desk:files-wine-restore": () => w().restore(),
+    // ── AitherStrata Mesh & OS parity verbs (1:1 awnix-strata-server) ──
+    "desk:files-mesh": (_e, force) => answer(() => getMeshPeers(force === true)),
+    "desk:files-taildrop-send": (_e, rootId, rel, host) => answer(async () => {
+      const targetHost = s(host).trim();
+      if (!targetHost) throw new Error("pick a mesh peer first");
+      const loc = files.locate(s(rootId), s(rel));
+      const { viaWsl } = await getTailscaleStatusJson();
+      const winCand = "C:\\Program Files\\Tailscale\\tailscale.exe";
+      const cmd = viaWsl ? "wsl.exe" : (fs.existsSync(winCand) ? winCand : "tailscale");
+      const args = viaWsl
+        ? ["-e", "tailscale", "file", "cp", toWslPath(loc.path), `${targetHost}:`]
+        : ["file", "cp", loc.path, `${targetHost}:`];
+      await new Promise((resolve, reject) => {
+        execFile(cmd, args, { timeout: 45_000, windowsHide: true }, (err, stdout, stderr) => {
+          if (err) reject(new Error(String(stderr || stdout || err.message || "tailscale file cp failed").trim().slice(0, 180)));
+          else resolve();
+        });
+      });
+      return { msg: `Sent ${path.basename(loc.path)} → ${targetHost} via Taildrop` };
+    }),
+    "desk:files-taildrop-get": () => answer(async () => {
+      const inboxDir = path.join(os.homedir(), "Downloads", "StrataInbox");
+      fs.mkdirSync(inboxDir, { recursive: true });
+      const { viaWsl } = await getTailscaleStatusJson();
+      const winCand = "C:\\Program Files\\Tailscale\\tailscale.exe";
+      const cmd = viaWsl ? "wsl.exe" : (fs.existsSync(winCand) ? winCand : "tailscale");
+      const args = viaWsl
+        ? ["-e", "tailscale", "file", "get", "--conflict=rename", toWslPath(inboxDir)]
+        : ["file", "get", "--conflict=rename", inboxDir];
+      const msg = await execText(cmd, args, 20_000);
+      return { msg: msg || "Strata Inbox up to date", inbox_dir: inboxDir };
+    }),
+    "desk:files-ssh": (_e, host, label) => answer(() => {
+      const h = s(host).trim();
+      if (!h) throw new Error("missing host");
+      spawn("wt.exe", ["--title", `SSH ${s(label || h)}`, "ssh", h], { detached: true, stdio: "ignore" }).unref();
+      return { msg: `Opened SSH terminal to ${s(label || h)}` };
+    }),
+    "desk:files-term": (_e, rootId, rel) => answer(() => {
+      const loc = files.locate(s(rootId), s(rel));
+      let dir = loc.path;
+      try { if (!fs.statSync(dir).isDirectory()) dir = path.dirname(dir); } catch { dir = os.homedir(); }
+      spawn("wt.exe", ["-d", dir], { detached: true, stdio: "ignore" }).unref();
+      return { msg: `Opened terminal in ${dir}` };
+    }),
+    "desk:files-open-external": (_e, url) => answer(() => {
+      const u = s(url).trim();
+      if (!/^https?:\/\//i.test(u)) throw new Error("invalid url");
+      sh().openExternal(u);
+      return { opened: u };
+    }),
+    "desk:files-window-ctrl": (event, action) => answer(() => {
+      const { BrowserWindow } = electron();
+      const win = BrowserWindow.fromWebContents(event.sender);
+      if (!win || win.isDestroyed()) return { ok: false };
+      if (action === "minimize") win.minimize();
+      else if (action === "maximize") { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
+      else if (action === "close") win.close();
+      return { ok: true };
+    }),
     // Drag OUT to Explorer / another app: located (confined) paths only.
     "desk:files-drag-out": (event, rootId, rels) => answer(() => {
       const paths = list(rels).map((rel) => op().locateOp(s(rootId), rel));
@@ -307,13 +488,14 @@ function createFilesWindow() {
     return filesWindow;
   }
   filesWindow = new BrowserWindow({
-    width: 1200,
-    height: 760,
-    minWidth: 620,
-    minHeight: 440,
+    width: 1280,
+    height: 840,
+    minWidth: 760,
+    minHeight: 500,
     show: false,
-    title: "Aither Files",
-    backgroundColor: "#0f1218",
+    frame: false,
+    title: "AitherStrata — Mesh File Manager",
+    backgroundColor: "#06080E",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "files-preload.cjs"),

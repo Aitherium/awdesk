@@ -68,8 +68,14 @@
     border: 1px solid transparent; display: flex; flex-direction: column; gap: 2px;
   }
   .row:hover, .row.sel { background: rgba(14,116,144,0.22); border-color: #0891B2; }
-  .row .rt { font-size: 12px; font-weight: 700; color: #F1F5F9; }
-  .row .rs { font-size: 10.5px; color: #94A3B8; }
+  .row .rt { font-size: 12px; font-weight: 700; color: #F1F5F9; display: flex; align-items: center; gap: 6px; }
+  .row .rs { font-size: 10.5px; color: #94A3B8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .badge {
+    font: 700 9px/1 var(--font-mono, monospace); padding: 2px 5px; border-radius: 4px;
+    background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.35); color: #38BDF8;
+    text-transform: uppercase; letter-spacing: 0.4px; flex: none;
+  }
+  .row .badge.exp { background: rgba(139,92,246,0.16); border-color: rgba(139,92,246,0.4); color: #C4B5FD; }
   .right { display: flex; flex-direction: column; padding: 12px; gap: 10px; align-items: center; }
   .rtabs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
   .rtab {
@@ -229,6 +235,11 @@
 
   let ringIdx = 0, hotIdx = 0, selIdx = 0;
   let extraItems = [];
+  let appItems = [];
+
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  }
 
   function closeSelf() { api.run?.("launcher.close"); }
   function exec(cmd, arg) { closeSelf(); api.run?.(cmd, arg); }
@@ -249,23 +260,40 @@
 
   function filtered() {
     const term = qEl.value.trim().toLowerCase();
-    const all = [
-      ...extraItems,
-      ...QUICK.map((x) => ({ title: x.lb, sub: x.desc, cmd: x.cmd })),
-    ];
-    if (!term) return all;
-    return all.filter((x) => (x.title + " " + x.sub).toLowerCase().includes(term));
+    const quickRows = QUICK.map((x) => ({ title: x.lb, sub: x.desc, cmd: x.cmd, badge: "" }));
+    if (!term) {
+      return [...extraItems, ...quickRows, ...appItems.slice(0, 12)];
+    }
+    const all = [...quickRows, ...appItems, ...extraItems];
+    const scored = [];
+    for (const x of all) {
+      const t = String(x.title || "").toLowerCase();
+      const s = String(x.sub || "").toLowerCase();
+      let score = 0;
+      if (t === term) score = 100;
+      else if (t.startsWith(term)) score = 80;
+      else if (t.includes(" " + term)) score = 65;
+      else if (t.includes(term)) score = 50;
+      else if (s.includes(term)) score = 25;
+      if (score > 0) scored.push({ x, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.x.title.localeCompare(b.x.title));
+    return scored.map((r) => r.x);
   }
 
   function renderList() {
     const rows = filtered();
     selIdx = Math.max(0, Math.min(selIdx, Math.max(0, rows.length - 1)));
-    hdrEl.textContent = qEl.value.trim() ? `RESULTS (${rows.length})` : `QUICK CONTROLS & LIVE EXPEDITIONS (${rows.length})`;
+    const appNote = appItems.length ? ` · ${appItems.length} APPS INDEXED` : "";
+    hdrEl.textContent = qEl.value.trim()
+      ? `RESULTS (${rows.length})`
+      : `QUICK CONTROLS, EXPEDITIONS & APPS${appNote}`;
     resEl.innerHTML = "";
-    rows.slice(0, 24).forEach((r, i) => {
+    rows.slice(0, 32).forEach((r, i) => {
       const b = document.createElement("button");
       b.className = "row" + (i === selIdx ? " sel" : "");
-      b.innerHTML = `<div class="rt">${r.title}</div><div class="rs">${r.sub}</div>`;
+      const badgeHtml = r.badge ? `<span class="badge ${r.badgeCls || ""}">${escHtml(r.badge)}</span>` : "";
+      b.innerHTML = `<div class="rt">${badgeHtml}<span>${escHtml(r.title)}</span></div><div class="rs">${escHtml(r.sub)}</div>`;
       b.addEventListener("click", () => exec(r.cmd, r.arg));
       resEl.appendChild(b);
     });
@@ -326,11 +354,26 @@
 
   api.getExpeditions?.().then((list) => {
     if (Array.isArray(list) && list.length) {
-      extraItems = list.slice(0, 6).map((x) => ({
-        title: `✦ ${x.title}`,
+      extraItems = list.slice(0, 8).map((x) => ({
+        title: String(x.title || x.id || "Expedition"),
         sub: `Expedition · ${x.status || "active"} · ${x.id || ""}`,
         cmd: "expedition.open",
-        arg: x.url || x.fullId || "",
+        arg: x.fullId || x.id || "",
+        badge: "EXP",
+        badgeCls: "exp",
+      }));
+      renderList();
+    }
+  }).catch(() => {});
+
+  api.getInstalledApps?.().then((apps) => {
+    if (Array.isArray(apps) && apps.length) {
+      appItems = apps.map((a) => ({
+        title: String(a.name || ""),
+        sub: a.sub || (a.kind === "uwp" ? "Windows App" : "Installed App"),
+        cmd: "app.launch",
+        arg: { kind: a.kind, target: a.target },
+        badge: "APP",
       }));
       renderList();
     }
