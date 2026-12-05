@@ -33,19 +33,19 @@
   }
   button:hover { background: #141A28; color: #FFF; border-color: #25304A; }
   button svg { width: 13px; height: 13px; display: block; flex: none; }
-  .brand { color: #A78BFA; font-weight: 700; gap: 6px; }
+  .brand { color: #F9A8D4; font-weight: 700; gap: 6px; }
   .brand-orb {
     width: 15px; height: 15px; border-radius: 50%;
-    background: radial-gradient(circle at 35% 35%, #C4B5FD, #7C3AED);
+    background: radial-gradient(circle at 35% 35%, #FCE7F3, #F472B6);
     display: inline-flex; align-items: center; justify-content: center;
-    color: #07080B; font-size: 9px; font-weight: 800; box-shadow: 0 0 8px rgba(139,92,246,0.55);
+    color: #07080B; font-size: 9px; font-weight: 800; box-shadow: 0 0 8px rgba(244,114,182,0.6);
   }
   .ws { padding: 4px 7px; color: #64748B; border-radius: 0; border-bottom: 2px solid transparent; }
   .ws.on { color: #00E5FF; border-bottom-color: #00E5FF; }
   .ws:hover { background: transparent; border-color: transparent; border-bottom-color: rgba(0,229,255,0.45); color: #E2E8F0; }
   .ic-btn { padding: 4px 5px; color: #CBD5E1; }
   .ic-btn:hover { color: #00E5FF; }
-  .ic-violet { color: #A78BFA; }
+  .ic-pink { color: #F9A8D4; }
   .ic-green { color: #34D399; }
   .stat { padding: 3px 6px; color: #E2E8F0; font-size: 11.5px; }
   .stat.ok { color: #E2E8F0; }
@@ -81,19 +81,22 @@
     <button class="ic-btn" data-cmd="input.dictate" title="AI Voice Dictate">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
     </button>
-    <button class="ic-btn ic-violet" data-cmd="app.eusyra" title="Eusyra Studio">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9 12h6M12 8v8"/></svg>
+    <button class="ic-btn ic-pink" data-cmd="settings.open" title="Model Posture (Router / Local Spine)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
     </button>
-    <button class="ic-btn ic-green" data-cmd="gargbot.open" title="GargBot">
+    <button class="ic-btn ic-green" data-cmd="app.expeditions" title="Agent Status & Active Expeditions">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="7" width="16" height="12" rx="3"/><circle cx="9.5" cy="13" r="1.3" fill="currentColor"/><circle cx="14.5" cy="13" r="1.3" fill="currentColor"/><line x1="12" y1="3" x2="12" y2="7"/></svg>
     </button>
-    <button class="ic-btn" data-cmd="app.artcraft" title="ArtCraft / Theme">
+    <button class="ic-btn" data-cmd="shell.system" title="Theme & Appearance">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 0-9h-4Z"/></svg>
     </button>
     <button class="stat" id="hwPill" data-cmd="shell.system" title="Local GPU VRAM · Temp · RAM">✦ --</button>
     <button class="stat ok" id="pulsePill" data-cmd="app.pulse" title="Live Fleet Pulse (pulse.aitherium.com)">♡ --</button>
     <button class="ic-btn" id="volBtn" data-cmd="input.key.volume_mute" title="Audio (Click: Mute · Scroll: Volume)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>
+    </button>
+    <button class="ic-btn" data-cmd="app.bluetooth" title="Bluetooth Settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="6.5 6.5 17.5 17.5 12 22 12 2 17.5 6.5 6.5 17.5"/></svg>
     </button>
     <button class="ic-btn" data-cmd="app.pulse" title="AitherMesh Online">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>
