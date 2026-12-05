@@ -21,7 +21,7 @@
   .grp { display: flex; align-items: center; gap: 5px; min-width: 0; }
   .center {
     position: absolute; left: 50%; transform: translateX(-50%);
-    color: #E2E8F0; font-weight: 600; font-size: 11.5px; letter-spacing: 0.3px; pointer-events: none;
+    color: #E2E8F0; font-weight: 600; font-size: 11.5px; letter-spacing: 0.3px; cursor: pointer;
   }
   button {
     all: unset; box-sizing: border-box; cursor: pointer;
@@ -50,9 +50,17 @@
   .stat { padding: 3px 6px; color: #E2E8F0; font-size: 11.5px; }
   .stat.ok { color: #E2E8F0; }
   .stat.warn { color: #F59E0B; }
+  .badge-btn { position: relative; padding: 4px 6px; color: #CBD5E1; }
+  .badge-btn:hover { color: #00E5FF; }
+  .badge-ct {
+    position: absolute; top: 1px; right: 0; min-width: 13px; height: 13px; padding: 0 3px;
+    border-radius: 99px; background: #EF4444; color: #FFF; font: 700 8.5px/13px "Inter", sans-serif;
+    text-align: center; display: none;
+  }
+  .badge-ct.on { display: inline-block; }
   .mode {
-    background: #0D111A; border: 1px solid rgba(0,229,255,0.38); color: #00E5FF;
-    padding: 3px 7px; border-radius: 5px; font-size: 10px; letter-spacing: 0.4px;
+    background: #0D111A; border: 1px solid rgba(0,229,255,0.32); color: #00E5FF;
+    padding: 3px 7px; border-radius: 5px; font-size: 9.5px; letter-spacing: 0.4px;
   }
 </style>
 </head>
@@ -72,7 +80,7 @@
     <button class="ws" data-cmd="input.key.desktop_next" title="Next Virtual Desktop (Win+Ctrl+Right)">2</button>
   </div>
 
-  <div class="center" id="clock">--</div>
+  <button class="center" id="clock" data-cmd="app.calendar" title="Open Calendar">--</button>
 
   <div class="grp">
     <button class="ic-btn" data-cmd="snip.region" title="Vision / Freeze-Frame Snip">
@@ -98,10 +106,13 @@
     <button class="ic-btn" data-cmd="app.bluetooth" title="Bluetooth Settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="6.5 6.5 17.5 17.5 12 22 12 2 17.5 6.5 6.5 17.5"/></svg>
     </button>
-    <button class="ic-btn" data-cmd="app.pulse" title="AitherMesh Online">
+    <button class="ic-btn" data-cmd="app.network" title="Network &amp; Internet Settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>
     </button>
-    <button class="ic-btn" data-cmd="inbox.open" title="Decision Cards Inbox" id="inboxBtn">✓</button>
+    <button class="badge-btn" data-cmd="inbox.open" title="Decision Cards Inbox" id="inboxBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+      <span class="badge-ct" id="inboxCt">0</span>
+    </button>
     <button class="mode" id="modePill" data-cmd="shell.mouse-cycle" title="Cycle Mouse Hand Mode (M4+M5): BROWSE / TOUCHPAD / OFF">BROWSE</button>
   </div>
 </div>
@@ -143,10 +154,10 @@
         pp.className = "stat " + (up === p.hosts.length ? "ok" : "warn");
       }
       const inb = await api.getInbox?.();
-      const ib = document.getElementById("inboxBtn");
-      if (ib && Array.isArray(inb)) {
-        ib.textContent = inb.length > 0 ? `✓ ${inb.length}` : "✓";
-        ib.style.color = inb.length > 0 ? "#F59E0B" : "#94A3B8";
+      const ct = document.getElementById("inboxCt");
+      if (ct && Array.isArray(inb)) {
+        ct.textContent = String(inb.length);
+        ct.classList.toggle("on", inb.length > 0);
       }
       const inp = await api.getInputState?.();
       const mp = document.getElementById("modePill");

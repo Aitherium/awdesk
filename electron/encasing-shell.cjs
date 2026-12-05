@@ -28,7 +28,7 @@ const TOPBAR_HEIGHT = 30;
 const WINSTRIP_HEIGHT = 30;
 const LEFT_WIDTH = 236;
 const LEFT_MINI_WIDTH = 8;
-const RIGHT_WIDTH = 328;
+const RIGHT_WIDTH = 416;
 const HOTBAR_WIDTH = 860;
 const HOTBAR_HEIGHT = 52;
 const DICTATE_WIDTH = 560;
@@ -443,6 +443,8 @@ function createEncasingShell({
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
     }
     if (cmd === "app.aitherone") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone"); return; }
+    if (cmd === "app.profile") { openExternalUrl("https://app.aitherium.com/workspace/settings"); return; }
+    if (cmd === "app.calendar") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone&tab=calendar"); return; }
     if (cmd === "app.mail") { openExternalUrl("https://mail.aitherium.com/"); return; }
     if (cmd === "app.relay") { openExternalUrl("https://relay.aitherium.com/"); return; }
     if (cmd === "app.artcraft") { openExternalUrl("https://getartcraft.com/"); return; }
@@ -452,6 +454,7 @@ function createEncasingShell({
     if (cmd === "app.gargbot") { openExternalUrl("https://garg.aitherium.com/"); return; }
     if (cmd === "app.music") { openExternalUrl("https://music.youtube.com/"); return; }
     if (cmd === "app.bluetooth" && process.platform === "win32") { openExternalUrl("ms-settings:bluetooth"); return; }
+    if (cmd === "app.network" && process.platform === "win32") { openExternalUrl("ms-settings:network"); return; }
     if (cmd === "media.playpause") { void inputCtrl.sendKey("media_play_pause"); return; }
     if (cmd === "app.expeditions") { openExpeditionInspector(""); return; }
     if (cmd === "app.decisions") { openExternalUrl("https://app.aitherium.com/workspace/agents?tab=decisions"); return; }
@@ -777,23 +780,54 @@ function createEncasingShell({
     }
   }
 
+  let awcopilotExtId = "";
+
+  async function ensureAwcopilotExtension() {
+    if (awcopilotExtId) return awcopilotExtId;
+    const candidates = [
+      path.join(os.homedir(), ".aither", "awcopilot", "current"),
+      path.join(os.homedir(), ".aither", "awconnect", "current"),
+    ];
+    const ses = electron?.session?.defaultSession;
+    if (!ses || typeof ses.loadExtension !== "function") return "";
+    for (const dir of candidates) {
+      if (!fs.existsSync(path.join(dir, "manifest.json"))) continue;
+      try {
+        const loaded = (ses.getAllExtensions?.() || []).find((e) => e && e.path && path.resolve(e.path).toLowerCase() === path.resolve(dir).toLowerCase());
+        if (loaded && loaded.id) { awcopilotExtId = loaded.id; return awcopilotExtId; }
+        const ext = await ses.loadExtension(dir, { allowFileAccess: true });
+        if (ext && ext.id) { awcopilotExtId = ext.id; return awcopilotExtId; }
+      } catch { /* fallback to built-in sidecar */ }
+    }
+    return "";
+  }
+
   async function openRight(tab = "connect") {
     if (linuxDelegate("awnix-shell-mode", [tab === "connect" ? "copilot" : tab])) return;
+    const useRealCopilot = (tab === "connect");
+    const extId = useRealCopilot ? await ensureAwcopilotExtension() : "";
     if (rightWin && !rightWin.isDestroyed()) {
       rightWin.show();
-      rightWin.webContents.send("aither-shell:tab", tab);
+      if (useRealCopilot && extId) {
+        const target = `chrome-extension://${extId}/sidepanel.html`;
+        if (rightWin.webContents.getURL() !== target) void rightWin.loadURL(target);
+      } else {
+        rightWin.webContents.send("aither-shell:tab", tab);
+      }
       return;
     }
     wireIpc();
     const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea;
+    const b = disp.bounds;
     const sf = disp.scaleFactor || 1;
-    const rx = wa.x + wa.width - RIGHT_WIDTH;
+    const topY = b.y + TOPBAR_HEIGHT + WINSTRIP_HEIGHT;
+    const height = Math.max(400, (b.y + b.height - HOTBAR_HEIGHT - 4) - topY);
+    const rx = b.x + b.width - RIGHT_WIDTH;
     rightWin = new BrowserWindow({
       x: rx,
-      y: wa.y,
+      y: topY,
       width: RIGHT_WIDTH,
-      height: wa.height,
+      height,
       frame: false,
       resizable: false,
       movable: false,
@@ -806,18 +840,22 @@ function createEncasingShell({
         nodeIntegration: false,
       },
     });
-    rightWin.loadFile(path.join(__dirname, "encasing-shell-right.html"));
-    rightWin.webContents.once("did-finish-load", () => {
-      rightWin?.webContents.send("aither-shell:tab", tab);
-    });
+    if (useRealCopilot && extId) {
+      void rightWin.loadURL(`chrome-extension://${extId}/sidepanel.html`);
+    } else {
+      rightWin.loadFile(path.join(__dirname, "encasing-shell-right.html"));
+      rightWin.webContents.once("did-finish-load", () => {
+        rightWin?.webContents.send("aither-shell:tab", tab);
+      });
+    }
     rightWin.on("closed", () => { rightWin = null; });
     if (appBar.isSupported()) {
       await appBar.registerWindow(rightWin, {
         edge: ABE_RIGHT,
-        left: Math.round((disp.bounds.x + disp.bounds.width - RIGHT_WIDTH) * sf),
-        top: Math.round(wa.y * sf),
-        right: Math.round((disp.bounds.x + disp.bounds.width) * sf),
-        bottom: Math.round((wa.y + wa.height) * sf),
+        left: Math.round(rx * sf),
+        top: Math.round(topY * sf),
+        right: Math.round((b.x + b.width) * sf),
+        bottom: Math.round((topY + height) * sf),
       });
     }
   }
