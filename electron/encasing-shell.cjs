@@ -275,6 +275,42 @@ function createEncasingShell({
     }
   }
 
+  function findChromiumAppExe() {
+    if (process.platform !== "win32") return "";
+    const cands = [
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    ];
+    for (const p of cands) {
+      try { if (fs.existsSync(p)) return p; } catch { /* ignore */ }
+    }
+    return "";
+  }
+
+  function openStandaloneApp(url, matchRe = null, { width = 1280, height = 840 } = {}) {
+    const launch = () => {
+      const exe = findChromiumAppExe();
+      if (exe) {
+        try {
+          spawn(exe, [`--app=${url}`, `--window-size=${width},${height}`], { detached: true, stdio: "ignore" }).unref();
+          return;
+        } catch { /* fallback */ }
+      }
+      openExternalUrl(url);
+    };
+    if (matchRe && process.platform === "win32" && appBar.isSupported()) {
+      void appBar.listWindows().then((wins) => {
+        const hit = Array.isArray(wins) ? wins.find((w) => w && matchRe.test(String(w.title || ""))) : null;
+        if (hit && hit.hwnd) void appBar.focusWindow(hit.hwnd);
+        else launch();
+      }).catch(launch);
+      return;
+    }
+    launch();
+  }
+
   function openExternalUrl(url) {
     if (typeof openUrl === "function") {
       try { openUrl(url); return; } catch { /* ignore */ }
@@ -428,8 +464,8 @@ function createEncasingShell({
       return;
     }
     if (cmd === "chat.open") { void toggleRight("connect"); return; }
-    if (cmd === "inbox.open") { openExternalUrl("https://app.aitherium.com/decisions"); return; }
-    if (cmd === "settings.open") { openExternalUrl("https://app.aitherium.com/settings"); return; }
+    if (cmd === "inbox.open" || cmd === "app.decisions") { openStandaloneApp("https://app.aitherium.com/decisions", /decisions|inbox.*aither/i, { width: 1120, height: 780 }); return; }
+    if (cmd === "settings.open" || cmd === "app.profile") { openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 }); return; }
     if (cmd === "app.awsettings" && process.platform === "win32") {
       try {
         spawn("wt.exe", ["powershell.exe", "-NoExit", "-Command", "awsettings status; Write-Host ''; awsettings domains"], { detached: true, stdio: "ignore" }).unref();
@@ -442,22 +478,20 @@ function createEncasingShell({
     if (cmd === "terminal.open" && process.platform === "win32") {
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
     }
-    if (cmd === "app.aitherone") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone"); return; }
-    if (cmd === "app.profile") { openExternalUrl("https://app.aitherium.com/workspace/settings"); return; }
-    if (cmd === "app.calendar") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone&tab=calendar"); return; }
-    if (cmd === "app.mail") { openExternalUrl("https://mail.aitherium.com/"); return; }
-    if (cmd === "app.relay") { openExternalUrl("https://relay.aitherium.com/"); return; }
-    if (cmd === "app.artcraft") { openExternalUrl("https://getartcraft.com/"); return; }
-    if (cmd === "app.pulse") { openExternalUrl("https://pulse.aitherium.com/"); return; }
-    if (cmd === "app.mediaforge") { openExternalUrl("https://forge.aitherium.com/"); return; }
-    if (cmd === "app.eusyra") { openExternalUrl("https://app.aitherium.com/solo?app=eusyra"); return; }
-    if (cmd === "app.gargbot") { openExternalUrl("https://garg.aitherium.com/"); return; }
-    if (cmd === "app.music") { openExternalUrl("https://music.youtube.com/"); return; }
+    if (cmd === "app.aitherone") { openStandaloneApp("https://app.aitherium.com/solo?app=aitherone", /aitherone/i, { width: 1320, height: 860 }); return; }
+    if (cmd === "app.calendar") { openStandaloneApp("https://app.aitherium.com/solo?app=aitherone&tab=calendar", /calendar|aitherone/i, { width: 1200, height: 820 }); return; }
+    if (cmd === "app.mail") { openStandaloneApp("https://mail.aitherium.com/", /aithermail|mail\.aitherium/i, { width: 1260, height: 840 }); return; }
+    if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
+    if (cmd === "app.artcraft") { openStandaloneApp("https://getartcraft.com/", /artcraft/i, { width: 1360, height: 880 }); return; }
+    if (cmd === "app.pulse") { openStandaloneApp("https://pulse.aitherium.com/", /fleet pulse|pulse\.aitherium/i, { width: 1320, height: 860 }); return; }
+    if (cmd === "app.mediaforge") { openStandaloneApp("https://forge.aitherium.com/", /mediaforge|forge\.aitherium/i, { width: 1360, height: 880 }); return; }
+    if (cmd === "app.eusyra") { openStandaloneApp("https://app.aitherium.com/solo?app=eusyra", /eusyra/i, { width: 1320, height: 860 }); return; }
+    if (cmd === "app.gargbot") { openGargbot(); return; }
+    if (cmd === "app.music") { openStandaloneApp("https://music.youtube.com/", /youtube music/i, { width: 1180, height: 800 }); return; }
     if (cmd === "app.bluetooth" && process.platform === "win32") { openExternalUrl("ms-settings:bluetooth"); return; }
     if (cmd === "app.network" && process.platform === "win32") { openExternalUrl("ms-settings:network"); return; }
     if (cmd === "media.playpause") { void inputCtrl.sendKey("media_play_pause"); return; }
     if (cmd === "app.expeditions") { openExpeditionInspector(""); return; }
-    if (cmd === "app.decisions") { openExternalUrl("https://app.aitherium.com/workspace/agents?tab=decisions"); return; }
     if (cmd === "expedition.open") {
       openExpeditionInspector(typeof arg === "string" ? arg : "");
       return;
