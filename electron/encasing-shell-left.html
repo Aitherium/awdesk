@@ -162,8 +162,8 @@
     </div>
     <div class="grid-2">
       <button class="mini-btn" data-cmd="app.profile">● Profile</button>
-      <button class="mini-btn" data-cmd="settings.open">✦ Settings</button>
-      <button class="mini-btn" data-cmd="app.awsettings">✦ awSettings</button>
+      <button class="mini-btn" id="settingsBtn" data-cmd="settings.open" title="Workspace Settings (Right-click: awsettings CLI)">✦ Settings</button>
+      <button class="mini-btn" data-cmd="shell.system" title="Local GPU, VRAM &amp; Fleet Telemetry">✦ Telemetry</button>
       <button class="mini-btn" data-cmd="search.universal">◈ Command</button>
     </div>
   </div>
@@ -209,6 +209,10 @@
   const api = window.aitherShell || {};
   document.querySelectorAll("[data-cmd]").forEach((el) => {
     el.addEventListener("click", () => api.run?.(el.getAttribute("data-cmd")));
+  });
+  document.getElementById("settingsBtn")?.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    api.run?.("app.awsettings");
   });
   document.getElementById("quickTodo")?.addEventListener("keydown", async (e) => {
     if (e.key !== "Enter") return;
