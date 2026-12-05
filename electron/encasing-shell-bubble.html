@@ -8,92 +8,199 @@
   * { box-sizing: border-box; }
   html, body {
     margin: 0; width: 100%; height: 100%; overflow: hidden;
-    background: transparent; color: #E8F0F8; user-select: none;
+    background: transparent; color: #E8F0F8;
     font: 13px/1.45 "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   }
   .bubble {
     width: 100%; height: 100%;
-    padding: 12px 15px;
-    background: linear-gradient(180deg, rgba(12, 15, 24, 0.96) 0%, rgba(7, 9, 14, 0.98) 100%);
-    border: 1px solid rgba(0, 229, 255, 0.45);
+    padding: 11px 13px;
+    background: linear-gradient(180deg, rgba(12, 15, 24, 0.97) 0%, rgba(7, 9, 14, 0.99) 100%);
+    border: 1px solid rgba(0, 229, 255, 0.48);
     border-radius: 14px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.68);
-    display: flex; flex-direction: column; gap: 6px;
-    cursor: pointer;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+    display: flex; flex-direction: column; gap: 8px;
   }
   .hdr {
-    display: flex; align-items: center; gap: 6px;
+    display: flex; align-items: center; gap: 7px;
     font: 700 10.5px/1 "JetBrains Mono", monospace;
-    letter-spacing: 0.7px; color: #00E5FF;
+    letter-spacing: 0.7px; color: #00E5FF; user-select: none;
   }
-  .hdr .sub { margin-left: auto; color: #64748B; font-weight: 500; }
-  .txt {
-    flex: 1; overflow-y: auto; color: #F1F5F9; font-size: 13px;
-    white-space: pre-wrap; word-break: break-word;
+  .hdr .sub { margin-left: auto; color: #64748B; font-weight: 500; font-size: 10px; }
+  .hbtn {
+    all: unset; cursor: pointer; padding: 3px 6px; border-radius: 5px;
+    border: 1px solid rgba(148,163,184,0.22); background: rgba(255,255,255,0.04);
+    color: #CBD5E1; font: 600 10px/1 "JetBrains Mono", monospace;
+    display: inline-flex; align-items: center; gap: 4px;
   }
-  .txt::-webkit-scrollbar { width: 4px; }
-  .txt::-webkit-scrollbar-thumb { background: #263148; border-radius: 3px; }
+  .hbtn:hover { border-color: #00E5FF; color: #00E5FF; background: rgba(0,229,255,0.10); }
+  .hbtn.close:hover { border-color: #FB7185; color: #FB7185; background: rgba(251,113,133,0.12); }
+  .thread {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 7px; padding-right: 2px;
+  }
+  .thread::-webkit-scrollbar { width: 4px; }
+  .thread::-webkit-scrollbar-thumb { background: #263148; border-radius: 3px; }
+  .msg {
+    padding: 8px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.42;
+    white-space: pre-wrap; word-break: break-word; max-width: 94%;
+  }
+  .msg.ai {
+    align-self: flex-start;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(0, 229, 255, 0.22);
+    color: #F1F5F9;
+  }
+  .msg.me {
+    align-self: flex-end;
+    background: rgba(0, 229, 255, 0.14);
+    border: 1px solid rgba(0, 229, 255, 0.42);
+    color: #ECFEFF;
+  }
+  .msg.thinking { color: #94A3B8; font-style: italic; }
+  .reply-row {
+    display: flex; align-items: center; gap: 6px;
+    padding-top: 4px; border-top: 1px solid rgba(148,163,184,0.16);
+  }
+  .reply-in {
+    flex: 1; min-width: 0;
+    background: #060911; border: 1px solid rgba(148,163,184,0.24);
+    border-radius: 8px; padding: 7px 10px; color: #F8FAFC;
+    font: 12.5px/1.3 "Inter", "Segoe UI", system-ui, sans-serif; outline: none;
+  }
+  .reply-in:focus { border-color: #00E5FF; box-shadow: 0 0 0 2px rgba(0,229,255,0.16); }
+  .send-btn {
+    all: unset; cursor: pointer; padding: 7px 11px; border-radius: 8px;
+    background: rgba(0,229,255,0.16); border: 1px solid rgba(0,229,255,0.48);
+    color: #00E5FF; font: 650 11.5px/1 "Inter", system-ui, sans-serif; white-space: nowrap;
+  }
+  .send-btn:hover:not(:disabled) { background: rgba(0,229,255,0.26); color: #FFF; }
+  .send-btn:disabled { opacity: 0.45; cursor: default; }
 </style>
 </head>
 <body>
-<div class="bubble" id="bubble" title="Hover to hold · Click to dismiss">
-  <div class="hdr"><span>✦ AITHER</span><span class="sub" id="sub">speaking…</span></div>
-  <div class="txt" id="txt"></div>
+<div class="bubble" id="bubble">
+  <div class="hdr">
+    <span>✦ AITHER</span>
+    <span class="sub" id="sub">live conversation</span>
+    <button class="hbtn" id="micBtn" title="Speak your reply (AI Voice Dictate)">◉ Voice</button>
+    <button class="hbtn close" id="closeBtn" title="Dismiss (Esc)">×</button>
+  </div>
+  <div class="thread" id="thread"></div>
+  <div class="reply-row">
+    <input class="reply-in" id="replyIn" placeholder="Talk back to Aither… (Enter to reply)" />
+    <button class="send-btn" id="sendBtn">Send</button>
+  </div>
 </div>
 <script>
 (() => {
   const api = window.aitherShell || {};
-  const txtEl = document.getElementById("txt");
+  const threadEl = document.getElementById("thread");
   const subEl = document.getElementById("sub");
   const bubble = document.getElementById("bubble");
+  const replyIn = document.getElementById("replyIn");
+  const sendBtn = document.getElementById("sendBtn");
 
   let stepTimer = null;
   let hideTimer = null;
   let hovered = false;
-  let finished = false;
+  let engaged = false;
+  let busy = false;
+  const history = [];
 
-  function scheduleHide(ms = 4800) {
-    if (hideTimer) clearTimeout(hideTimer);
+  function cancelHide() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+  }
+  function scheduleHide(ms = 9000) {
+    cancelHide();
+    if (hovered || engaged || busy) return;
     hideTimer = setTimeout(() => {
-      if (!hovered) api.run?.("bubble.close");
+      if (!hovered && !engaged && !busy) api.run?.("bubble.close");
     }, ms);
   }
 
-  bubble.addEventListener("mouseenter", () => {
-    hovered = true;
-    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+  bubble.addEventListener("mouseenter", () => { hovered = true; cancelHide(); });
+  bubble.addEventListener("mouseleave", () => { hovered = false; scheduleHide(4500); });
+  replyIn.addEventListener("focus", () => { engaged = true; cancelHide(); subEl.textContent = "replying…"; });
+  document.getElementById("closeBtn").addEventListener("click", () => api.run?.("bubble.close"));
+  document.getElementById("micBtn").addEventListener("click", () => {
+    engaged = true; cancelHide();
+    api.run?.("input.dictate");
   });
-  bubble.addEventListener("mouseleave", () => {
-    hovered = false;
-    if (finished) scheduleHide(2200);
+
+  function appendMsg(role, text, extraCls = "") {
+    const div = document.createElement("div");
+    div.className = `msg ${role}` + (extraCls ? ` ${extraCls}` : "");
+    div.textContent = text;
+    threadEl.appendChild(div);
+    threadEl.scrollTop = threadEl.scrollHeight;
+    return div;
+  }
+
+  async function sendReply() {
+    const text = replyIn.value.trim();
+    if (!text || busy) return;
+    engaged = true;
+    busy = true;
+    cancelHide();
+    replyIn.value = "";
+    sendBtn.disabled = true;
+    appendMsg("me", text);
+    history.push({ role: "user", text });
+    const waitEl = appendMsg("ai", "Thinking…", "thinking");
+    subEl.textContent = "thinking…";
+    try {
+      const ctx = history.slice(-6).map((m) => `${m.role === "user" ? "David" : "Aither"}: ${m.text}`).join("\n");
+      const prompt = history.length > 1
+        ? `Continue this live desktop conversation directly and concisely (2-3 sentences).\n\n${ctx}\n\nRespond to David's latest message.`
+        : text;
+      const reply = await api.ask?.(prompt, true);
+      const ans = String(reply || "I didn't get a response from the local model.").trim();
+      waitEl.classList.remove("thinking");
+      waitEl.textContent = ans;
+      history.push({ role: "assistant", text: ans });
+      subEl.textContent = "your turn · Enter to reply";
+    } catch {
+      waitEl.classList.remove("thinking");
+      waitEl.textContent = "Local model unavailable — try again or open awcopilot.";
+      subEl.textContent = "offline";
+    } finally {
+      busy = false;
+      sendBtn.disabled = false;
+      threadEl.scrollTop = threadEl.scrollHeight;
+      replyIn.focus();
+    }
+  }
+
+  sendBtn.addEventListener("click", sendReply);
+  replyIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void sendReply(); }
+    else if (e.key === "Escape") { api.run?.("bubble.close"); }
   });
-  bubble.addEventListener("click", () => api.run?.("bubble.close"));
 
   api.onBubble?.((payload = {}) => {
     if (stepTimer) { clearInterval(stepTimer); stepTimer = null; }
-    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
-    finished = false;
+    cancelHide();
     const full = String(payload.text || "").trim();
-    const durationMs = Math.max(800, Number(payload.durationMs || Math.max(1200, full.split(/\s+/).length * 320)));
-    const words = full ? full.split(/\s+/) : [];
-    txtEl.textContent = "";
+    if (!full) return;
+    // Avoid duplicating the exact same assistant reply we just appended from sendReply()
+    const last = history[history.length - 1];
+    if (last && last.role === "assistant" && last.text === full) return;
+    history.push({ role: "assistant", text: full });
+    const node = appendMsg("ai", "");
+    const durationMs = Math.max(800, Number(payload.durationMs || Math.max(1200, full.split(/\s+/).length * 260)));
+    const words = full.split(/\s+/);
     subEl.textContent = "speaking…";
-    if (!words.length) {
-      api.run?.("bubble.close");
-      return;
-    }
     let idx = 0;
-    const perWord = Math.max(45, Math.min(340, Math.floor(durationMs / words.length)));
+    const perWord = Math.max(35, Math.min(260, Math.floor(durationMs / Math.max(1, words.length))));
     stepTimer = setInterval(() => {
       idx += 1;
-      txtEl.textContent = words.slice(0, idx).join(" ");
-      txtEl.scrollTop = txtEl.scrollHeight;
+      node.textContent = words.slice(0, idx).join(" ");
+      threadEl.scrollTop = threadEl.scrollHeight;
       if (idx >= words.length) {
         clearInterval(stepTimer);
         stepTimer = null;
-        finished = true;
-        subEl.textContent = "click to dismiss";
-        scheduleHide(4800);
+        subEl.textContent = engaged ? "your turn · Enter to reply" : "reply below or Esc";
+        scheduleHide(9000);
       }
     }, perWord);
   });

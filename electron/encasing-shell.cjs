@@ -35,8 +35,8 @@ const DICTATE_WIDTH = 560;
 const DICTATE_HEIGHT = 44;
 const QWERTY_WIDTH = 820;
 const QWERTY_HEIGHT = 248;
-const BUBBLE_WIDTH = 380;
-const BUBBLE_HEIGHT = 148;
+const BUBBLE_WIDTH = 420;
+const BUBBLE_HEIGHT = 270;
 
 function runCmdAsync(file, args, timeout = 2500) {
   return new Promise((resolve) => {
@@ -1678,9 +1678,9 @@ function createEncasingShell({
       height: BUBBLE_HEIGHT,
       frame: false,
       transparent: true,
-      resizable: false,
+      resizable: true,
       movable: true,
-      focusable: false,
+      focusable: true,
       skipTaskbar: true,
       alwaysOnTop: true,
       hasShadow: false,
