@@ -178,8 +178,12 @@ public static class AitherAppBar {
     public static System.Collections.Generic.Dictionary<long, RECT> Granted = new System.Collections.Generic.Dictionary<long, RECT>();
     public static System.Collections.Generic.Dictionary<long, string> LastPos = new System.Collections.Generic.Dictionary<long, string>();
     public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOOWNERZORDER = 0x0200;
+    public const uint SWP_ASYNCWINDOWPOS = 0x4000;
     public static bool TrayWakeArmed = true;
+    public static volatile bool WatcherRunning = false;
+    public static readonly object LockObj = new object();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
@@ -199,9 +203,64 @@ public static class AitherAppBar {
         SHAppBarMessage(ABM_SETSTATE, ref abd);
     }
 
+    public static void StartBottomWatcher() {
+        if (WatcherRunning) return;
+        WatcherRunning = true;
+        var th = new System.Threading.Thread(() => {
+            while (WatcherRunning) {
+                try {
+                    long bh = BottomBarHwnd;
+                    if (bh != 0) {
+                        RECT rc;
+                        bool has = false;
+                        lock (LockObj) { has = Granted.TryGetValue(bh, out rc); }
+                        if (has) {
+                            IntPtr h = new IntPtr(bh);
+                            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                            int screenH = GetSystemMetrics(1);
+                            if (tray != IntPtr.Zero && screenH > 0) {
+                                RECT tr;
+                                if (GetWindowRect(tray, out tr)) {
+                                    int trayTop = tr.top;
+                                    bool trayShown = (trayTop > 0 && trayTop < screenH - 6);
+                                    POINT pt;
+                                    if (GetCursorPos(out pt)) {
+                                        if (!trayShown && pt.y >= screenH - 4 && TrayWakeArmed) {
+                                            TrayWakeArmed = false;
+                                            SetForegroundWindow(tray);
+                                            if (GetWindowRect(tray, out tr)) {
+                                                trayTop = tr.top;
+                                                trayShown = (trayTop > 0 && trayTop < screenH - 6);
+                                            }
+                                        } else if (pt.y < screenH - 80) {
+                                            TrayWakeArmed = true;
+                                        }
+                                    }
+                                    int ht = rc.bottom - rc.top;
+                                    int w = rc.right - rc.left;
+                                    int wantTop = trayShown
+                                        ? Math.Max(0, trayTop - ht)
+                                        : Math.Max(0, screenH - ht - 4);
+                                    RECT cur;
+                                    if (GetWindowRect(h, out cur) && (cur.top != wantTop || cur.left != rc.left || (cur.right - cur.left) != w || (cur.bottom - cur.top) != ht)) {
+                                        IntPtr zAfter = ((GetWindowLong(tray, GWL_EXSTYLE) & 0x00000008) != 0) ? tray : HWND_TOPMOST;
+                                        SetWindowPos(h, zAfter, rc.left, wantTop, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch {}
+                System.Threading.Thread.Sleep(16);
+            }
+        });
+        th.IsBackground = true;
+        th.Start();
+    }
+
     public static void PinWindow(long hwndVal, bool forceMove) {
         RECT rc;
-        if (!Granted.TryGetValue(hwndVal, out rc)) return;
+        lock (LockObj) { if (!Granted.TryGetValue(hwndVal, out rc)) return; }
         IntPtr h = new IntPtr(hwndVal);
         int w = rc.right - rc.left;
         int ht = rc.bottom - rc.top;
@@ -211,32 +270,12 @@ public static class AitherAppBar {
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
             int screenH = GetSystemMetrics(1);
             if (tray != IntPtr.Zero && screenH > 0) {
-                if ((GetWindowLong(tray, GWL_EXSTYLE) & 0x00000008) != 0) {
-                    // Keep our hotbar right behind Shell_TrayWnd in topmost z-order so the taskbar hover trigger never gets stolen
-                    zAfter = tray;
-                }
+                if ((GetWindowLong(tray, GWL_EXSTYLE) & 0x00000008) != 0) zAfter = tray;
                 RECT tr;
                 if (GetWindowRect(tray, out tr)) {
                     int trayTop = tr.top;
                     bool trayShown = (trayTop > 0 && trayTop < screenH - 6);
-                    POINT pt;
-                    if (GetCursorPos(out pt)) {
-                        if (!trayShown && pt.y >= screenH - 4 && TrayWakeArmed) {
-                            // Explicitly wake auto-hidden Windows taskbar on bottom-edge hover (Win11 can ignore hover when a second ABE_BOTTOM AppBar exists)
-                            TrayWakeArmed = false;
-                            SetForegroundWindow(tray);
-                            if (GetWindowRect(tray, out tr)) {
-                                trayTop = tr.top;
-                                trayShown = (trayTop > 0 && trayTop < screenH - 6);
-                            }
-                        } else if (pt.y < screenH - 80) {
-                            TrayWakeArmed = true;
-                        }
-                    }
-                    // Leave a 4px bottom trigger strip when taskbar is hidden so moving the mouse to the bottom edge hits Shell_TrayWnd cleanly
-                    top = trayShown
-                        ? Math.Max(0, trayTop - ht)
-                        : Math.Max(0, screenH - ht - 4);
+                    top = trayShown ? Math.Max(0, trayTop - ht) : Math.Max(0, screenH - ht - 4);
                 }
             }
         }
@@ -246,19 +285,22 @@ public static class AitherAppBar {
             (cur.right - cur.left) == w && (cur.bottom - cur.top) == ht) {
             return;
         }
-        SetWindowPos(h, zAfter, rc.left, top, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        MoveWindow(h, rc.left, top, w, ht, true);
+        SetWindowPos(h, zAfter, rc.left, top, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
     }
 
     public static void PinAll() {
-        foreach (var kv in Granted) {
-            PinWindow(kv.Key, false);
+        long[] keys;
+        lock (LockObj) { keys = new System.Collections.Generic.List<long>(Granted.Keys).ToArray(); }
+        foreach (var k in keys) {
+            PinWindow(k, false);
         }
     }
 
     public static void PinAllForce() {
-        foreach (var kv in Granted) {
-            PinWindow(kv.Key, true);
+        long[] keys;
+        lock (LockObj) { keys = new System.Collections.Generic.List<long>(Granted.Keys).ToArray(); }
+        foreach (var k in keys) {
+            PinWindow(k, true);
         }
     }
 
@@ -275,16 +317,23 @@ public static class AitherAppBar {
         // Never allow stale/orphaned AppBars to shove our own shell bars off the physical monitor edge
         abd.rc = exact;
         SHAppBarMessage(ABM_SETPOS, ref abd);
-        Granted[hwndVal] = exact;
-        LastPos.Remove(hwndVal);
-        if (edge == 3) BottomBarHwnd = hwndVal;
+        lock (LockObj) {
+            Granted[hwndVal] = exact;
+            LastPos.Remove(hwndVal);
+        }
+        if (edge == 3) {
+            BottomBarHwnd = hwndVal;
+            StartBottomWatcher();
+        }
         PinWindow(hwndVal, true);
         return exact.left + "," + exact.top + "," + exact.right + "," + exact.bottom;
     }
 
     public static void Unregister(long hwndVal) {
-        Granted.Remove(hwndVal);
-        LastPos.Remove(hwndVal);
+        lock (LockObj) {
+            Granted.Remove(hwndVal);
+            LastPos.Remove(hwndVal);
+        }
         if (BottomBarHwnd == hwndVal) BottomBarHwnd = 0;
         APPBARDATA abd = new APPBARDATA();
         abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));

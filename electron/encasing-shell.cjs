@@ -821,12 +821,12 @@ function createEncasingShell({
       setTimeout(() => { void appBar.pinAll(); }, ms);
     }
     if (!pinTimer) {
-      // Guard against Chromium clamping frameless AppBar windows AND track auto-hidden Windows taskbar slide-up smoothly
+      // Guard against Chromium clamping frameless AppBar windows (bottom hotbar rides at 60Hz natively inside win-appbar.cjs)
       pinTimer = setInterval(() => {
         if ((leftWin && !leftWin.isDestroyed()) || (hotbarWin && !hotbarWin.isDestroyed()) || (rightWin && !rightWin.isDestroyed())) {
           void appBar.pinAll();
         }
-      }, 120);
+      }, 1500);
       if (pinTimer.unref) pinTimer.unref();
     }
   }
