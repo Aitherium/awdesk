@@ -243,7 +243,8 @@ ${s.summary ? `<p>${escapeHtml(s.summary).replace(/\n/g, "<br>")}</p>` : ""}
 <p>Windows Hello confirms it is you, Aitherium records a signed answer, and then: ${escapeHtml(s.onApprove || "the card's action runs")}. The card closes on the desk once the answer lands.</p></div>
 <div class="card"><h2>If you reject (${escapeHtml(s.rejectLabel)})</h2>
 <p>${escapeHtml(s.onReject)}. Rejecting needs no Windows Hello: close this window and choose ${escapeHtml(s.rejectLabel)} on the card.</p></div>
-<div class="row"><a class="btn primary" href="${DESK_ACTION_ORIGIN}/continue">Continue to Windows Hello</a>
+<div class="row"><a class="btn primary" href="${DESK_ACTION_ORIGIN}/browser">Approve in Browser (Passkey)</a>
+<a class="btn" href="${DESK_ACTION_ORIGIN}/continue">In-Window Windows Hello</a>
 <a class="btn" href="${DESK_ACTION_ORIGIN}/close">Cancel</a></div>
 <p>Nothing is approved until Windows Hello succeeds on the next page.</p>`);
 }
@@ -263,7 +264,7 @@ function deskAction(target) {
     const u = new URL(target);
     if (u.origin !== DESK_ACTION_ORIGIN) return null;
     const a = u.pathname.replace(/^\/+/, "");
-    return ["continue", "retry", "close"].includes(a) ? a : null;
+    return ["continue", "browser", "retry", "close"].includes(a) ? a : null;
   } catch {
     return null;
   }
@@ -351,6 +352,7 @@ function openApproveWindow({
     if (st.closed) return;
     clearTimers();
     st.phase = "portal";
+    try { if (typeof win.setAlwaysOnTop === "function") win.setAlwaysOnTop(false); } catch { /* ignore */ }
     st.loadTimer = timers.setTimeout(() => {
       st.loadTimer = null;
       fail(`the Aitherium API did not answer within ${Math.round(loadTimeoutMs / 1000)} s`);
@@ -385,6 +387,13 @@ function openApproveWindow({
     if (action) {
       event.preventDefault();
       if (action === "close") win.close();
+      else if (action === "browser" && st.summary.available) {
+        try {
+          const { shell } = require("electron");
+          void shell.openExternal(st.url);
+        } catch { /* ignore */ }
+        win.close();
+      }
       else if (action === "continue" && st.phase === "summary" && st.summary.available) loadPortal();
       else if (action === "retry" && st.phase !== "summary") loadPortal();
       return;

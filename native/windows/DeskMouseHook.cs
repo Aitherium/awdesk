@@ -27,6 +27,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 internal static class DeskMouseHook
 {
@@ -439,13 +440,41 @@ internal static class DeskMouseHook
         Emit("{\"type\":\"hand\",\"gesture\":\"scroll_axis\",\"axis\":\"" + (_horizScrollLock ? "horizontal" : "vertical") + "\"}");
     }
 
+    private const ushort VK_D = 0x44;
+
+    private static bool IsOnLastVirtualDesktop()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops"))
+            {
+                if (key == null) return false;
+                var ids = key.GetValue("VirtualDesktopIDs") as byte[];
+                if (ids == null || ids.Length < 32) return true; // Only 1 virtual desktop exists
+                var cur = key.GetValue("CurrentVirtualDesktop") as byte[];
+                if (cur == null || cur.Length != 16) return false;
+                int lastOff = ids.Length - 16;
+                for (int i = 0; i < 16; i++)
+                {
+                    if (ids[lastOff + i] != cur[i]) return false;
+                }
+                return true;
+            }
+        }
+        catch { return false; }
+    }
+
     private static void FireThumbGesture(int fingers, bool sup, string dir)
     {
         string prefix = sup ? "super_" : "";
         string gest = prefix + fingers + "f_" + dir;
         if (!sup && fingers == 3)
         {
-            if (dir == "right") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_RIGHT));
+            if (dir == "right") EnqueueInput(() =>
+            {
+                if (IsOnLastVirtualDesktop()) SendKeyCombo(VK_LWIN, VK_CONTROL, VK_D);
+                else SendKeyCombo(VK_LWIN, VK_CONTROL, VK_RIGHT);
+            });
             else if (dir == "left") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_LEFT));
             else if (dir == "up") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_UP));
             else if (dir == "down") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN));
