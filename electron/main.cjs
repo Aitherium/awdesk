@@ -251,10 +251,10 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   rootDir: path.join(__dirname, ".."),
   runCommand: (id) => runCommand(id, undefined, { surface: "shortcut" }),
   getNeedsYou: () => (Array.isArray(needsYou) ? needsYou : []),
-  speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch {} },
+  speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* best effort */ } },
   openUrl: (url) => {
     try { void browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url }); }
-    catch { try { shell.openExternal(url); } catch {} }
+    catch { try { shell.openExternal(url); } catch { /* best effort */ } }
   },
 });
 
