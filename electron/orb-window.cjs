@@ -1441,15 +1441,21 @@ function syncSwarmOrbs() {
   const avatar = avatarBoundsNow();
   if (!avatar) return [];
   const area = workAreaAt({ x: avatar.x + avatar.width / 2, y: avatar.y + avatar.height / 2 }) || restoreWorkArea();
-  const { visible } = viewCompanions();
-  const orbs = displayMode.swarmOrbs(avatar, visible, { max: display.swarm, area });
+  // Pass full un-sliced visible list to swarmOrbs so duplicate-agent decision cards
+  // collapse by agent BEFORE hitting display.swarm (otherwise N cards for one agent
+  // starve the rest of the core spirit ring).
+  const split = fairyControl.applyView(allCompanions, state.swarmView);
+  const fullVisible = state.swarmView.mode === "orb"
+    ? []
+    : split.visible.map((c) => fairyControl.decorate(c, state.swarmView, { selected: selectedAgent }));
+  const orbs = displayMode.swarmOrbs(avatar, fullVisible, { max: display.swarm, area });
   const want = new Set(orbs.map((o) => o.agent));
   for (const agent of [...swarmPinAgents]) {
     if (want.has(agent)) continue;
     destroyPin(agent);
     swarmPinAgents.delete(agent);
   }
-  const mates = new Map(visible.map((c) => [String(c.agent || "").toLowerCase(), c]));
+  const mates = new Map(fullVisible.map((c) => [String(c.agent || "").toLowerCase(), c]));
   for (const orb of orbs) {
     const win = ensurePin(orb.agent);
     swarmPinAgents.add(orb.agent);
