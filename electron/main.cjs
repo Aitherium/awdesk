@@ -314,7 +314,7 @@ function ensureDesktopRightHook() {
       if (action === "radial") {
         void encasingShell.toggleRadial();
       } else if (action === "palette") {
-        try { require("./search-window.cjs").toggleLauncher(); } catch { /* ignore */ }
+        try { encasingShell.toggleLauncher(); } catch { /* ignore */ }
       }
     },
     log: (line) => console.warn(`[desk] ${line}`),
@@ -369,7 +369,7 @@ function copilotKey() {
       if (action === "radial") {
         void encasingShell.toggleRadial();
       } else if (action === "palette") {
-        try { require("./search-window.cjs").toggleLauncher(); } catch { /* ignore */ }
+        try { encasingShell.toggleLauncher(); } catch { /* ignore */ }
       }
     },
     log: (line) => console.warn(`[desk] ${line}`),
@@ -5727,7 +5727,7 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     // Alt+Space is ONE key (owner 2026-11-02): the global SHORTCUT gets the tap/hold
     // launcher; a tray/palette click keeps the search page's launcher.
     case "search.universal":
-      return void (surface === "shortcut" ? launcher.press() : require("./search-window.cjs").toggleLauncher());
+      return void encasingShell.toggleLauncher();
     case "browser.open": return void browserWindow.createBrowserWindow({ askAgent: browserAskAgent });
     case "inference.open": {
       // Sign-in must land the cookie in the living-desktop PARTITION, which

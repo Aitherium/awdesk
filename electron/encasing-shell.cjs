@@ -190,6 +190,7 @@ function createEncasingShell({
   let leftWin = null;
   let rightWin = null;
   let radialWin = null;
+  let launcherWin = null;
   let hotbarWin = null;
   let gargbotWin = null;
   let dictateWin = null;
@@ -281,6 +282,8 @@ function createEncasingShell({
   function dispatchAction(cmd, arg) {
     if (!cmd) return;
     if (cmd === "radial.open") { toggleRadial(); return; }
+    if (cmd === "launcher.open" || cmd === "search.universal") { toggleLauncher(); return; }
+    if (cmd === "launcher.close") { closeLauncher(); return; }
     if (cmd === "shell.toggle") { void toggleShell(); return; }
     if (cmd === "shell.off") { void closeShell(); return; }
     if (cmd === "shell.minimize-left") { void toggleMinimizeLeft(); return; }
@@ -1226,6 +1229,43 @@ function createEncasingShell({
     bubbleWin.on("closed", () => { bubbleWin = null; });
   }
 
+  function closeLauncher() {
+    if (launcherWin && !launcherWin.isDestroyed()) {
+      launcherWin.close();
+      launcherWin = null;
+    }
+  }
+
+  function toggleLauncher() {
+    if (!BrowserWindow || !screen) return;
+    if (launcherWin && !launcherWin.isDestroyed()) {
+      closeLauncher();
+      return;
+    }
+    wireIpc();
+    const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const wa = disp.workArea;
+    const w = Math.min(960, Math.max(760, Math.round(wa.width * 0.62)));
+    const h = Math.min(580, Math.max(480, Math.round(wa.height * 0.66)));
+    const x = Math.round(wa.x + (wa.width - w) / 2);
+    const y = Math.round(wa.y + (wa.height - h) / 2);
+    launcherWin = new BrowserWindow({
+      x, y, width: w, height: h,
+      frame: false, transparent: true, resizable: false, movable: true,
+      skipTaskbar: true, alwaysOnTop: true, hasShadow: false, focusable: true,
+      title: "Aither Launcher", backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true, nodeIntegration: false,
+      },
+    });
+    launcherWin.setAlwaysOnTop(true, "screen-saver");
+    launcherWin.loadFile(path.join(__dirname, "encasing-shell-launcher.html"));
+    launcherWin.once("ready-to-show", () => { try { launcherWin?.show(); launcherWin?.focus(); } catch {} });
+    launcherWin.on("blur", () => { setTimeout(() => closeLauncher(), 120); });
+    launcherWin.on("closed", () => { launcherWin = null; });
+  }
+
   function openGargbot() {
     wireIpc();
     if (gargbotWin && !gargbotWin.isDestroyed()) {
@@ -1311,6 +1351,8 @@ function createEncasingShell({
     toggleRight,
     toggleRadial,
     closeRadial,
+    toggleLauncher,
+    closeLauncher,
     shutdown,
     isActive: () => active || Boolean(leftWin && !leftWin.isDestroyed()),
   };

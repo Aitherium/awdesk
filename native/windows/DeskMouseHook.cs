@@ -630,20 +630,9 @@ internal static class DeskMouseHook
                 if (_swallowLUp) { _swallowLUp = false; return (IntPtr)1; }
             }
 
-            // --- Right button: untouched except empty-desktop Fairy Ring, Super+RMB Resize, Right+Wheel ---
+            // --- Right button: native everywhere (only Alt+Space opens Radial); Super+RMB Resize, Right+Wheel ---
             if (msg == WM_RBUTTONDOWN)
             {
-                var watch = Stopwatch.StartNew();
-                bool emptyDesk = !shift && !winHeld && IsEmptyDesktop(info.pt);
-                watch.Stop();
-                double ms = watch.Elapsed.TotalMilliseconds;
-                lock (StatsLock) { _rights++; _calls++; _totalMs += ms; if (ms > _maxMs) _maxMs = ms; if (emptyDesk) _qualifying++; }
-                if (emptyDesk)
-                {
-                    _swallowRUp = true;
-                    Emit("{\"type\":\"right\",\"x\":" + info.pt.X + ",\"y\":" + info.pt.Y + "}");
-                    return (IntPtr)1;
-                }
                 _rDown = true;
                 _rWheelUsed = false;
                 if (mode > 0 && !shift && winHeld)

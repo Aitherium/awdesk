@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>Aither Launcher</title>
+<link rel="stylesheet" href="./darkglass-theme.css" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    background: transparent; color: #E2E8F0; user-select: none;
+    font: 12px/1.35 var(--font-sans, "Inter", "Segoe UI", system-ui, sans-serif);
+  }
+  .frame {
+    width: 100%; height: 100%; display: flex; flex-direction: column;
+    background: rgba(11, 13, 19, 0.97);
+    border: 1px solid #243047; border-radius: 14px; overflow: hidden;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.72);
+  }
+  .hdr {
+    height: 36px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; border-bottom: 1px solid #1A2233; background: #0D1018;
+    font-weight: 700; font-size: 12px; color: #F1F5F9;
+  }
+  .hdr-l { display: flex; align-items: center; gap: 7px; }
+  .hdr-l span { color: #38BDF8; }
+  .win-x {
+    all: unset; cursor: pointer; width: 24px; height: 22px; border-radius: 6px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: #141925; border: 1px solid #243047; color: #94A3B8; font-size: 12px;
+  }
+  .win-x:hover { color: #FFF; border-color: #EF4444; }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.28fr 1fr; }
+  .left {
+    display: flex; flex-direction: column; padding: 12px; gap: 10px;
+    border-right: 1px solid #1A2233; min-height: 0;
+  }
+  .tabs { display: flex; align-items: center; gap: 6px; }
+  .tab {
+    all: unset; cursor: pointer; padding: 5px 10px; border-radius: 7px;
+    font-size: 11px; font-weight: 600; color: #94A3B8;
+    background: #141926; border: 1px solid #222C42; white-space: nowrap;
+  }
+  .tab:hover { color: #F8FAFC; border-color: #38BDF8; }
+  .tab.on { color: #F59E0B; border-color: #0891B2; background: rgba(8,145,178,0.16); }
+  .search-in {
+    flex: 1; min-width: 120px; padding: 6px 10px; border-radius: 7px;
+    background: #0A0D14; border: 1px solid #2A3A57; color: #F8FAFC;
+    font: 500 12px var(--font-sans, system-ui); outline: none;
+  }
+  .search-in:focus { border-color: #38BDF8; box-shadow: 0 0 0 2px rgba(56,189,248,0.18); }
+  .qgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .qtile {
+    all: unset; box-sizing: border-box; cursor: pointer; height: 32px; padding: 0 8px;
+    border-radius: 7px; background: #161B27; border: 1px solid #232D42;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: 11px; font-weight: 600; color: #E2E8F0; white-space: nowrap; overflow: hidden;
+  }
+  .qtile:hover { background: #1D2538; border-color: #38BDF8; color: #FFF; }
+  .qtile svg { width: 13px; height: 13px; color: #CBD5E1; flex: none; }
+  .list-hdr { font: 700 10px/1 var(--font-mono, monospace); letter-spacing: 0.7px; color: #64748B; margin-top: 2px; }
+  .results { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; padding-right: 3px; }
+  .results::-webkit-scrollbar { width: 4px; }
+  .results::-webkit-scrollbar-thumb { background: #222C42; border-radius: 4px; }
+  .row {
+    all: unset; box-sizing: border-box; cursor: pointer; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid transparent; display: flex; flex-direction: column; gap: 2px;
+  }
+  .row:hover, .row.sel { background: rgba(14,116,144,0.22); border-color: #0891B2; }
+  .row .rt { font-size: 12px; font-weight: 700; color: #F1F5F9; }
+  .row .rs { font-size: 10.5px; color: #94A3B8; }
+  .right { display: flex; flex-direction: column; padding: 12px; gap: 10px; align-items: center; }
+  .rtabs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+  .rtab {
+    all: unset; cursor: pointer; padding: 5px 10px; border-radius: 7px;
+    font-size: 11px; font-weight: 600; color: #94A3B8; background: #141926; border: 1px solid #222C42;
+  }
+  .rtab.on { color: #F59E0B; border-color: #0891B2; background: rgba(8,145,178,0.16); }
+  .wheel-wrap { position: relative; width: 320px; height: 320px; flex: none; margin: auto 0; }
+  .ring-bg {
+    position: absolute; inset: 16px; border-radius: 50%;
+    border: 1px solid #1E293E; background: radial-gradient(circle, rgba(34,211,238,0.04) 0%, transparent 72%);
+    pointer-events: none;
+  }
+  .hub {
+    position: absolute; left: 50%; top: 50%; width: 96px; height: 96px; transform: translate(-50%,-50%);
+    border-radius: 50%; background: #0C1422; border: 1.5px solid #22D3EE;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    cursor: pointer; z-index: 2; box-shadow: 0 0 24px rgba(34,211,238,0.18);
+  }
+  .hub-lbl { font-weight: 700; font-size: 12px; color: #ECFEFF; }
+  .hub-dots { display: flex; gap: 4px; }
+  .hub-dots i { width: 5px; height: 5px; border-radius: 50%; background: #334155; display: block; }
+  .hub-dots i.on { background: #22D3EE; }
+  .spoke {
+    position: absolute; left: 50%; top: 50%; height: 2px; transform-origin: 0 50%;
+    background: linear-gradient(90deg, rgba(34,211,238,0.35), #22D3EE); pointer-events: none; z-index: 1;
+  }
+  .node {
+    all: unset; box-sizing: border-box; cursor: pointer; position: absolute;
+    width: 66px; height: 66px; transform: translate(-50%,-50%); border-radius: 50%;
+    background: #121826; border: 1px solid #25334F; z-index: 3;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    color: #E2E8F0; font-size: 10.5px; font-weight: 600;
+  }
+  .node svg { width: 16px; height: 16px; }
+  .node:hover, .node.hot { background: rgba(14,116,144,0.38); border: 1.5px solid #22D3EE; color: #FFF; box-shadow: 0 0 18px rgba(34,211,238,0.28); }
+  .ftr {
+    height: 28px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; border-top: 1px solid #1A2233; background: #0A0C12;
+    font: 500 10.5px/1 var(--font-mono, monospace); color: #64748B;
+  }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="hdr">
+    <div class="hdr-l"><span>✦</span> Aither Launcher</div>
+    <button class="win-x" id="closeBtn" title="Close (Esc)">×</button>
+  </div>
+  <div class="body">
+    <div class="left">
+      <div class="tabs">
+        <button class="tab on" data-mode="all">Everything</button>
+        <input class="search-in" id="q" placeholder="Search apps, commands, expeditions…" autofocus />
+        <button class="tab" data-cmd="note.new">Notes</button>
+        <button class="tab" data-cmd="input.dictate">Voice</button>
+        <button class="tab" id="tabRing">Radial (Tab)</button>
+      </div>
+      <div class="qgrid" id="qgrid"></div>
+      <div class="list-hdr" id="listHdr">QUICK CONTROLS</div>
+      <div class="results" id="results"></div>
+    </div>
+    <div class="right" id="rightPane">
+      <div class="rtabs">
+        <button class="rtab on" data-ring="0">1 · Core</button>
+        <button class="rtab" data-ring="1">2 · Desktop &amp; AI</button>
+        <button class="rtab" data-ring="2">3 · Apps &amp; Stage</button>
+      </div>
+      <div class="wheel-wrap" id="wheel">
+        <div class="ring-bg"></div>
+        <div class="spoke" id="spoke"></div>
+        <div class="hub" id="hub">
+          <div class="hub-lbl" id="hubLbl">Strata</div>
+          <div class="hub-dots" id="hubDots"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="ftr">
+    <span>↑↓ move · Enter run · Tab cycle ring · Esc close</span>
+    <span>Scroll cycles rings · Click center to run</span>
+  </div>
+</div>
+<script>
+(() => {
+  const api = window.aitherShell || {};
+  const SVG = {
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>',
+    clip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+    gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+    sparkles: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>',
+    compass: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><polygon points="16.2 7.8 14.1 14.1 7.8 16.2 9.9 9.9 16.2 7.8"/></svg>',
+    music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  };
+
+  const QUICK = [
+    { lb: "Strata", ic: "folder", cmd: "files.open", desc: "Open Windows Explorer / AitherStrata files" },
+    { lb: "Terminal", ic: "term", cmd: "terminal.open", desc: "Launch Windows Terminal / awsh" },
+    { lb: "Ask", ic: "chat", cmd: "shell.sidecar", desc: "Open awcopilot sidecar chat" },
+    { lb: "Browser", ic: "globe", cmd: "console.open", desc: "Open AitherOS in Chromium + awcopilot" },
+    { lb: "Decisions", ic: "clip", cmd: "inbox.open", desc: "Open live Decisions inbox in browser" },
+    { lb: "Notes", ic: "edit", cmd: "note.new", desc: "Create quick scratch note" },
+    { lb: "Settings", ic: "gear", cmd: "settings.open", desc: "Open AitherOS & awsettings" },
+    { lb: "Vision", ic: "eye", cmd: "snip.region", desc: "Freeze-frame Vision Snip" },
+    { lb: "Dictate", ic: "mic", cmd: "input.dictate", desc: "AI voice dictation pill" },
+    { lb: "Music", ic: "music", cmd: "app.music", desc: "Open YouTube Music player" },
+    { lb: "Expeditions", ic: "compass", cmd: "app.expeditions", desc: "View all active Genesis expeditions" },
+    { lb: "AitherOne", ic: "sparkles", cmd: "app.aitherone", desc: "Unified Office, Docs & Knowledge Workspace" },
+    { lb: "Mail", ic: "chat", cmd: "app.mail", desc: "Sovereign AitherMail inbox" },
+    { lb: "Relay", ic: "chat", cmd: "app.relay", desc: "AitherRelay #agents & #decisions" },
+    { lb: "Pulse", ic: "sparkles", cmd: "app.pulse", desc: "Live Fleet Pulse telemetry" },
+    { lb: "MediaForge", ic: "sparkles", cmd: "app.mediaforge", desc: "MediaForge & Iris Studio" },
+    { lb: "ArtCraft", ic: "eye", cmd: "app.artcraft", desc: "ArtCraft generative canvas" },
+    { lb: "Telemetry", ic: "gear", cmd: "shell.system", desc: "Local RTX 5090 VRAM & CPU HUD" },
+    { lb: "Auto-Hide", ic: "folder", cmd: "shell.autohide-left", desc: "Toggle Left Rail Auto-Hide" },
+    { lb: "Mouse Mode", ic: "gear", cmd: "shell.mouse-cycle", desc: "Cycle BROWSE / TOUCHPAD / OFF" },
+  ];
+
+  const RINGS = [
+    [
+      { lb: "Strata", ic: "folder", cmd: "files.open" },
+      { lb: "Terminal", ic: "term", cmd: "terminal.open" },
+      { lb: "Ask", ic: "chat", cmd: "shell.sidecar" },
+      { lb: "Browser", ic: "globe", cmd: "console.open" },
+      { lb: "Decisions", ic: "clip", cmd: "inbox.open" },
+      { lb: "Notes", ic: "edit", cmd: "note.new" },
+      { lb: "Settings", ic: "gear", cmd: "settings.open" },
+      { lb: "Vision", ic: "eye", cmd: "snip.region" },
+    ],
+    [
+      { lb: "Dictate", ic: "mic", cmd: "input.dictate" },
+      { lb: "Expeditions", ic: "compass", cmd: "app.expeditions" },
+      { lb: "Pulse", ic: "sparkles", cmd: "app.pulse" },
+      { lb: "Telemetry", ic: "gear", cmd: "shell.system" },
+      { lb: "Auto-Hide", ic: "folder", cmd: "shell.autohide-left" },
+      { lb: "Mouse", ic: "gear", cmd: "shell.mouse-cycle" },
+      { lb: "Hotbar", ic: "sparkles", cmd: "shell.hotbar" },
+      { lb: "Radial", ic: "compass", cmd: "radial.open" },
+    ],
+    [
+      { lb: "AitherOne", ic: "sparkles", cmd: "app.aitherone" },
+      { lb: "Mail", ic: "chat", cmd: "app.mail" },
+      { lb: "Relay", ic: "chat", cmd: "app.relay" },
+      { lb: "Music", ic: "music", cmd: "app.music" },
+      { lb: "MediaForge", ic: "sparkles", cmd: "app.mediaforge" },
+      { lb: "ArtCraft", ic: "eye", cmd: "app.artcraft" },
+      { lb: "Atlas", ic: "compass", cmd: "spirit.atlas" },
+      { lb: "Demiurge", ic: "term", cmd: "spirit.demiurge" },
+    ],
+  ];
+
+  let ringIdx = 0, hotIdx = 0, selIdx = 0;
+  let extraItems = [];
+
+  function closeSelf() { api.run?.("launcher.close"); }
+  function exec(cmd, arg) { closeSelf(); api.run?.(cmd, arg); }
+
+  const qgrid = document.getElementById("qgrid");
+  QUICK.forEach((it) => {
+    const b = document.createElement("button");
+    b.className = "qtile";
+    b.innerHTML = `${SVG[it.ic] || SVG.sparkles}<span>${it.lb}</span>`;
+    b.title = it.desc;
+    b.addEventListener("click", () => exec(it.cmd));
+    qgrid.appendChild(b);
+  });
+
+  const qEl = document.getElementById("q");
+  const resEl = document.getElementById("results");
+  const hdrEl = document.getElementById("listHdr");
+
+  function filtered() {
+    const term = qEl.value.trim().toLowerCase();
+    const all = [
+      ...extraItems,
+      ...QUICK.map((x) => ({ title: x.lb, sub: x.desc, cmd: x.cmd })),
+    ];
+    if (!term) return all;
+    return all.filter((x) => (x.title + " " + x.sub).toLowerCase().includes(term));
+  }
+
+  function renderList() {
+    const rows = filtered();
+    selIdx = Math.max(0, Math.min(selIdx, Math.max(0, rows.length - 1)));
+    hdrEl.textContent = qEl.value.trim() ? `RESULTS (${rows.length})` : `QUICK CONTROLS & LIVE EXPEDITIONS (${rows.length})`;
+    resEl.innerHTML = "";
+    rows.slice(0, 24).forEach((r, i) => {
+      const b = document.createElement("button");
+      b.className = "row" + (i === selIdx ? " sel" : "");
+      b.innerHTML = `<div class="rt">${r.title}</div><div class="rs">${r.sub}</div>`;
+      b.addEventListener("click", () => exec(r.cmd, r.arg));
+      resEl.appendChild(b);
+    });
+  }
+
+  function renderRing() {
+    document.querySelectorAll(".rtab").forEach((b) => b.classList.toggle("on", Number(b.dataset.ring) === ringIdx));
+    const wheel = document.getElementById("wheel");
+    wheel.querySelectorAll(".node").forEach((n) => n.remove());
+    const items = RINGS[ringIdx];
+    hotIdx = ((hotIdx % items.length) + items.length) % items.length;
+    const cx = 160, cy = 160, rad = 118;
+    items.forEach((it, i) => {
+      const ang = (-Math.PI / 2) + (i * 2 * Math.PI) / items.length;
+      const x = cx + Math.cos(ang) * rad;
+      const y = cy + Math.sin(ang) * rad;
+      const n = document.createElement("button");
+      n.className = "node" + (i === hotIdx ? " hot" : "");
+      n.style.left = `${x}px`; n.style.top = `${y}px`;
+      n.innerHTML = `${SVG[it.ic] || SVG.sparkles}<span>${it.lb}</span>`;
+      n.addEventListener("mouseenter", () => { hotIdx = i; renderRing(); });
+      n.addEventListener("click", () => exec(it.cmd));
+      wheel.appendChild(n);
+    });
+    const hot = items[hotIdx];
+    document.getElementById("hubLbl").textContent = hot.lb;
+    const ang = (-Math.PI / 2) + (hotIdx * 2 * Math.PI) / items.length;
+    const sp = document.getElementById("spoke");
+    sp.style.width = `${rad - 30}px`;
+    sp.style.transform = `rotate(${ang}rad)`;
+    const hd = document.getElementById("hubDots");
+    hd.innerHTML = RINGS.map((_, i) => `<i class="${i === ringIdx ? "on" : ""}"></i>`).join("");
+  }
+
+  document.getElementById("hub").addEventListener("click", () => exec(RINGS[ringIdx][hotIdx].cmd));
+  document.getElementById("closeBtn").addEventListener("click", closeSelf);
+  document.getElementById("tabRing").addEventListener("click", () => { ringIdx = (ringIdx + 1) % RINGS.length; renderRing(); });
+  document.querySelectorAll(".rtab").forEach((b) => b.addEventListener("click", () => { ringIdx = Number(b.dataset.ring); renderRing(); }));
+  document.querySelectorAll(".tab[data-cmd]").forEach((b) => b.addEventListener("click", () => exec(b.dataset.cmd)));
+  document.getElementById("rightPane").addEventListener("wheel", (e) => {
+    e.preventDefault();
+    ringIdx = (ringIdx + (e.deltaY > 0 ? 1 : -1) + RINGS.length) % RINGS.length;
+    renderRing();
+  }, { passive: false });
+
+  qEl.addEventListener("input", () => { selIdx = 0; renderList(); });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closeSelf(); }
+    else if (e.key === "Tab") { e.preventDefault(); ringIdx = (ringIdx + 1) % RINGS.length; renderRing(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); selIdx++; renderList(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); selIdx = Math.max(0, selIdx - 1); renderList(); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      const rows = filtered();
+      if (rows[selIdx]) exec(rows[selIdx].cmd, rows[selIdx].arg);
+    }
+  });
+
+  api.getExpeditions?.().then((list) => {
+    if (Array.isArray(list) && list.length) {
+      extraItems = list.slice(0, 6).map((x) => ({
+        title: `✦ ${x.title}`,
+        sub: `Expedition · ${x.status || "active"} · ${x.id || ""}`,
+        cmd: "expedition.open",
+        arg: x.url || x.fullId || "",
+      }));
+      renderList();
+    }
+  }).catch(() => {});
+
+  renderList();
+  renderRing();
+})();
+</script>
+</body>
+</html>
