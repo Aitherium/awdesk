@@ -29,13 +29,13 @@
   }
   .win-btn:hover { background: #141B2B; color: #E2E8F0; border-color: #2C3A57; }
   .win-btn.active {
-    background: rgba(0, 229, 255, 0.14);
-    border-color: rgba(0, 229, 255, 0.82);
-    color: #00E5FF; font-weight: 650;
-    box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.22);
+    background: color-mix(in srgb, var(--accent-primary, #00E5FF) 14%, transparent);
+    border-color: color-mix(in srgb, var(--accent-primary, #00E5FF) 82%, transparent);
+    color: var(--accent-primary, #00E5FF); font-weight: 650;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-primary, #00E5FF) 22%, transparent);
   }
   .ic { width: 13px; height: 13px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; color: #64748B; }
-  .win-btn.active .ic { color: #00E5FF; }
+  .win-btn.active .ic { color: var(--accent-primary, #00E5FF); }
   .ic.browser { color: #38BDF8; }
   .ic.code { color: #A78BFA; }
   .ic.files { color: #F59E0B; }
@@ -53,6 +53,16 @@
   const api = window.aitherShell || {};
   const strip = document.getElementById("strip");
   let lastKey = "";
+
+  function applyPalette(p) {
+    if (!p || typeof p !== "object") return;
+    const r = document.documentElement.style;
+    for (const [k, v] of Object.entries(p)) {
+      if (v && k !== "name") r.setProperty("--" + k.replace(/_/g, "-"), String(v));
+    }
+  }
+  api.getTheme?.().then(applyPalette).catch(() => {});
+  api.onTheme?.(applyPalette);
 
   const ICONS = {
     browser: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>',
@@ -87,10 +97,19 @@
       const k = iconKind(w.title);
       const b = document.createElement("button");
       b.className = "win-btn" + (w.active ? " active" : "");
-      b.title = w.title;
+      b.title = `${w.title} (Right-click or Middle-click to close)`;
       b.innerHTML = `<span class="ic ${k}">${ICONS[k]}</span><span class="lbl"></span>`;
       b.querySelector(".lbl").textContent = w.title;
       b.addEventListener("click", () => api.focusWindow?.(w.hwnd));
+      const closeWin = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void api.closeWindow?.(w.hwnd);
+        setTimeout(poll, 220);
+      };
+      b.addEventListener("contextmenu", closeWin);
+      b.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+      b.addEventListener("auxclick", (e) => { if (e.button === 1) closeWin(e); });
       strip.appendChild(b);
     }
   }

@@ -182,7 +182,7 @@ function createEncasingShell({
   onStateChange = () => {},
   statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
 } = {}) {
-  const { BrowserWindow, ipcMain, screen, shell, clipboard } = electron || {};
+  const { BrowserWindow, ipcMain, screen, shell, clipboard, Menu } = electron || {};
   const appBar = createWinAppBar();
 
   let topWin = null;
@@ -270,28 +270,169 @@ function createEncasingShell({
   }
 
   function broadcastTheme(palette) {
-    for (const w of [leftWin, rightWin, hotbarWin, gargbotWin]) {
+    for (const w of [topWin, winStripWin, leftWin, rightWin, hotbarWin, gargbotWin]) {
       try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:theme", palette); } catch { /* ignore */ }
     }
   }
 
-  function findChromiumAppExe() {
+  function readDeskSession() {
+    let bearerToken = "";
+    try {
+      const bearerPath = String(process.env.AITHER_SESSION_BEARER_FILE || "").trim()
+        || path.join(os.homedir(), ".aither", "session-bearer");
+      if (fs.existsSync(bearerPath)) {
+        const raw = fs.readFileSync(bearerPath, "utf8").trim();
+        if (raw && !/\s/.test(raw)) bearerToken = raw;
+      }
+    } catch { /* ignore */ }
+
+    let authToken = "";
+    let username = "";
+    let email = "";
+    let profile = "";
+    let user = null;
+    try {
+      const authPath = path.join(os.homedir(), ".aither", "auth.json");
+      if (fs.existsSync(authPath)) {
+        const rawText = fs.readFileSync(authPath, "utf8");
+        try {
+          const deskSession = require("./desk-session.cjs");
+          const picked = deskSession.pickAuthStoreToken?.(rawText);
+          if (picked && picked.token) {
+            authToken = picked.token;
+            profile = picked.profile || "";
+            username = picked.username || "";
+          }
+        } catch { /* fallback to direct parse */ }
+        const parsed = JSON.parse(rawText);
+        const profiles = parsed && typeof parsed.profiles === "object" && parsed.profiles ? parsed.profiles : {};
+        const order = [profile, parsed?.active_profile, "portal", "cloud", ...Object.keys(profiles)].filter(Boolean);
+        for (const name of order) {
+          const p = profiles[name];
+          if (!p || typeof p !== "object") continue;
+          if (!authToken && typeof p.access_token === "string" && p.access_token.trim()) {
+            const ep = String(p.endpoint || "").toLowerCase();
+            if (ep.includes("aitherium.com")) {
+              authToken = p.access_token.trim();
+              profile = name;
+            }
+          }
+          if (p.user && typeof p.user === "object") {
+            user = p.user;
+            if (!username) username = String(p.user.username || p.user.display_name || p.user.name || "");
+            if (!email) email = String(p.user.email || "");
+            if (!profile) profile = name;
+            break;
+          }
+        }
+      }
+    } catch { /* ignore */ }
+
+    const token = bearerToken || authToken;
+    if (!token) return {};
+    return {
+      token,
+      ...(username ? { username } : {}),
+      ...(email ? { email } : {}),
+      ...(profile ? { profile } : {}),
+      ...(user ? { user } : {}),
+      source: bearerToken ? "session-bearer" : "auth.json",
+    };
+  }
+
+  let volCache = { ts: 0, data: { ok: false, volume: null, muted: false } };
+  let volPending = null;
+
+  async function readMasterVolume(force = false) {
+    if (process.platform !== "win32") return { ok: false, volume: null, muted: false };
+    const now = Date.now();
+    if (!force && volCache.ts && (now - volCache.ts) < 1500) return volCache.data;
+    if (volPending) return volPending;
+    volPending = (async () => {
+      try {
+        const systemAudio = require("./system-audio.cjs");
+        const state = await Promise.race([
+          systemAudio.getState(),
+          new Promise((resolve) => setTimeout(() => resolve({ ok: false }), 2500)),
+        ]);
+        if (state && state.ok && state.render && typeof state.render.volume === "number") {
+          const data = {
+            ok: true,
+            volume: Math.max(0, Math.min(100, Math.round(state.render.volume))),
+            muted: Boolean(state.render.muted),
+          };
+          volCache = { ts: Date.now(), data };
+          return data;
+        }
+      } catch { /* ignore */ }
+      return volCache.data;
+    })();
+    try {
+      return await volPending;
+    } finally {
+      volPending = null;
+    }
+  }
+
+  function browserProfileMtime(localAppData, relDir) {
+    if (!localAppData) return 0;
+    const base = path.join(localAppData, relDir);
+    let newest = 0;
+    for (const rel of ["Local State", path.join("Default", "Preferences"), path.join("Default", "History")]) {
+      try {
+        const st = fs.statSync(path.join(base, rel));
+        if (st && st.mtimeMs > newest) newest = st.mtimeMs;
+      } catch { /* ignore */ }
+    }
+    return newest;
+  }
+
+  function findChromiumAppExe(runningWins = null) {
     if (process.platform !== "win32") return "";
-    const cands = [
-      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const firstExisting = (list) => {
+      for (const p of list) {
+        try { if (p && fs.existsSync(p)) return p; } catch { /* ignore */ }
+      }
+      return "";
+    };
+    const chromeExe = firstExisting([
       "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
       "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-    ];
-    for (const p of cands) {
-      try { if (fs.existsSync(p)) return p; } catch { /* ignore */ }
+      path.join(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
+    ]);
+    const edgeExe = firstExisting([
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    ]);
+    if (!chromeExe) return edgeExe;
+    if (!edgeExe) return chromeExe;
+
+    // 1. Prefer whichever browser is currently running (and active if both are open)
+    if (Array.isArray(runningWins) && runningWins.length) {
+      const chromeRe = /google chrome/i;
+      const edgeRe = /microsoft.{0,2}edge/i;
+      const chromeWin = runningWins.find((w) => w && chromeRe.test(String(w.title || "")));
+      const edgeWin = runningWins.find((w) => w && edgeRe.test(String(w.title || "")));
+      if (chromeWin && !edgeWin) return chromeExe;
+      if (edgeWin && !chromeWin) return edgeExe;
+      if (chromeWin && edgeWin) {
+        if (chromeWin.active && !edgeWin.active) return chromeExe;
+        if (edgeWin.active && !chromeWin.active) return edgeExe;
+      }
     }
-    return "";
+
+    // 2. Fall back to whichever browser has the most recently active user profile
+    const chromeMtime = browserProfileMtime(localAppData, path.join("Google", "Chrome", "User Data"));
+    const edgeMtime = browserProfileMtime(localAppData, path.join("Microsoft", "Edge", "User Data"));
+    if (chromeMtime > edgeMtime) return chromeExe;
+    if (edgeMtime > chromeMtime) return edgeExe;
+    return chromeExe || edgeExe;
   }
 
   function openStandaloneApp(url, matchRe = null, { width = 1280, height = 840 } = {}) {
-    const launch = () => {
-      const exe = findChromiumAppExe();
+    const launch = (wins = null) => {
+      const exe = findChromiumAppExe(wins);
       if (exe) {
         try {
           spawn(exe, [`--app=${url}`, `--window-size=${width},${height}`], { detached: true, stdio: "ignore" }).unref();
@@ -300,15 +441,15 @@ function createEncasingShell({
       }
       openExternalUrl(url);
     };
-    if (matchRe && process.platform === "win32" && appBar.isSupported()) {
+    if (process.platform === "win32" && appBar.isSupported()) {
       void appBar.listWindows().then((wins) => {
-        const hit = Array.isArray(wins) ? wins.find((w) => w && matchRe.test(String(w.title || ""))) : null;
+        const hit = matchRe && Array.isArray(wins) ? wins.find((w) => w && matchRe.test(String(w.title || ""))) : null;
         if (hit && hit.hwnd) void appBar.focusWindow(hit.hwnd);
-        else launch();
-      }).catch(launch);
+        else launch(wins);
+      }).catch(() => launch(null));
       return;
     }
-    launch();
+    launch(null);
   }
 
   function openExternalUrl(url) {
@@ -447,6 +588,28 @@ function createEncasingShell({
     if (cmd === "shell.sidecar-close") { void closeRight(); return; }
     if (cmd === "shell.spirits") { void openRight("spirits"); return; }
     if (cmd === "shell.system") { void openRight("system"); return; }
+    if (cmd === "shell.model-posture") {
+      if (Menu && typeof Menu.buildFromTemplate === "function") {
+        try {
+          const menu = Menu.buildFromTemplate([
+            { label: "Model Posture — Quick Switcher", enabled: false },
+            { type: "separator" },
+            { label: "Models: Status (what is running where)", click: () => { try { runCommand("models.status"); } catch { /* ignore */ } } },
+            { label: "Full Mesh (DeepSeek split + drafter + gemma4)", click: () => { try { runCommand("models.full-mesh"); } catch { /* ignore */ } } },
+            { label: "Pool Fast (DeepSeek max tok/s)", click: () => { try { runCommand("models.pool-fast"); } catch { /* ignore */ } } },
+            { label: "Pool Lean (DeepSeek local + gemma4)", click: () => { try { runCommand("models.pool-lean"); } catch { /* ignore */ } } },
+            { type: "separator" },
+            { label: "Workspace & Model Settings…", click: () => openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 }) },
+            { label: "Local GPU & System Telemetry", click: () => { void openRight("system"); } },
+          ]);
+          const popupWin = (topWin && !topWin.isDestroyed()) ? topWin : undefined;
+          menu.popup(popupWin ? { window: popupWin } : {});
+          return;
+        } catch { /* fallback to settings */ }
+      }
+      openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 });
+      return;
+    }
     if (cmd === "console.open" || cmd === "browser.open") {
       if (process.platform === "win32" && appBar.isSupported()) {
         void appBar.listWindows().then((wins) => {
@@ -484,7 +647,7 @@ function createEncasingShell({
     if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
     if (cmd === "app.artcraft") { openStandaloneApp("https://getartcraft.com/", /artcraft/i, { width: 1360, height: 880 }); return; }
     if (cmd === "app.pulse") { openStandaloneApp("https://pulse.aitherium.com/", /fleet pulse|pulse\.aitherium/i, { width: 1320, height: 860 }); return; }
-    if (cmd === "app.mediaforge") { openStandaloneApp("https://forge.aitherium.com/", /mediaforge|forge\.aitherium/i, { width: 1360, height: 880 }); return; }
+    if (cmd === "app.mediaforge") { openStandaloneApp("https://app.aitherium.com/solo?app=mediaforge", /mediaforge|forge\.aitherium/i, { width: 1360, height: 880 }); return; }
     if (cmd === "app.eusyra") { openStandaloneApp("https://app.aitherium.com/solo?app=eusyra", /eusyra/i, { width: 1320, height: 860 }); return; }
     if (cmd === "app.gargbot") { openGargbot(); return; }
     if (cmd === "app.music") { openStandaloneApp("https://music.youtube.com/", /youtube music/i, { width: 1180, height: 800 }); return; }
@@ -532,10 +695,21 @@ function createEncasingShell({
     });
 
     ipcMain.handle("aither-shell:telemetry", () => readHostTelemetry());
+    ipcMain.handle("aither-shell:volume", (_e, force) => readMasterVolume(Boolean(force)));
+    ipcMain.handle("aither-shell:desk-session", (event) => {
+      try {
+        const senderUrl = String(event?.senderFrame?.url || event?.sender?.getURL?.() || "");
+        if (senderUrl && !/^(chrome-extension|file):\/\//i.test(senderUrl)) return {};
+        return readDeskSession();
+      } catch {
+        return {};
+      }
+    });
     ipcMain.handle("aither-shell:pulse", () => fetchJson("https://pulse.aitherium.com/status", 3500));
     ipcMain.handle("aither-shell:input-state", () => { try { return getInputState(); } catch { return { mouse_mode: "browse" }; } });
     ipcMain.handle("aither-shell:list-windows", () => appBar.listWindows());
     ipcMain.handle("aither-shell:focus-window", (_e, hwnd) => appBar.focusWindow(hwnd));
+    ipcMain.handle("aither-shell:close-window", (_e, hwnd) => appBar.closeWindow(hwnd));
     ipcMain.handle("aither-shell:inbox", () => {
       try {
         const items = getNeedsYou() || [];

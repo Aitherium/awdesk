@@ -40,6 +40,7 @@ public static class AitherAppBar {
     public const uint SWP_NOACTIVATE = 0x0010;
     public const int SW_RESTORE = 9;
     public const int SW_MAXIMIZE = 3;
+    public const uint WM_CLOSE = 0x0010;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT {
@@ -109,6 +110,9 @@ public static class AitherAppBar {
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll")]
     public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
@@ -156,6 +160,12 @@ public static class AitherAppBar {
         IntPtr h = new IntPtr(hwndVal);
         if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
         SetForegroundWindow(h);
+    }
+
+    public static bool CloseWindow(long hwndVal) {
+        if (hwndVal == 0) return false;
+        IntPtr h = new IntPtr(hwndVal);
+        return PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
     }
 
     public static void InitDpi() {
@@ -417,6 +427,9 @@ try {
             } elseif ($cmd -eq "FOCUS" -and $parts.Length -ge 2) {
                 [AitherAppBar]::FocusWindow([long]$parts[1])
                 [Console]::Out.WriteLine("OK")
+            } elseif ($cmd -eq "CLOSE" -and $parts.Length -ge 2) {
+                [void][AitherAppBar]::CloseWindow([long]$parts[1])
+                [Console]::Out.WriteLine("OK")
             } elseif ($cmd -eq "PIN") {
                 [AitherAppBar]::PinAll()
                 [Console]::Out.WriteLine("OK")
@@ -574,6 +587,13 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     return send(`FOCUS ${String(hwnd).replace(/[^0-9]/g, "")}`);
   }
 
+  async function closeWindow(hwnd) {
+    if (platform !== "win32" || !hwnd) return { ok: false };
+    const clean = String(hwnd).replace(/[^0-9]/g, "");
+    if (!clean) return { ok: false };
+    return send(`CLOSE ${clean}`);
+  }
+
   async function pinAll() {
     if (platform !== "win32") return { ok: false, reason: "unsupported" };
     return send("PIN");
@@ -600,6 +620,7 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     unregisterAll,
     listWindows,
     focusWindow,
+    closeWindow,
     pinAll,
     refitWindows,
     setTaskbarAutoHide,
