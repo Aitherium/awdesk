@@ -160,11 +160,18 @@
     statusEl.textContent = "Recording (0.0s)…";
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+        audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
+      const trackLabel = mediaStream.getAudioTracks()[0]?.label || "default mic";
+      pill.title = `Listening on: ${trackLabel}`;
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === "suspended") {
+        try { await audioCtx.resume(); } catch {}
+      }
       const src = audioCtx.createMediaStreamSource(mediaStream);
       processor = audioCtx.createScriptProcessor(2048, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
       processor.onaudioprocess = (ev) => {
         if (!recording) return;
         const ch = ev.inputBuffer.getChannelData(0);
@@ -172,16 +179,20 @@
         let sum = 0;
         for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
         const rms = Math.sqrt(sum / ch.length);
-        meterFill.style.width = `${Math.min(100, Math.max(6, Math.round(rms * 620)))}%`;
-        if (rms > 0.014) {
+        meterFill.style.width = `${Math.min(100, Math.max(6, Math.round(rms * 1400)))}%`;
+        if (rms > 0.006) {
           hadSpeech = true;
           lastSpeechAt = Date.now();
         }
       };
       src.connect(processor);
-      processor.connect(audioCtx.destination);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
       recording = true;
       timer = setInterval(() => {
+        if (audioCtx && audioCtx.state === "suspended") {
+          try { void audioCtx.resume(); } catch {}
+        }
         const elapsed = (Date.now() - startedAt) / 1000;
         statusEl.textContent = `Recording (${elapsed.toFixed(1)}s)…`;
         if (hadSpeech && (Date.now() - lastSpeechAt) > 1450) {
