@@ -236,7 +236,15 @@ function companionsFor(cards, { current = "", presence = [], speaking = [] } = {
   }
   const rows = (Array.isArray(presence) ? presence : []).map(normalizePresence).filter(Boolean);
   if (!rows.length && byAgent.size < 2) return [];
+  const sovereignSet = new Set(Object.keys(PALETTE.agents || {}));
   for (const row of rows) {
+    // Match active sovereign roster only: keep known sovereign agents that are actively
+    // waiting/working/speaking (or holding a card), plus active live sessions — drop dimmed
+    // phantom/offline idle bots that clutter the orbit ring.
+    const isSovereign = sovereignSet.has(row.agent);
+    const isActive = row.state === "waiting" || row.state === "working" || row.needsOwner > 0;
+    if (!isSovereign && !row.agent.startsWith("session-")) continue;
+    if (!isActive && !byAgent.has(row.agent)) continue;
     const s = slot(row.agent);
     if (!s.presence) s.presence = row;
     if (!s.card) s.name = row.label || row.agent;
