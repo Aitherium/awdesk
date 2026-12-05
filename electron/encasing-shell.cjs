@@ -431,16 +431,30 @@ function createEncasingShell({
     return chromeExe || edgeExe;
   }
 
+  function withEmbedParam(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || ""));
+      const host = u.hostname.toLowerCase();
+      if ((host === "aitherium.com" || host.endsWith(".aitherium.com")) && !u.searchParams.has("embed")) {
+        u.searchParams.set("embed", "1");
+      }
+      return u.toString();
+    } catch {
+      return rawUrl;
+    }
+  }
+
   function openStandaloneApp(url, matchRe = null, { width = 1280, height = 840 } = {}) {
+    const targetUrl = withEmbedParam(url);
     const launch = (wins = null) => {
       const exe = findChromiumAppExe(wins);
       if (exe) {
         try {
-          spawn(exe, [`--app=${url}`, `--window-size=${width},${height}`], { detached: true, stdio: "ignore" }).unref();
+          spawn(exe, [`--app=${targetUrl}`, `--window-size=${width},${height}`], { detached: true, stdio: "ignore" }).unref();
           return;
         } catch { /* fallback */ }
       }
-      openExternalUrl(url);
+      openExternalUrl(targetUrl);
     };
     if (process.platform === "win32" && appBar.isSupported()) {
       void appBar.listWindows().then((wins) => {
