@@ -873,6 +873,9 @@ function clusterHalfFor(count) {
 /** Where the cluster is centred: beside the avatar (both/swarm), the anchor while a
  *  body stands in for the fairy, else the orb. */
 function clusterCenter() {
+  if ((display.mode === "both" || display.mode === "swarm") && state.clusterPos && Number.isFinite(state.clusterPos.x) && Number.isFinite(state.clusterPos.y)) {
+    return { x: Math.round(state.clusterPos.x), y: Math.round(state.clusterPos.y) };
+  }
   if (display.mode === "both" || display.mode === "swarm") {
     const avatar = avatarBoundsNow();
     if (avatar) {
@@ -1480,6 +1483,13 @@ function swarmDrag(phase, agentRaw, from = "swarm") {
     if (pinDrag) swarmDrag("end", pinDrag.agent, pinDrag.from);
     hideTip();
     hideMenu();
+    // In swarm mode, dragging ANY fairy moves the ENTIRE cluster to wherever the owner drops it.
+    if (display.mode === "swarm") {
+      const startCenter = clusterCenter();
+      pinDrag = { agent, from, clusterMove: true, startCursor: { x: p.x, y: p.y }, startCenter };
+      armPinWatchdog();
+      return { ok: true, dragging: agent, clusterMove: true };
+    }
     const win = ensurePin(agent);
     const b = alive(win) ? win.getBounds() : { x: p.x, y: p.y };
     const grab = from === "pin" && (state.swarmView.pins[agent] || swarmPinAgents.has(agent))
@@ -1497,6 +1507,28 @@ function swarmDrag(phase, agentRaw, from = "swarm") {
     return { ok: true, dragging: agent };
   }
   if (!pinDrag || pinDrag.agent !== agent) return { ok: false, error: "no drag in flight" };
+  if (pinDrag.clusterMove) {
+    const area = workAreaAt(p) || restoreWorkArea();
+    const nx = Math.max(area.x + 48, Math.min(area.x + area.width - 48, Math.round(pinDrag.startCenter.x + (p.x - pinDrag.startCursor.x))));
+    const ny = Math.max(area.y + 48, Math.min(area.y + area.height - 48, Math.round(pinDrag.startCenter.y + (p.y - pinDrag.startCursor.y))));
+    state.clusterPos = { x: nx, y: ny };
+    swarmAnchor = { x: nx, y: ny };
+    if (phase === "move") {
+      armPinWatchdog();
+      syncSwarmOrbs();
+      try { placeSwarm(); } catch { /* ignore */ }
+      return { ok: true, clusterPos: state.clusterPos };
+    }
+    if (phase === "end") {
+      pinDrag = null;
+      if (pinWatchdog) { clearTimeout(pinWatchdog); pinWatchdog = null; }
+      syncSwarmOrbs();
+      try { placeSwarm(); } catch { /* ignore */ }
+      try { saveState(); } catch { /* ignore */ }
+      return { ok: true, movedCluster: true, at: state.clusterPos };
+    }
+    return { ok: false, error: `unknown drag phase ${phase}` };
+  }
   const win = pinWindows.get(agent);
   const grab = pinDrag.grab;
   if (phase === "move") {
