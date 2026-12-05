@@ -298,7 +298,7 @@ test("orb.html's layout copy is fairy-control's, for every mode, radius and time
 
 test("gather at radius 1 is the original ring layout, so nothing moves for owners who never touch it", () => {
   for (const n of [1, 6, 7, 12, 30]) {
-    const mine = fc.swarmSlots("gather", n, 1).map(({ squash, ...rest }) => { assert.equal(squash, 0.82); return rest; });
+    const mine = fc.swarmSlots("gather", n, 1).map(({ squash, ...rest }) => { assert.equal(squash, 0.9); return rest; });
     assert.deepEqual(mine, agentFairy.swarmLayout(n), `n=${n}`);
   }
 });

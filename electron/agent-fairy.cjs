@@ -308,8 +308,8 @@ function latestAt(rows, seenAt = 0) {
  * 6-8 px dots were lost on a 4K screen. DISC_RADIUS is the disc plus its glow.
  */
 const DISC_RADIUS = 30;
-const RING0_RADIUS = 44;
-const RING_STEP = 18;
+const RING0_RADIUS = 56;
+const RING_STEP = 24;
 const RING0_CAP = 6;
 const RING_GROW = 4;
 /** The smallest a companion is drawn, and the smallest area that answers the pointer. */
