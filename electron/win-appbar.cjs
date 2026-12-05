@@ -240,12 +240,12 @@ public static class AitherAppBar {
                 }
             }
         }
-        string key = rc.left + "," + top + "," + w + "," + ht;
-        string prev;
-        if (!forceMove && LastPos.TryGetValue(hwndVal, out prev) && prev == key) {
+        RECT cur;
+        if (!forceMove && GetWindowRect(h, out cur) &&
+            cur.left == rc.left && cur.top == top &&
+            (cur.right - cur.left) == w && (cur.bottom - cur.top) == ht) {
             return;
         }
-        LastPos[hwndVal] = key;
         SetWindowPos(h, zAfter, rc.left, top, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         MoveWindow(h, rc.left, top, w, ht, true);
     }
