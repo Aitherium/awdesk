@@ -4315,7 +4315,29 @@ function tabForPane(paneId) {
  * pinned tabs in place. Reuses the pane's tab; `param` (a card id) reloads it on
  * that card. Returns false for a pane that does not exist.
  */
+function _externalUrlForPane(paneId, param = null) {
+  const id = typeof param === "string" && param ? param : null;
+  const map = {
+    cards: id ? `https://app.aitherium.com/decisions?card=${encodeURIComponent(id)}` : "https://app.aitherium.com/decisions",
+    settings: "https://app.aitherium.com/settings",
+    fleet: "https://pulse.aitherium.com/",
+    spend: "https://app.aitherium.com/workspace/spend",
+    sessions: "https://app.aitherium.com/workspace/agents",
+    desktop: "https://aitherium.com/os/",
+    space: "https://aitherium.com/os/",
+    canvas: "https://app.aitherium.com/studio",
+    forge: "https://app.aitherium.com/studio",
+    notebooks: "https://app.aitherium.com/workspace/one",
+    "local-ai": "https://app.aitherium.com/settings/fusion",
+  };
+  return map[String(paneId || "").toLowerCase()] || "https://app.aitherium.com/";
+}
+
 function openInternal(paneId, param = null, opts = {}) {
+  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
+    try { void electron().shell.openExternal(_externalUrlForPane(paneId, param)); } catch { /* ignore */ }
+    return true;
+  }
   const pane = internal.paneById(paneId);
   if (!pane) return false;
   return showInternal(pane, internal.internalUrl(pane, param), param != null, opts);
@@ -4328,6 +4350,11 @@ function openInternal(paneId, param = null, opts = {}) {
  */
 function openInternalUrl(url, opts = {}) {
   const parsed = internal.parseInternalUrl(url);
+  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
+    const paneId = parsed ? parsed.paneId : "";
+    try { void electron().shell.openExternal(_externalUrlForPane(paneId, null)); } catch { /* ignore */ }
+    return true;
+  }
   const pane = parsed && internal.paneById(parsed.paneId);
   if (!pane) return false;
   // "always": a deep link is read once when the page mounts, so the same link clicked
@@ -4777,6 +4804,18 @@ function scheduleContextPush(id) {
  * @param {{askAgent?: (prompt: string) => Promise<{ok?: boolean, reply?: string}>, url?: string}} [opts]
  */
 function createBrowserWindow({ askAgent: ask = null, url = null, home = true } = {}) {
+  // Pure Chromium + awcopilot (owner 2026-12-04: retire Electron AitherBrowser).
+  // Never resurrect the legacy Electron browser window unless explicitly forced.
+  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
+    const target = url ? policy.sanitizeUrl(url) : null;
+    const ext = (target && target.ok && /^https?:\/\//i.test(target.url))
+      ? target.url
+      : (home ? "https://app.aitherium.com/" : null);
+    if (ext) {
+      try { void electron().shell.openExternal(ext); } catch { /* ignore */ }
+    }
+    return null;
+  }
   if (typeof ask === "function") askAgent = ask;
   wireIpc();
   const target = url ? policy.sanitizeUrl(url) : null;
