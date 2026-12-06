@@ -925,7 +925,7 @@ function placeSwarm(companions = swarmCompanions, { raise = false } = {}) {
   // `swarm` draws each fairy as its own orb around the avatar (syncSwarmOrbs), so the
   // small ring window stays down -- there is still ONE cluster, it just has another form.
   const next = mk.cluster && display.mode !== "swarm" && list.length && onDesk
-    && (state.cluster !== false || state.swarm === true) ? swarmBounds(list.length) : null;
+    && state.swarm === true ? swarmBounds(list.length) : null;
   if (!next) {
     if (alive(swarmWindow) && swarmWindow.isVisible()) swarmWindow.hide();
     lastBounds = null;
