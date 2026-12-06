@@ -3429,6 +3429,99 @@ function storeSecretViaAdk(secretName, value) {
   });
 }
 
+function resolveAitherSecretScript() {
+  const override = String(process.env.AWDESK_AITHER_SECRET_SCRIPT || "").trim();
+  if (override && fs.existsSync(override)) return override;
+  const rel = ["AitherOS", "dev", "tools", "aither_secret.py"];
+  let dir = __dirname;
+  for (let i = 0; dir && i < 6; i += 1) {
+    const cand = path.join(dir, ...rel);
+    try { if (fs.existsSync(cand)) return cand; } catch { /* ignore */ }
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  const fallbacks = [
+    "C:\\AitherOS-Fresh\\AitherOS\\dev\\tools\\aither_secret.py",
+    "/var/mnt/c/AitherOS-Fresh/AitherOS/dev/tools/aither_secret.py",
+  ];
+  for (const fb of fallbacks) {
+    try { if (fs.existsSync(fb)) return fb; } catch { /* ignore */ }
+  }
+  return "";
+}
+
+function storeSecretViaPlatformVault(secretName, value) {
+  return new Promise((resolve) => {
+    if (!secretName || !/^[A-Za-z0-9_.@:-]{3,120}$/.test(secretName)) {
+      return resolve({ ok: false, error: "invalid secret name" });
+    }
+    const script = resolveAitherSecretScript();
+    if (!script) {
+      return resolve({ ok: false, error: "aither_secret.py not found" });
+    }
+    const { spawn } = require("node:child_process");
+    let python = "python";
+    try {
+      python = require("./command-agent.cjs").resolveBin("python", "AWDESK_PYTHON_BIN");
+    } catch { /* default python */ }
+    let child;
+    try {
+      child = spawn(python, [script, secretName, "--set-from-file", "-", "--description", "Stored via AitherDesktop card"], {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (err) {
+      return resolve({ ok: false, error: err && err.message ? err.message : "python spawn failed" });
+    }
+    let out = "";
+    let errText = "";
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* ignore */ }
+      resolve({ ok: false, error: "AitherSecrets platform sync timed out" });
+    }, 30_000);
+    child.stdout.on("data", (d) => { out += String(d || ""); });
+    child.stderr.on("data", (d) => { errText += String(d || ""); });
+    child.stdin.on("error", () => { /* reported via close/error */ });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: err && err.message ? err.message : "aither_secret.py spawn failed" });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) return resolve({ ok: true, target: "aither-secrets" });
+      const raw = (errText || out).split(value).join("[redacted]").trim().slice(0, 180);
+      resolve({ ok: false, error: raw || `aither_secret.py exited ${code}` });
+    });
+    try {
+      child.stdin.write(String(value));
+      child.stdin.end();
+    } catch { /* ignore */ }
+  });
+}
+
+async function storeSecretEverywhere(secretName, value) {
+  const [adkRes, vaultRes] = await Promise.all([
+    storeSecretViaAdk(secretName, value).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+    storeSecretViaPlatformVault(secretName, value).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+  ]);
+  if (vaultRes && vaultRes.ok) {
+    return { ok: true, syncedPlatform: true, syncedLocal: Boolean(adkRes && adkRes.ok) };
+  }
+  if (adkRes && adkRes.ok) {
+    return {
+      ok: true,
+      syncedPlatform: false,
+      syncedLocal: true,
+      warning: (vaultRes && vaultRes.error) || "platform AitherSecrets sync unavailable",
+    };
+  }
+  return {
+    ok: false,
+    error: (vaultRes && vaultRes.error) || (adkRes && adkRes.error) || "secret store failed",
+  };
+}
+
 async function storeFairyCardCredential(id, value, secretName) {
   if (typeof value !== "string" || value.length === 0) return { ok: false, error: "nothing entered" };
   const card = (openDecisions || []).find((c) => c && c.id === id);
@@ -3436,16 +3529,16 @@ async function storeFairyCardCredential(id, value, secretName) {
     const res = await storeCardCredential(id, value);
     if (res && res.ok) return res;
     if (secretName) {
-      const fb = await storeSecretViaAdk(secretName, value);
+      const fb = await storeSecretEverywhere(secretName, value);
       if (fb && fb.ok) {
         try { await decisionCards.cancelCard(id, `stored ${secretName} via AitherSecrets`); } catch { /* best-effort */ }
-        return { ok: true };
+        return fb;
       }
     }
     return res || { ok: false, error: "credential store failed" };
   }
   if (!secretName) return { ok: false, error: "no vault secret name on this card" };
-  const stored = await storeSecretViaAdk(secretName, value);
+  const stored = await storeSecretEverywhere(secretName, value);
   if (!stored || !stored.ok) return stored;
   // Clear or retry the escalation card now that the secret is stored in AitherSecrets.
   if (card && Array.isArray(card.options)) {
@@ -3454,7 +3547,7 @@ async function storeFairyCardCredential(id, value, secretName) {
       try { await answerDeckCard(id, retryOpt.key, `stored ${secretName} in AitherSecrets`); } catch { /* best-effort */ }
     }
   }
-  return { ok: true };
+  return stored;
 }
 
 function storeCardCredential(id, value) {

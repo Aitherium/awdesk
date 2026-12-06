@@ -169,6 +169,31 @@ function findAvatarPortrait(rootDir) {
   return "";
 }
 
+function findAvatarStageUrl(rootDir) {
+  const distIndex = path.join(rootDir, "dist", "index.html");
+  try {
+    if (!fs.existsSync(distIndex)) return "";
+  } catch {
+    return "";
+  }
+  const url = new URL(pathToFileURL(distIndex).href);
+  const vrmCandidates = [
+    path.join(os.homedir(), ".aither", "characters", "aither-v2", "model.vrm"),
+    path.join(os.homedir(), ".aither", "characters", "aither", "model.vrm"),
+    path.join(rootDir, "characters", "aither-v2", "model.vrm"),
+    path.join(rootDir, "characters", "aither", "model.vrm"),
+  ];
+  for (const v of vrmCandidates) {
+    try {
+      if (fs.existsSync(v)) {
+        url.searchParams.set("solo", pathToFileURL(v).href);
+        break;
+      }
+    } catch { /* ignore */ }
+  }
+  return url.href;
+}
+
 function createEncasingShell({
   electron,
   rootDir = path.join(__dirname, ".."),
@@ -1059,6 +1084,7 @@ function createEncasingShell({
       return out.slice(0, 8);
     });
     ipcMain.handle("aither-shell:avatar-url", () => findAvatarPortrait(rootDir));
+    ipcMain.handle("aither-shell:avatar-stage-url", () => findAvatarStageUrl(rootDir));
     ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());
     ipcMain.handle("aither-shell:theme-set", (_e, partial = {}) => {
       const merged = { ...loadSavedTheme(), ...(partial && typeof partial === "object" ? partial : {}) };
@@ -1614,8 +1640,11 @@ function createEncasingShell({
       radialWin.hide();
       return;
     }
-    const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const cursor = screen.getCursorScreenPoint();
+    const disp = screen.getDisplayNearestPoint(cursor);
     const b = disp.bounds;
+    const cursorX = Math.round(cursor.x - b.x);
+    const cursorY = Math.round(cursor.y - b.y);
     if (!radialWin || radialWin.isDestroyed()) {
       radialWin = new BrowserWindow({
         x: b.x,
@@ -1652,6 +1681,8 @@ function createEncasingShell({
         shellActive: active || Boolean(leftWin && !leftWin.isDestroyed()),
         gpuLabel,
         initialTier,
+        cursorX,
+        cursorY,
       });
     };
     if (radialWin.webContents.isLoading()) radialWin.webContents.once("did-finish-load", sendState);

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file: data:; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file: data:; frame-src file: 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline';" />
 <title>AitherOS Shell Rail</title>
 <link rel="stylesheet" href="./darkglass-theme.css" />
 <style>
@@ -33,11 +33,16 @@
   }
   .icon-btn:hover { color: #F8FAFC; border-color: #00E5FF; }
   .av-img-wrap {
-    width: 100%; height: 108px; border-radius: 8px; overflow: hidden;
+    position: relative; width: 100%; height: 156px; border-radius: 8px; overflow: hidden;
     background: radial-gradient(circle at 50% 35%, rgba(0,229,255,0.16), #07090F 72%);
     border: 1px solid #1A2233; display: flex; align-items: center; justify-content: center;
   }
   .av-img-wrap img { width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; }
+  .av-stage {
+    position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block;
+    background: transparent; opacity: 0; transition: opacity 220ms ease;
+  }
+  .av-stage.ready { opacity: 1; }
   .av-fallback { font-size: 34px; color: #00E5FF; }
   .btn-row { display: flex; gap: 6px; }
   .pill-cyan {
@@ -217,14 +222,61 @@
     if (tab === "__left_min") document.body.classList.add("minimized");
     else if (tab === "__left_max") document.body.classList.remove("minimized");
   });
-  api.getAvatarUrl?.().then((url) => {
-    if (!url) return;
+  function mountPortraitFallback(wrap) {
+    api.getAvatarUrl?.().then((url) => {
+      if (!url || !wrap) return;
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = "Aither";
+      img.onload = () => { wrap.innerHTML = ""; wrap.appendChild(img); };
+    }).catch(() => {});
+  }
+
+  function hasWebGL() {
+    try {
+      const c = document.createElement("canvas");
+      return Boolean(c.getContext("webgl2") || c.getContext("webgl"));
+    } catch {
+      return false;
+    }
+  }
+
+  (async () => {
     const wrap = document.getElementById("avWrap");
-    const img = document.createElement("img");
-    img.src = url;
-    img.alt = "Aither";
-    img.onload = () => { wrap.innerHTML = ""; wrap.appendChild(img); };
-  }).catch(() => {});
+    if (!wrap) return;
+    let stageUrl = "";
+    try { stageUrl = String((await api.getAvatarStageUrl?.()) || ""); } catch { stageUrl = ""; }
+    if (!stageUrl) stageUrl = "../dist/index.html";
+    if (!hasWebGL()) {
+      mountPortraitFallback(wrap);
+      return;
+    }
+    const frame = document.createElement("iframe");
+    frame.className = "av-stage";
+    frame.title = "Aither 3D VRM";
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    frame.src = stageUrl;
+    let settled = false;
+    const failToPortrait = () => {
+      if (settled) return;
+      settled = true;
+      try { frame.remove(); } catch {}
+      mountPortraitFallback(wrap);
+    };
+    const guardTimer = setTimeout(failToPortrait, 8000);
+    frame.addEventListener("load", () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(guardTimer);
+      frame.classList.add("ready");
+      wrap.querySelector(".av-fallback")?.remove();
+    });
+    frame.addEventListener("error", () => {
+      clearTimeout(guardTimer);
+      failToPortrait();
+    });
+    wrap.appendChild(frame);
+  })();
 
   async function refresh() {
     try {

@@ -35,24 +35,14 @@
 
   const TIERS = [
     {
-      id: "snip", label: "Snip", sub: "Freeze Capture", icon: "✂", color: [0, 229, 255],
-      defaultCmd: "snip.region",
+      id: "ask", label: "Ask Aither", sub: "Chat & Voice", icon: "✦", color: [0, 229, 255],
+      defaultCmd: "chat.open",
       children: [
-        { label: "Freeze Snip", hint: "PrintScreen", icon: "✂", cmd: "snip.region" },
-        { label: "Full Screen", hint: "Instant PNG", icon: "▣", cmd: "snip.screen" },
-        { label: "Record Area", hint: "Video Clip", icon: "●", cmd: "record.region" },
-        { label: "Annotate", hint: "Ink Overlay", icon: "✎", cmd: "ink.toggle" },
-        { label: "Ask Vision", hint: "Ask Screen", icon: "✦", cmd: "orb.ask-screen" },
-      ],
-    },
-    {
-      id: "voice", label: "Voice", sub: "Chatterbox", icon: "◉", color: [139, 92, 246],
-      defaultCmd: "talk.toggle",
-      children: [
+        { label: "awcopilot", hint: "Sidecar Chat", icon: "◈", cmd: "chat.open" },
         { label: "Talk Now", hint: "Mic Toggle", icon: "◉", cmd: "talk.toggle" },
-        { label: "Audio Studio", hint: "Voice & Mix", icon: "♪", cmd: "audio.settings" },
-        { label: "Mute Mic", hint: "Ctrl+Shift+M", icon: "⊘", cmd: "talk.mute" },
-        { label: "Chat Aither", hint: "Open Chat", icon: "◈", cmd: "chat.open" },
+        { label: "AI Dictate", hint: "Voice to Text", icon: "🎙", cmd: "input.dictate" },
+        { label: "Ask Vision", hint: "Ask Screen", icon: "✦", cmd: "orb.ask-screen" },
+        { label: "Terminal", hint: "awsh / WT", icon: "⌘", cmd: "terminal.open" },
       ],
     },
     {
@@ -60,43 +50,57 @@
       defaultCmd: "rolodex.open",
       children: [
         { label: "Rolodex", hint: "Synced App Deck", icon: "◈", cmd: "rolodex.open", color: [0, 229, 255] },
-        { label: "Dark Matters", hint: "RPG & 3D World", icon: "✧", cmd: "app.darkmatters" },
-        { label: "Iris Studio", hint: "Media :8786", icon: "◆", cmd: "app.mediaforge" },
+        { label: "Launcher", hint: "Universal Search", icon: "⌕", cmd: "launcher.open" },
         { label: "AitherOne", hint: "Office Suite", icon: "▤", cmd: "app.aitherone" },
         { label: "ArtCraft", hint: "2D/3D Studio", icon: "✦", cmd: "app.artcraft" },
-        { label: "Fusion", hint: "Router Tiers", icon: "⚡", cmd: "app.fusion" },
-        { label: "Saga", hint: "World Studio", icon: "◎", cmd: "app.saga" },
+        { label: "Dark Matters", hint: "RPG & 3D World", icon: "✧", cmd: "app.darkmatters" },
         { label: "Living OS", hint: "aitherium.com", icon: "⌘", cmd: "desktop.overlay.toggle" },
       ],
     },
     {
-      id: "shell", label: "Shell", sub: "Frame & Stage", icon: "◫", color: [74, 222, 128],
-      defaultCmd: "shell.toggle",
+      id: "files", label: "Files", sub: "AitherStrata", icon: "▤", color: [245, 158, 11],
+      defaultCmd: "files.open",
       children: [
-        { label: "Shell ⇄ Desk", hint: "Ctrl+Alt+Shift+A", icon: "◫", cmd: "shell.toggle" },
-        { label: "awconnect", hint: "Right Sidecar", icon: "◨", cmd: "shell.sidecar" },
-        { label: "Canvas", hint: "Pinned Boards", icon: "⊞", cmd: "board.new" },
+        { label: "AitherStrata", hint: "Mesh Files", icon: "▤", cmd: "files.open" },
         { label: "New Note", hint: "Scratchpad", icon: "✎", cmd: "note.new" },
+        { label: "Canvas", hint: "Pinned Boards", icon: "⊞", cmd: "board.new" },
         { label: "Spaces", hint: "Workspaces", icon: "◈", cmd: "osapp.spaces" },
-        { label: "Show Avatar", hint: "Toggle 3D", icon: "✦", cmd: "avatar.from-fairy" },
+        { label: "Freeze Snip", hint: "PrintScreen", icon: "✂", cmd: "snip.region" },
       ],
     },
     {
-      id: "spirits", label: "Spirits", sub: "8-Spirit Fleet", icon: "✦", color: [250, 204, 21],
-      defaultCmd: "shell.spirits",
-      children: SPIRITS.slice(0, 6).map((s) => ({
-        label: s.name, hint: s.role, icon: "✦", cmd: s.cmd, color: s.color,
-      })),
+      id: "media", label: "Media", sub: "Iris & Studio", icon: "◆", color: [236, 72, 153],
+      defaultCmd: "app.mediaforge",
+      children: [
+        { label: "MediaForge", hint: "Iris Studio", icon: "◆", cmd: "app.mediaforge" },
+        { label: "Eusyra", hint: "Video Studio", icon: "▶", cmd: "app.eusyra" },
+        { label: "Record Area", hint: "Video Clip", icon: "●", cmd: "record.region" },
+        { label: "Annotate", hint: "Ink Overlay", icon: "✎", cmd: "ink.toggle" },
+        { label: "Play/Pause", hint: "Media Key", icon: "⏯", cmd: "media.playpause" },
+        { label: "Music", hint: "YT Music", icon: "♪", cmd: "app.music" },
+      ],
     },
     {
-      id: "system", label: "System", sub: "GPU & Fleet", icon: "⚙", color: [245, 158, 11],
-      defaultCmd: "shell.system",
+      id: "decisions", label: "Decisions", sub: "Inbox & Runs", icon: "◈", color: [74, 222, 128],
+      defaultCmd: "inbox.open",
       children: [
+        { label: "Decision Inbox", hint: "Needs You", icon: "🔔", cmd: "inbox.open" },
+        { label: "Expeditions", hint: "Active Runs", icon: "✦", cmd: "app.expeditions" },
+        { label: "Atlas PM", hint: "Ops Board", icon: "◈", cmd: "spirit.atlas" },
+        { label: "AitherRelay", hint: "Team Chat", icon: "💬", cmd: "app.relay" },
+        { label: "AitherMail", hint: "Inbox", icon: "✉", cmd: "app.mail" },
+      ],
+    },
+    {
+      id: "settings", label: "Settings", sub: "System & Shell", icon: "⚙", color: [139, 92, 246],
+      defaultCmd: "settings.open",
+      children: [
+        { label: "Settings", hint: "Workspace", icon: "⚙", cmd: "settings.open" },
+        { label: "Model Posture", hint: "Router / GPU", icon: "⚡", cmd: "shell.model-posture" },
         { label: "System HUD", hint: "CPU & GPU", icon: "▦", cmd: "shell.system" },
         { label: "Fleet Pulse", hint: "pulse.aitherium", icon: "♥", cmd: "app.pulse" },
-        { label: "Inbox", hint: "Decision Cards", icon: "🔔", cmd: "inbox.open" },
-        { label: "Posture", hint: "Model Mode", icon: "⚡", cmd: "fleet.open" },
-        { label: "Settings", hint: "Preferences", icon: "⚙", cmd: "settings.open" },
+        { label: "Audio Studio", hint: "Voice & Mix", icon: "♪", cmd: "audio.settings" },
+        { label: "Shell ⇄ Desk", hint: "Ctrl+Alt+Shift+A", icon: "◫", cmd: "shell.toggle" },
       ],
     },
   ];
@@ -119,15 +123,31 @@
     openAnim: 0,
     shellLabel: "Desk",
     gpuLabel: "",
+    cursorX: null,
+    cursorY: null,
     fairyPos: [],
     childArcs: [],
   };
+
+  function getCenter() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const margin = Math.min(R_T2_OUT + 44, Math.min(w, h) / 2);
+    const rawX = typeof state.cursorX === "number" && Number.isFinite(state.cursorX) ? state.cursorX : w / 2;
+    const rawY = typeof state.cursorY === "number" && Number.isFinite(state.cursorY) ? state.cursorY : h / 2;
+    return {
+      cx: Math.max(margin, Math.min(w - margin, rawX)),
+      cy: Math.max(margin, Math.min(h - margin, rawY)),
+    };
+  }
 
   if (api.onState) {
     api.onState((payload) => {
       if (!payload) return;
       state.shellLabel = payload.shellActive ? "Encased" : "Desk";
       state.gpuLabel = payload.gpuLabel || "";
+      state.cursorX = typeof payload.cursorX === "number" ? payload.cursorX : null;
+      state.cursorY = typeof payload.cursorY === "number" ? payload.cursorY : null;
       if (typeof payload.initialTier === "number") {
         state.activeTier = payload.initialTier;
         state.bloom = payload.initialTier >= 0 ? 0.55 : 0;
@@ -164,8 +184,7 @@
   function draw() {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const cx = w / 2;
-    const cy = h / 2;
+    const { cx, cy } = getCenter();
     const now = (performance.now() - t0) / 1000;
 
     if (state.openAnim < 1) state.openAnim = Math.min(1, state.openAnim + 0.16);
@@ -416,8 +435,7 @@
   }
 
   function hitTest(x, y) {
-    const cx = window.innerWidth / 2;
-    const cy = window.innerHeight / 2;
+    const { cx, cy } = getCenter();
     const dx = x - cx, dy = y - cy;
     const dist = Math.hypot(dx, dy);
     const ang = Math.atan2(dy, dx);

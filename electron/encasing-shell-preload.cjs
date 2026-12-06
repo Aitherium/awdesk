@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld("aitherShell", {
   getRolodex: () => ipcRenderer.invoke("aither-shell:rolodex-get"),
   saveRolodex: (items) => ipcRenderer.invoke("aither-shell:rolodex-save", Array.isArray(items) ? items : []),
   getAvatarUrl: () => ipcRenderer.invoke("aither-shell:avatar-url"),
+  getAvatarStageUrl: () => ipcRenderer.invoke("aither-shell:avatar-stage-url"),
   getTheme: () => ipcRenderer.invoke("aither-shell:theme-get"),
   setTheme: (palette) => ipcRenderer.invoke("aither-shell:theme-set", palette || {}),
   onTheme: (cb) => ipcRenderer.on("aither-shell:theme", (_e, palette) => cb(palette)),
