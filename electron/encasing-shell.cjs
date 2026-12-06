@@ -255,7 +255,7 @@ function createEncasingShell({
   }
   const inputCtrl = createInputController({
     clipboard,
-    speakBubble: (text, durationMs) => showBubble(text, durationMs),
+    speakBubble: (text, durationMs, meta) => showBubble(text, durationMs, meta),
   });
   const notesPath = path.join(os.homedir(), ".aither", "notes.md");
   const rolodexPath = path.join(os.homedir(), ".aither", "rolodex.json");
@@ -1847,24 +1847,51 @@ function createEncasingShell({
     }
   }
 
-  function showBubble(text, durationMs = 0) {
+  function showBubble(text, durationMs = 0, meta = {}) {
     if (!text || !BrowserWindow || !screen) return;
     wireIpc();
-    const payload = { text: String(text), durationMs: Number(durationMs) || 0 };
+    const m = meta && typeof meta === "object" ? meta : {};
+    const options = Array.isArray(m.options) ? m.options.slice(0, 6) : [];
+    const facts = Array.isArray(m.facts) ? m.facts.slice(0, 8) : [];
+    const links = Array.isArray(m.links) ? m.links.slice(0, 4) : [];
+    const cardId = String(m.cardId || m.card_id || "").trim();
+    const txt = String(text);
+    const persistent = m.persistent !== undefined
+      ? Boolean(m.persistent)
+      : Boolean(cardId || options.length > 0 || m.kind === "decision_card" || txt.includes("?"));
+    const payload = {
+      text: txt,
+      durationMs: Number(durationMs) || 0,
+      agent: String(m.agent || "aither").trim().toLowerCase() || "aither",
+      source: String(m.source || (cardId ? "decision-card" : "awdesk")).trim(),
+      host: String(m.host || os.hostname() || "local").trim(),
+      cardId,
+      title: String(m.title || "").trim(),
+      summary: String(m.summary || "").trim(),
+      facts,
+      options,
+      links,
+      persistent,
+    };
+    const needHeight = Math.min(540, Math.max(BUBBLE_HEIGHT, 240 + (payload.title || facts.length ? 86 : 0) + (options.length ? 46 : 0)));
     if (bubbleWin && !bubbleWin.isDestroyed()) {
+      try {
+        const b = bubbleWin.getBounds();
+        if (b.height < needHeight) bubbleWin.setBounds({ ...b, height: needHeight }, false);
+      } catch { /* ignore */ }
       bubbleWin.showInactive?.();
       bubbleWin.webContents.send("aither-shell:bubble", payload);
       return;
     }
     const disp = screen.getPrimaryDisplay();
     const wa = disp.workArea;
-    const x = wa.x + wa.width - BUBBLE_WIDTH - 20;
+    const x = wa.x + wa.width - Math.max(BUBBLE_WIDTH, 430) - 20;
     const y = wa.y + 18;
     bubbleWin = new BrowserWindow({
       x,
       y,
-      width: BUBBLE_WIDTH,
-      height: BUBBLE_HEIGHT,
+      width: Math.max(BUBBLE_WIDTH, 430),
+      height: needHeight,
       frame: false,
       transparent: true,
       resizable: true,

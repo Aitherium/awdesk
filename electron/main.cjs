@@ -283,12 +283,13 @@ function ensureDesktopRightHook() {
           : (m === "browse"
             ? "Mouse Mode: BROWSE (Native clicks · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
             : "Mouse Mode: OFF (Pure Windows · M4+M5 to re-enable)");
-        encasingShell.showBubble(txt, 2200);
+        encasingShell.showBubble(txt, 2200, { source: "input-gesture", persistent: false });
         if (tray) refreshTrayMenu();
       } else if (g === "scroll_axis") {
         encasingShell.showBubble(
           ev.axis === "horizontal" ? "↔ Horizontal Scroll ON (Middle-click to return ↕)" : "↕ Vertical Scroll restored",
           1600,
+          { source: "input-gesture", persistent: false },
         );
       } else if (g === "3f_hold" || g === "super_3f_hold") {
         void encasingShell.openDictate("once");
@@ -4387,7 +4388,19 @@ async function answerCardByVoice(card, { promptOverride = null, history = [] } =
     const pending = Boolean(verdict && typeof verdict === "object" && verdict.pending);
     const line = pending ? "Finish it in the approval window." : verdict ? `Got it: ${reply.label}. Tracking in your left rail.` : "I could not record that answer.";
     void speakAloud(line, undefined, undefined, "slot0", "service:awdesk-voice");
-    try { encasingShell.showBubble(line, 5000); } catch { /* cosmetic */ }
+    try {
+      encasingShell.showBubble(line, 5000, {
+        agent: String(card.agent || "aither"),
+        source: String((card.source && (card.source.service || card.source.app || card.source.name)) || card.source || "decision-card"),
+        host: String((card.source && (card.source.host || card.source.node)) || card.host || ""),
+        cardId: String(card.id || ""),
+        title: String(card.title || ""),
+        summary: String(card.summary || ""),
+        facts: Array.isArray(card.facts) ? card.facts : [],
+        options: Array.isArray(card.options) ? card.options : [],
+        persistent: !verdict,
+      });
+    } catch { /* cosmetic */ }
     return verdict
       ? { ok: true, kind: "answer", key: reply.key, label: reply.label, pending, heard }
       : { ok: false, kind: "answer", error: "the answer did not go through", heard };

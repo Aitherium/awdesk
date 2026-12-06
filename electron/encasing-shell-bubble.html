@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
-<title>Aither Speech Bubble</title>
+<title>Aither Fairy Action Card</title>
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -14,35 +14,66 @@
   .bubble {
     width: 100%; height: 100%;
     padding: 11px 13px;
-    background: linear-gradient(180deg, rgba(12, 15, 24, 0.97) 0%, rgba(7, 9, 14, 0.99) 100%);
-    border: 1px solid rgba(0, 229, 255, 0.48);
+    background: linear-gradient(180deg, rgba(12, 15, 24, 0.97) 0%, rgba(7, 8, 11, 0.99) 100%);
+    border: 1.5px solid rgba(0, 229, 255, 0.55);
     border-radius: 14px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
-    display: flex; flex-direction: column; gap: 8px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.78);
+    display: flex; flex-direction: column; gap: 7px;
   }
   .hdr {
-    display: flex; align-items: center; gap: 7px;
+    display: flex; align-items: center; gap: 6px;
     font: 700 10.5px/1 "JetBrains Mono", monospace;
-    letter-spacing: 0.7px; color: #00E5FF; user-select: none;
+    letter-spacing: 0.6px; color: #00E5FF; user-select: none;
   }
-  .hdr .sub { margin-left: auto; color: #64748B; font-weight: 500; font-size: 10px; }
+  .origin-pill {
+    font: 600 10px/1.1 "JetBrains Mono", monospace;
+    color: #CBD5E1;
+    background: rgba(30, 41, 59, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 6px;
+    padding: 2px 6px;
+    max-width: 210px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+  }
+  .hdr .spacer { flex: 1; }
   .hbtn {
     all: unset; cursor: pointer; padding: 3px 6px; border-radius: 5px;
-    border: 1px solid rgba(148,163,184,0.22); background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(148,163,184,0.24); background: rgba(255,255,255,0.04);
     color: #CBD5E1; font: 600 10px/1 "JetBrains Mono", monospace;
     display: inline-flex; align-items: center; gap: 4px;
   }
   .hbtn:hover { border-color: #00E5FF; color: #00E5FF; background: rgba(0,229,255,0.10); }
+  .hbtn.pinned { background: #00E5FF; border-color: #00E5FF; color: #07080B; }
   .hbtn.close:hover { border-color: #FB7185; color: #FB7185; background: rgba(251,113,133,0.12); }
+  .ctx-box {
+    display: none;
+    flex-direction: column; gap: 3px;
+    padding: 7px 9px; border-radius: 9px;
+    background: rgba(15, 23, 42, 0.80);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    user-select: text;
+  }
+  .ctx-box.show { display: flex; }
+  .ctx-title { font-size: 12px; font-weight: 700; color: #E2E8F0; }
+  .ctx-detail {
+    font: 11px/1.38 "JetBrains Mono", "Inter", sans-serif;
+    color: #94A3B8; white-space: pre-wrap; word-break: break-word;
+    max-height: 76px; overflow-y: auto;
+  }
   .thread {
     flex: 1; min-height: 0; overflow-y: auto;
     display: flex; flex-direction: column; gap: 7px; padding-right: 2px;
+    user-select: text;
   }
   .thread::-webkit-scrollbar { width: 4px; }
   .thread::-webkit-scrollbar-thumb { background: #263148; border-radius: 3px; }
   .msg {
     padding: 8px 10px; border-radius: 10px; font-size: 12.5px; line-height: 1.42;
-    white-space: pre-wrap; word-break: break-word; max-width: 94%;
+    white-space: pre-wrap; word-break: break-word; max-width: 96%;
+    user-select: text;
   }
   .msg.ai {
     align-self: flex-start;
@@ -57,6 +88,20 @@
     color: #ECFEFF;
   }
   .msg.thinking { color: #94A3B8; font-style: italic; }
+  .opts-row {
+    display: none; flex-wrap: wrap; gap: 6px;
+  }
+  .opts-row.show { display: flex; }
+  .opt-btn {
+    all: unset; cursor: pointer;
+    padding: 5px 10px; border-radius: 8px;
+    background: rgba(30, 41, 59, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.34);
+    color: #E2E8F0; font: 600 11.5px/1.2 "Inter", system-ui, sans-serif;
+  }
+  .opt-btn:hover:not(:disabled) { border-color: #00E5FF; color: #FFF; background: rgba(0,229,255,0.16); }
+  .opt-btn.rec { border-color: #00E5FF; background: rgba(0,229,255,0.16); color: #ECFEFF; }
+  .opt-btn:disabled { opacity: 0.45; cursor: default; }
   .reply-row {
     display: flex; align-items: center; gap: 6px;
     padding-top: 4px; border-top: 1px solid rgba(148,163,184,0.16);
@@ -75,56 +120,118 @@
   }
   .send-btn:hover:not(:disabled) { background: rgba(0,229,255,0.26); color: #FFF; }
   .send-btn:disabled { opacity: 0.45; cursor: default; }
+  .ftr {
+    display: flex; align-items: center; gap: 6px;
+    font: 500 10px/1 "JetBrains Mono", monospace; color: #94A3B8;
+  }
+  .ftr .sub { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 </head>
 <body>
 <div class="bubble" id="bubble">
   <div class="hdr">
-    <span>✦ AITHER</span>
-    <span class="sub" id="sub">live conversation</span>
-    <button class="hbtn" id="micBtn" title="Speak your reply (AI Voice Dictate)">◉ Voice</button>
+    <span id="spiritLbl">✦ AITHER</span>
+    <span class="origin-pill" id="originPill" title="Where this alert came from">awdesk</span>
+    <span class="spacer"></span>
+    <button class="hbtn" id="histBtn" title="Recall previous fairy message">↺</button>
+    <button class="hbtn" id="pinBtn" title="Pin bubble so it stays open">Pin</button>
+    <button class="hbtn" id="micBtn" title="Speak your reply (AI Voice Dictate)">◉</button>
     <button class="hbtn close" id="closeBtn" title="Dismiss (Esc)">×</button>
   </div>
+  <div class="ctx-box" id="ctxBox">
+    <div class="ctx-title" id="ctxTitle"></div>
+    <div class="ctx-detail" id="ctxDetail"></div>
+  </div>
   <div class="thread" id="thread"></div>
+  <div class="opts-row" id="optsRow"></div>
   <div class="reply-row">
-    <input class="reply-in" id="replyIn" placeholder="Talk back to Aither… (Enter to reply)" />
+    <input class="reply-in" id="replyIn" placeholder="Reply, ask why, or steer… (Enter)" />
     <button class="send-btn" id="sendBtn">Send</button>
+  </div>
+  <div class="ftr">
+    <span class="sub" id="sub">live</span>
+    <button class="hbtn" id="copyBtn" title="Copy full context">Copy</button>
   </div>
 </div>
 <script>
 (() => {
   const api = window.aitherShell || {};
+  const spiritLbl = document.getElementById("spiritLbl");
+  const originPill = document.getElementById("originPill");
+  const ctxBox = document.getElementById("ctxBox");
+  const ctxTitle = document.getElementById("ctxTitle");
+  const ctxDetail = document.getElementById("ctxDetail");
   const threadEl = document.getElementById("thread");
+  const optsRow = document.getElementById("optsRow");
   const subEl = document.getElementById("sub");
   const bubble = document.getElementById("bubble");
   const replyIn = document.getElementById("replyIn");
   const sendBtn = document.getElementById("sendBtn");
+  const pinBtn = document.getElementById("pinBtn");
+  const histBtn = document.getElementById("histBtn");
+  const copyBtn = document.getElementById("copyBtn");
 
   let stepTimer = null;
   let hideTimer = null;
   let hovered = false;
   let engaged = false;
+  let pinned = false;
   let busy = false;
+  let activePayload = null;
   const history = [];
+  const bubbleLog = [];
+  let logPos = -1;
+
+  function setPinned(val) {
+    pinned = Boolean(val);
+    pinBtn.classList.toggle("pinned", pinned);
+    pinBtn.textContent = pinned ? "PIN" : "Pin";
+    if (pinned) cancelHide();
+  }
 
   function cancelHide() {
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
   }
-  function scheduleHide(ms = 9000) {
+  function scheduleHide(ms = 12000) {
     cancelHide();
-    if (hovered || engaged || busy) return;
+    if (hovered || engaged || pinned || busy) return;
     hideTimer = setTimeout(() => {
-      if (!hovered && !engaged && !busy) api.run?.("bubble.close");
+      if (!hovered && !engaged && !pinned && !busy) api.run?.("bubble.close");
     }, ms);
   }
 
   bubble.addEventListener("mouseenter", () => { hovered = true; cancelHide(); });
   bubble.addEventListener("mouseleave", () => { hovered = false; scheduleHide(4500); });
-  replyIn.addEventListener("focus", () => { engaged = true; cancelHide(); subEl.textContent = "replying…"; });
+  replyIn.addEventListener("focus", () => { engaged = true; setPinned(true); subEl.textContent = "replying · pinned"; });
   document.getElementById("closeBtn").addEventListener("click", () => api.run?.("bubble.close"));
+  pinBtn.addEventListener("click", () => {
+    setPinned(!pinned);
+    subEl.textContent = pinned ? "pinned — stays until ×" : "unpinned";
+    if (!pinned) scheduleHide(5000);
+  });
   document.getElementById("micBtn").addEventListener("click", () => {
-    engaged = true; cancelHide();
+    engaged = true; setPinned(true);
     api.run?.("input.dictate");
+  });
+  copyBtn.addEventListener("click", () => {
+    engaged = true; cancelHide();
+    const p = activePayload || {};
+    const lines = [
+      `[${String(p.agent || "aither").toUpperCase()} · ${p.source || "awdesk"} · ${p.host || "local"}${p.cardId ? " · " + p.cardId : ""}]`,
+      p.title ? `Title: ${p.title}` : "",
+      p.text ? `Spoken: ${p.text}` : "",
+      p.summary && p.summary !== p.text ? `Summary: ${p.summary}` : "",
+      Array.isArray(p.facts) && p.facts.length ? "Facts:\n" + p.facts.map((f) => `- ${f}`).join("\n") : "",
+    ].filter(Boolean).join("\n");
+    navigator.clipboard?.writeText(lines).then(() => { subEl.textContent = "✓ copied full context"; }).catch(() => {});
+  });
+  histBtn.addEventListener("click", () => {
+    if (bubbleLog.length < 2) { subEl.textContent = "no earlier fairy messages"; return; }
+    setPinned(true);
+    engaged = true;
+    logPos = logPos < 0 ? bubbleLog.length - 2 : (logPos - 1 + bubbleLog.length) % bubbleLog.length;
+    renderPayload(bubbleLog[logPos], { instant: true, record: false });
+    subEl.textContent = `↺ history ${logPos + 1}/${bubbleLog.length} · pinned`;
   });
 
   function appendMsg(role, text, extraCls = "") {
@@ -136,10 +243,115 @@
     return div;
   }
 
+  function renderOptions(payload) {
+    optsRow.innerHTML = "";
+    const opts = Array.isArray(payload.options) ? payload.options : [];
+    if (!opts.length) { optsRow.classList.remove("show"); return; }
+    optsRow.classList.add("show");
+    for (const o of opts) {
+      const btn = document.createElement("button");
+      btn.className = "opt-btn" + (o.recommended ? " rec" : "");
+      const lbl = String(o.label || o.key || "").trim();
+      btn.textContent = (o.recommended ? "★ " : "") + (lbl.length > 42 ? lbl.slice(0, 39) + "…" : lbl);
+      if (o.consequence) btn.title = String(o.consequence);
+      btn.addEventListener("click", async () => {
+        engaged = true; busy = true; cancelHide();
+        optsRow.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+        subEl.textContent = `submitting '${lbl}'…`;
+        try {
+          const ok = payload.cardId ? await api.answerCard?.(payload.cardId, String(o.key || "")) : false;
+          if (ok !== false) {
+            subEl.textContent = `✓ Answered: ${lbl}`;
+            setPinned(false);
+            scheduleHide(3500);
+          } else {
+            subEl.textContent = `! Submit failed — reply below`;
+            optsRow.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+          }
+        } catch {
+          subEl.textContent = `! Submit error — reply below`;
+          optsRow.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+        } finally {
+          busy = false;
+        }
+      });
+      optsRow.appendChild(btn);
+    }
+  }
+
+  function renderPayload(payload = {}, { instant = false, record = true } = {}) {
+    if (stepTimer) { clearInterval(stepTimer); stepTimer = null; }
+    cancelHide();
+    const full = String(payload.text || "").trim();
+    if (!full) return;
+    activePayload = payload;
+    if (record) {
+      bubbleLog.push(payload);
+      if (bubbleLog.length > 20) bubbleLog.shift();
+      logPos = -1;
+    }
+    const agent = String(payload.agent || "aither").toUpperCase();
+    spiritLbl.textContent = `✦ ${agent}`;
+    const originParts = [payload.source || "awdesk"];
+    if (payload.host && !String(payload.source || "").toLowerCase().includes(String(payload.host).toLowerCase())) {
+      originParts.push(payload.host);
+    }
+    if (payload.cardId) originParts.push(payload.cardId);
+    originPill.textContent = originParts.join(" · ");
+    originPill.title = originPill.textContent;
+
+    const facts = Array.isArray(payload.facts) ? payload.facts.filter(Boolean) : [];
+    const links = Array.isArray(payload.links) ? payload.links.filter(Boolean) : [];
+    const detailLines = [];
+    if (payload.summary && payload.summary.trim() !== full) detailLines.push(payload.summary.trim().slice(0, 320));
+    for (const f of facts.slice(0, 5)) detailLines.push(`• ${String(f).slice(0, 180)}`);
+    for (const lk of links.slice(0, 2)) detailLines.push(`↗ ${String(lk)}`);
+    const hasCtx = Boolean(payload.title || detailLines.length);
+    ctxTitle.textContent = payload.title || "";
+    ctxDetail.textContent = detailLines.join("\n");
+    ctxBox.classList.toggle("show", hasCtx);
+
+    renderOptions(payload);
+
+    const mustPersist = payload.persistent !== undefined
+      ? Boolean(payload.persistent)
+      : Boolean(payload.cardId || (Array.isArray(payload.options) && payload.options.length) || full.includes("?"));
+    setPinned(mustPersist);
+
+    const last = history[history.length - 1];
+    if (!instant && last && last.role === "assistant" && last.text === full) return;
+    if (instant) threadEl.innerHTML = "";
+    history.push({ role: "assistant", text: full });
+    const node = appendMsg("ai", instant ? full : "");
+    if (instant) return;
+
+    const durationMs = Math.max(800, Number(payload.durationMs || Math.max(1200, full.split(/\s+/).length * 260)));
+    const words = full.split(/\s+/);
+    subEl.textContent = "● speaking…";
+    let idx = 0;
+    const perWord = Math.max(35, Math.min(260, Math.floor(durationMs / Math.max(1, words.length))));
+    stepTimer = setInterval(() => {
+      idx += 1;
+      node.textContent = words.slice(0, idx).join(" ");
+      threadEl.scrollTop = threadEl.scrollHeight;
+      if (idx >= words.length) {
+        clearInterval(stepTimer);
+        stepTimer = null;
+        if (pinned) {
+          subEl.textContent = "● waiting on you · pinned (× to close)";
+        } else {
+          subEl.textContent = engaged ? "your turn · Enter to reply" : "auto-closes in 12s · Pin to keep";
+          scheduleHide(12000);
+        }
+      }
+    }, perWord);
+  }
+
   async function sendReply() {
     const text = replyIn.value.trim();
     if (!text || busy) return;
     engaged = true;
+    setPinned(true);
     busy = true;
     cancelHide();
     replyIn.value = "";
@@ -149,20 +361,22 @@
     const waitEl = appendMsg("ai", "Thinking…", "thinking");
     subEl.textContent = "thinking…";
     try {
+      const p = activePayload || {};
+      const ctxHdr = p.title || p.cardId ? `Context [${p.source || "awdesk"} · ${p.host || "local"}${p.cardId ? " · " + p.cardId : ""}]: ${p.title || ""}\n` : "";
       const ctx = history.slice(-6).map((m) => `${m.role === "user" ? "David" : "Aither"}: ${m.text}`).join("\n");
       const prompt = history.length > 1
-        ? `Continue this live desktop conversation directly and concisely (2-3 sentences).\n\n${ctx}\n\nRespond to David's latest message.`
-        : text;
+        ? `${ctxHdr}Continue this live desktop conversation directly and concisely (2-3 sentences).\n\n${ctx}\n\nRespond to David's latest message.`
+        : `${ctxHdr}${text}`;
       const reply = await api.ask?.(prompt, true);
       const ans = String(reply || "I didn't get a response from the local model.").trim();
       waitEl.classList.remove("thinking");
       waitEl.textContent = ans;
       history.push({ role: "assistant", text: ans });
-      subEl.textContent = "your turn · Enter to reply";
+      subEl.textContent = "pinned · Enter to reply";
     } catch {
       waitEl.classList.remove("thinking");
       waitEl.textContent = "Local model unavailable — try again or open awcopilot.";
-      subEl.textContent = "offline";
+      subEl.textContent = "offline · pinned";
     } finally {
       busy = false;
       sendBtn.disabled = false;
@@ -177,33 +391,7 @@
     else if (e.key === "Escape") { api.run?.("bubble.close"); }
   });
 
-  api.onBubble?.((payload = {}) => {
-    if (stepTimer) { clearInterval(stepTimer); stepTimer = null; }
-    cancelHide();
-    const full = String(payload.text || "").trim();
-    if (!full) return;
-    // Avoid duplicating the exact same assistant reply we just appended from sendReply()
-    const last = history[history.length - 1];
-    if (last && last.role === "assistant" && last.text === full) return;
-    history.push({ role: "assistant", text: full });
-    const node = appendMsg("ai", "");
-    const durationMs = Math.max(800, Number(payload.durationMs || Math.max(1200, full.split(/\s+/).length * 260)));
-    const words = full.split(/\s+/);
-    subEl.textContent = "speaking…";
-    let idx = 0;
-    const perWord = Math.max(35, Math.min(260, Math.floor(durationMs / Math.max(1, words.length))));
-    stepTimer = setInterval(() => {
-      idx += 1;
-      node.textContent = words.slice(0, idx).join(" ");
-      threadEl.scrollTop = threadEl.scrollHeight;
-      if (idx >= words.length) {
-        clearInterval(stepTimer);
-        stepTimer = null;
-        subEl.textContent = engaged ? "your turn · Enter to reply" : "reply below or Esc";
-        scheduleHide(9000);
-      }
-    }, perWord);
-  });
+  api.onBubble?.((payload = {}) => renderPayload(payload, { instant: false, record: true }));
 })();
 </script>
 </body>
