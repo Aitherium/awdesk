@@ -5523,6 +5523,11 @@ async function nudgeAct(action, key) {
   if (what === "talk") return talkNudge(n);
   if (what === "chat") {
     const r = chatAboutCard(card.id);
+    const initialText = String(key || "").trim();
+    if (r.ok && initialText) {
+      setTimeout(() => { try { send("orb:prefill-send", { text: initialText }); } catch { /* ignore */ } }, 120);
+      try { void handleOrbSend(initialText); } catch { /* fallback to open bubble */ }
+    }
     if (r.ok && nudging === n) endNudge("seen", { stay: true });
     return r;
   }

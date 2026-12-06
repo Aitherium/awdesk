@@ -2402,6 +2402,27 @@
       // Only show the fairy option-list banner when options were not already rendered
       // with inline consequences (e.g. credential cards or custom A2UI surfaces).
       streamFairy(inlineCons ? "" : v.fairy);
+      if (!v.credential) {
+        const chatRow = document.createElement("div");
+        chatRow.style.cssText = "display:flex;gap:6px;width:100%;margin-top:6px;";
+        const chatInp = document.createElement("input");
+        chatInp.type = "text";
+        chatInp.autocomplete = "off";
+        chatInp.placeholder = "Ask Aither or reply about this card… (Enter)";
+        chatInp.style.cssText = "flex:1;min-width:0;padding:7px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:#07090f;color:#f1f5f9;font:12px var(--font-sans,system-ui);outline:none;";
+        const sendChat = async () => {
+          const msg = String(chatInp.value || "").trim();
+          chatInp.value = "";
+          await api.nudgeAct("chat", msg);
+        };
+        const chatBtn = button("Ask", "primary", sendChat, "Send directly to the existing Aither card chat");
+        chatBtn.style.cssText = "flex:none;padding:7px 12px;border-radius:8px;font-size:12px;white-space:nowrap;";
+        chatInp.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") { ev.preventDefault(); void sendChat(); }
+        });
+        chatRow.append(chatInp, chatBtn);
+        actsEl.append(chatRow);
+      }
       const links = document.createElement("div");
       links.id = "n-links";
       for (const l of Array.isArray(v.links) ? v.links : []) {
