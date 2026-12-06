@@ -66,34 +66,84 @@
   #status { min-height: 1.5em; font-size: 13px; color: #A3B1C6; }
   #status.ok { color: #3FB950; }
   #status.err { color: #F87171; }
+  .code-pill {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 14px; border-radius: 10px;
+    background: #07080B; border: 1px solid rgba(0, 229, 255, 0.45);
+  }
+  .code-pill.on { display: flex; }
+  .code-val {
+    font: 700 20px/1 var(--font-mono, "JetBrains Mono", Consolas, monospace);
+    letter-spacing: 0.16em; color: #00E5FF;
+  }
+  .code-hint { font-size: 12px; color: #A3B1C6; }
+  details {
+    margin-top: 2px; padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+  }
+  summary {
+    cursor: pointer; font-size: 12.5px; color: #8A9BB3; list-style: none; user-select: none;
+  }
+  summary:hover { color: #EDEFF5; }
+  .legacy { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 </style>
 </head>
 <body>
 <main>
   <h1>Connect this computer</h1>
-  <p>Join your Aither workspace so this computer can lend memory to your models while it is idle and plugged in.</p>
-  <ol>
-    <li>On aitherium.com, open Family, then "Make this computer a fleet node".</li>
-    <li>Type the 8-character code here, or press "Open Aither Desktop" on that page.</li>
-  </ol>
+  <p>Sign in with RFC 8628 Device Flow so this computer connects to your Aitherium workspace cleanly without typing passwords or manual codes.</p>
   <div class="row">
-    <input id="code" maxlength="16" autocomplete="off" spellcheck="false" placeholder="ABCD2345" aria-label="Code from aitherium.com" />
-    <button id="go" class="primary">Connect</button>
-  </div>
-  <div class="row">
-    <button id="open">Get a code on aitherium.com</button>
+    <button id="deviceFlowBtn" class="primary" style="flex:1">Sign in with Device Flow</button>
     <button id="later">Not now</button>
   </div>
+  <div class="code-pill" id="flowPill">
+    <span class="code-hint">Approve in browser:</span>
+    <span class="code-val" id="flowCode">----</span>
+  </div>
+  <div class="row">
+    <button id="open">Open aitherium.com/auth/device</button>
+  </div>
   <div id="status" role="status"></div>
+  <details id="legacyWrap">
+    <summary>Manual pairing code (legacy Family fleet fallback) ▸</summary>
+    <div class="legacy">
+      <div class="row">
+        <input id="code" maxlength="16" autocomplete="off" spellcheck="false" placeholder="ABCD2345" aria-label="Manual pairing code" />
+        <button id="go" class="primary">Connect</button>
+      </div>
+    </div>
+  </details>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
   const status = (text, cls) => { $("status").textContent = text; $("status").className = cls || ""; };
   const valid = () => /^[A-Z0-9]{6,16}$/.test($("code").value.trim().toUpperCase());
   const refresh = () => { $("go").disabled = !valid(); };
+
+  window.deskConnect.onFlowCode?.((info) => {
+    if (info && info.userCode) {
+      $("flowCode").textContent = info.userCode;
+      $("flowPill").classList.add("on");
+      status("Approve the code in your browser to finish connecting…");
+    }
+  });
+
+  $("deviceFlowBtn").onclick = async () => {
+    $("deviceFlowBtn").disabled = true;
+    status("Starting RFC 8628 Device Flow…");
+    const r = await window.deskConnect.startDeviceFlow();
+    if (r && r.ok) {
+      status("Connected as " + (r.deviceId || "your account") + ". Closing…", "ok");
+      setTimeout(() => window.close(), 1800);
+    } else {
+      status((r && r.error) || "Could not complete Device Flow sign-in.", "err");
+      $("deviceFlowBtn").disabled = false;
+    }
+  };
+
   $("code").addEventListener("input", refresh);
   $("code").addEventListener("keydown", (e) => { if (e.key === "Enter" && valid()) $("go").click(); });
-  $("open").onclick = () => window.deskConnect.openPage();
+  $("open").onclick = () => window.deskConnect.openPage("device");
   $("later").onclick = () => window.close();
   $("go").onclick = async () => {
     $("go").disabled = true;
@@ -103,10 +153,12 @@
     else { status(r && r.status === 400 ? "That code expired or was used. Get a new one." : "Could not connect" + (r && r.status ? " (" + r.status + ")" : "") + ".", "err"); refresh(); }
   };
   window.deskConnect.state().then((st) => {
-    if (st && st.deviceId) status("Already connected as " + st.deviceId + ".", "ok");
+    if (st && st.deviceId) {
+      status("Already connected as " + st.deviceId + (st.source ? " (" + st.source + ")" : "") + ".", "ok");
+    }
   });
   refresh();
-  $("code").focus();
+  $("deviceFlowBtn").focus();
 </script>
 </body>
 </html>
