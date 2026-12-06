@@ -298,6 +298,19 @@ function alive(win) {
   return Boolean(win && !win.isDestroyed());
 }
 
+/**
+ * Headless bridge-only mode (`AWDESK_DISABLE_ORB=1`): used on awnix Linux desktops
+ * where `awnix-fairy-voice.service` owns the fairy UI, so Electron awdesk keeps its
+ * local bridge (`:47931`) alive without ever creating or showing the legacy golden orb,
+ * swarm, bubble, or amber whisper windows.
+ */
+function isOrbDisabled(env = process.env) {
+  const raw = env && env.AWDESK_DISABLE_ORB;
+  if (raw == null) return false;
+  const s = String(raw).trim().toLowerCase();
+  return s === "1" || s === "true" || s === "yes" || s === "on";
+}
+
 // ── persisted state ─────────────────────────────────────────────────────────
 
 function stateFile() {
@@ -318,6 +331,7 @@ function loadState() {
 }
 
 function saveState() {
+  if (isOrbDisabled()) return;
   try {
     const file = stateFile();
     const tmp = `${file}.${process.pid}.tmp`;
@@ -695,6 +709,7 @@ function setOrbCenter(point) {
 }
 
 function orbVisible() {
+  if (isOrbDisabled()) return false;
   // The display mode can take the orb disc down while leaving the cluster up: `both`
   // and `swarm` are avatar + cluster, and `avatar` is the VRM alone (owner 2026-11-20).
   const mk = displayMode.layers(display.mode);
@@ -734,6 +749,7 @@ function sendPanel() {
 }
 
 function ensureOrb() {
+  if (isOrbDisabled()) return null;
   if (alive(orbWindow)) return orbWindow;
   const { BrowserWindow, screen } = electron();
   let area = { x: 0, y: 0, width: 1920, height: 1080 };
@@ -772,6 +788,7 @@ function ensureOrb() {
 }
 
 function ensureBubble() {
+  if (isOrbDisabled()) return null;
   if (alive(bubbleWindow)) return bubbleWindow;
   const { BrowserWindow } = electron();
   bubbleWindow = new BrowserWindow({
@@ -831,6 +848,7 @@ function ensureBubble() {
  * the orb disc still takes its own presses.
  */
 function ensureSwarm() {
+  if (isOrbDisabled()) return null;
   if (alive(swarmWindow)) return swarmWindow;
   const { BrowserWindow } = electron();
   swarmWindow = new BrowserWindow({
@@ -914,6 +932,7 @@ function raiseOrbOverSwarm() {
 
 /** Show, size, follow or hide the swarm for the current companions. */
 function placeSwarm(companions = swarmCompanions, { raise = false } = {}) {
+  if (isOrbDisabled()) return;
   const list = Array.isArray(companions) ? companions : [];
   // The cluster is ON (owner 2026-11-16, overriding 2026-11-13's "don't show a swarm":
   // "the cluster of fairies should grow with agents and decisions queued"); orb.json
@@ -1797,6 +1816,7 @@ function swarmViewOp(req = {}) {
 
 /** The trail/tether overlay. Transparent, click-through, never focused. */
 function ensureVeil() {
+  if (isOrbDisabled()) return null;
   if (alive(veilWindow)) return veilWindow;
   const { BrowserWindow } = electron();
   veilWindow = new BrowserWindow({
@@ -2123,6 +2143,12 @@ function hideVeil({ force = false } = {}) {
 // ── visibility ──────────────────────────────────────────────────────────────
 
 function showOrb({ auto = false } = {}) {
+  if (isOrbDisabled()) {
+    suppressed = true;
+    autoSurfaced = false;
+    state.visible = false;
+    return { ok: false, visible: false, disabled: true, error: "orb disabled by AWDESK_DISABLE_ORB" };
+  }
   lastOrbActivityAt = Date.now();
   lastOrbPos = null;
   if (!auto) { autoSurfaced = false; ownerHidIds = null; state.ownerHid = false; state.ownerHidIds = []; }
@@ -2169,6 +2195,9 @@ function showOrb({ auto = false } = {}) {
  * Clears stand-down, owner-hide, and minimized-attach locks so fairies are NEVER stuck invisible.
  */
 function summonFairies({ at = null, swarm = true } = {}) {
+  if (isOrbDisabled()) {
+    return { ok: false, visible: false, swarm: false, companions: 0, disabled: true, error: "orb disabled by AWDESK_DISABLE_ORB" };
+  }
   lastSummonedAt = Date.now();
   stoodDownForAvatar = false;
   suppressed = false;
@@ -2319,6 +2348,7 @@ function syncBubble() {
 }
 
 function openBubble({ focus = false } = {}) {
+  if (isOrbDisabled()) return { ok: false, visible: false, disabled: true };
   showOrb();
   // ONE surface (owner 2026-11-20): while the body is up it carries the cards, so no
   // floating ask panel may pop where the fairy used to rest. (showOrb already refuses
@@ -3143,6 +3173,7 @@ function restoreAfterRing(back) {
  * the ring is on screen; the returned promise never rejects.
  */
 async function openRing({ at = null, hold = false, onDone = null, page = 0, fly = true, pages = null } = {}) {
+  if (isOrbDisabled()) return { ok: false, disabled: true, reason: "orb disabled by AWDESK_DISABLE_ORB" };
   const api = ringOpener;
   const openFn = typeof api === "function" ? api
     : (api && typeof api.openRadial === "function" ? (o) => api.openRadial(o) : null);
@@ -4458,6 +4489,7 @@ function sendBadge() {
 function setAttentionCards(cards, allOpen = null) {
   attentionCards = Array.isArray(cards) ? cards.filter((c) => c && typeof c.id === "string") : [];
   attentionOpen = Array.isArray(allOpen) ? allOpen : null;
+  if (isOrbDisabled()) return { ok: true, count: attentionCards.length, disabled: true };
   const ids = new Set(attentionCards.map((c) => c.id));
   const before = Object.keys(attentionMems).length;
   attentionMems = fairyAttention.pruneMems(attentionMems, ids);
@@ -4563,7 +4595,7 @@ function setClusterSessions(sources, { ok = true } = {}) {
  * the owner showed it himself meanwhile. Grown into the avatar: the body carries it.
  */
 function surfaceForCards() {
-  if (quitting || expanded) return;
+  if (isOrbDisabled() || quitting || expanded) return;
   // both/swarm show the cluster itself, beside the avatar: there is no orb disc to
   // bring up, and surfacing one would break the mode's layout (owner 2026-11-20).
   if (display.mode === "both" || display.mode === "swarm") return;
@@ -4838,6 +4870,7 @@ function peekCard(id, { explicit = false } = {}) {
  * an id that is gone falls back to the same agent's newest open card.
  */
 function openFairyCard(id, agent = "") {
+  if (isOrbDisabled()) return { ok: false, disabled: true, reason: "orb disabled by AWDESK_DISABLE_ORB" };
   let card = attentionCards.find((c) => c && c.id === String(id || ""));
   if (!card && agent) {
     const key = agentFairy.crewKey(agent);
@@ -4873,6 +4906,7 @@ function stopAttention() {
 /** Does the fairy carry the cards right now? Only while it is meant to be on screen
  *  and its loop runs -- hidden, the awask window comes back (fail toward visible). */
 function ownsAttention() {
+  if (isOrbDisabled()) return false;
   if (display.mode === "avatar") return false; // no cluster on an avatar-only desk
   return Boolean(attentionTimer && !quitting && state.visible && alive(orbWindow));
 }
@@ -4886,6 +4920,7 @@ function ownsAttention() {
  * fairies"). The cluster turned off (orb.json cluster:false) gives the claim back.
  */
 function carriesCards() {
+  if (isOrbDisabled()) return false;
   if (display.mode === "avatar") return false; // the one cluster is off in avatar mode
   if (stoodDownForAvatar) return false;
   if (!state.visible && state.ownerHid) return false;
@@ -4916,6 +4951,7 @@ async function fullScreenNow() {
 
 /** One judgement: maybe start a nudge. Returns the plan (for tests and the bridge). */
 async function attentionTick() {
+  if (isOrbDisabled()) return { act: "none", reason: "orb disabled" };
   if (attentionTicking || quitting || !alive(orbWindow)) return { act: "none", reason: "not ready" };
   attentionTicking = true;
   try {
@@ -4998,6 +5034,7 @@ function cardWindowSize(area = null) {
 }
 
 function ensureNudge() {
+  if (isOrbDisabled()) return null;
   if (alive(nudgeWindow)) return nudgeWindow;
   const { BrowserWindow } = electron();
   const size = cardWindowSize();
@@ -5062,7 +5099,7 @@ function cancelNudgeHide() {
 }
 
 function showWhisper() {
-  if (!nudging) return;
+  if (isOrbDisabled() || !nudging) return;
   cancelNudgeHide();
   const win = ensureNudge();
   const at = nudging.whisperAt || { x: 0, y: 0 };
@@ -6621,6 +6658,7 @@ function companionAction(id, { target = "fairy" } = {}) {
 
 /** The one-line hover tooltip. null/"" hides it. Never focused, never clicked. */
 function showTip(text, point) {
+  if (isOrbDisabled()) return;
   // A fairy's full tooltip is several lines (fairy-control.detailLines); every other tip is one.
   const multi = String(text || "").includes("\n");
   const line = multi ? String(text).slice(0, 420) : String(text || "").slice(0, fairyMenu.TIP_MAX + 1);
@@ -6927,6 +6965,12 @@ function ensureOps() {
 
 /** Start the orb once: load its spot, build the window, wire the channels. */
 function startOrb(opts = {}) {
+  if (isOrbDisabled()) {
+    suppressed = true;
+    autoSurfaced = false;
+    state.visible = false;
+    return { ok: true, visible: false, disabled: true };
+  }
   if (opts.capture) captureImpl = opts.capture;
   if (opts.askVision) askVisionImpl = opts.askVision;
   if (opts.speak) speakImpl = opts.speak;
@@ -7137,7 +7181,7 @@ async function askImage(imagePath, prompt, question) {
 }
 
 module.exports = {
-  ORB_SIZE, BUBBLE_SIZE, TICK_MS, REGION_WAIT_MS,
+  ORB_SIZE, BUBBLE_SIZE, TICK_MS, REGION_WAIT_MS, isOrbDisabled,
   startOrb, stopOrb, run, hoverGuard: () => hoverGuardImpl, ensureIpc, showOrb, summonFairies, hideOrb, toggleOrb, openBubble, setAttention,
   // attention: the fairy carries the cards (fairy-attention.cjs)
   NUDGE_SIZE, setAttentionCards, attentionTick, ownsAttention, carriesCards, nudgeAct, endNudge, isNudgeHovered,
