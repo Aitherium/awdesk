@@ -7803,10 +7803,10 @@ function startPhoneLink() {
     onUpgrade: (req, socket, head, ctx) => phoneStream.handleUpgrade(req, socket, head, ctx),
     onChange: () => { syncPhoneMesh(); if (tray) refreshTrayMenu(); void panel.refreshPhonePanel(); },
   });
-  // Direct LAN + Tailscale + Tunnel listener on 0.0.0.0:47938 whenever any phone is paired OR
-  // a QR pairing code is active. Strictly authenticated by Ed25519 X-Aither-Device-Hello (or
-  // one-time QR pair code + Ed25519). Zero mDNS, works across firewalls and routers.
-  const { meshAddressOf, lanAddressesOf } = require("./phone-link.cjs");
+  // Phone Link listener on 127.0.0.1:47938 by default (opt-in LAN/tailnet via
+  // AWDESK_PHONE_LINK_LAN=1, AWDESK_PHONE_LINK_TAILSCALE=1, or AWDESK_PHONE_LINK_BIND_HOST).
+  // Strictly authenticated by request-bound Ed25519 X-Aither-Device-Hello.
+  const { meshAddressOf, lanAddressesOf, resolveMeshListenHost } = require("./phone-link.cjs");
   let meshBusy = false;
   function syncPhoneMesh() {
     if (meshBusy) return;
@@ -7814,15 +7814,16 @@ function startPhoneLink() {
     const ifaces = require("node:os").networkInterfaces();
     const tailscaleAddr = disabled ? null : meshAddressOf(ifaces);
     const lanAddrs = disabled ? [] : lanAddressesOf(ifaces);
-    const hasNet = Boolean(tailscaleAddr || lanAddrs.length);
-    const want = hasNet && Boolean(Object.keys(phoneLink.pinned()).length || phoneLink.pairCodeStatus());
+    const listenHost = resolveMeshListenHost(process.env, { tailscaleAddr });
+    const hasNet = listenHost === "127.0.0.1" || Boolean(tailscaleAddr || lanAddrs.length);
+    const want = !disabled && hasNet && Boolean(Object.keys(phoneLink.pinned()).length || phoneLink.pairCodeStatus());
     const have = phoneLink.meshAddress();
     if (have && !want) phoneLink.closeMesh();
     else if (want && !have) {
       meshBusy = true;
-      const listenHost = "0.0.0.0";
-      phoneLink.openMesh(listenHost, MESH_PORT, { advertiseHost: tailscaleAddr || lanAddrs[0] || "127.0.0.1" })
-        .catch((e) => console.warn(`[desk] phone link: no LAN/mesh listener on ${listenHost}:${MESH_PORT}: ${e?.message || e}`))
+      const advertiseHost = listenHost === "127.0.0.1" ? "127.0.0.1" : (tailscaleAddr || lanAddrs[0] || "127.0.0.1");
+      phoneLink.openMesh(listenHost, MESH_PORT, { advertiseHost })
+        .catch((e) => console.warn(`[desk] phone link: no listener on ${listenHost}:${MESH_PORT}: ${e?.message || e}`))
         .finally(() => { meshBusy = false; void panel.refreshPhonePanel(); });
     }
   }

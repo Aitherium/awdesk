@@ -32,10 +32,13 @@ const HELLO_DOMAIN = "aither-kvholder-hello/1";
 const CLOCK_SKEW_S = 120;
 const DEVICE_ID = /^[A-Za-z0-9._:-]{1,96}$/;
 const PUB_HEX = /^[0-9a-f]{64}$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 const NONCE = /^[A-Za-z0-9_-]{8,64}$/;
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
 const MAX_BODY = 64 * 1024;
+const MAX_PREAUTH_BODY = 64 * 1024;
 const MAX_FILE_BODY = 24 * 1024 * 1024;
+const SHA256_EMPTY = nodeCrypto.createHash("sha256").update(Buffer.alloc(0)).digest("hex");
 const RECHECK_MS = 10 * 60_000;
 const LOOKUP_TTL_MS = 60_000;
 /** The desk link on the tailnet (the phone's cable port + 1). */
@@ -64,8 +67,36 @@ function audienceOf(deskId) {
   return `desk-link:${deskId}`.toLowerCase();
 }
 
-function helloMessage(relay, deviceId, ts, nonce) {
-  return Buffer.from([HELLO_DOMAIN, String(relay).toLowerCase(), deviceId, String(ts), nonce].join("\n"));
+function bodySha256Hex(rawBody) {
+  if (rawBody === undefined || rawBody === null || rawBody.length === 0) return SHA256_EMPTY;
+  const buf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody), "utf8");
+  return nodeCrypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function helloMessage(relay, deviceId, ts, nonce, method, route, bodyHash) {
+  const fields = [HELLO_DOMAIN, String(relay).toLowerCase(), deviceId, String(ts), nonce];
+  if (method !== undefined || route !== undefined || bodyHash !== undefined) {
+    fields.push(
+      String(method || "GET").toUpperCase(),
+      String(route || "/"),
+      String(bodyHash || SHA256_EMPTY).toLowerCase(),
+    );
+  }
+  return Buffer.from(fields.join("\n"));
+}
+
+/**
+ * Resolve the Phone Link mesh bind host.
+ * Defaults strictly to 127.0.0.1 (loopback-only) to prevent cleartext LAN exposure.
+ * LAN/mesh binding requires explicit opt-in via AWDESK_PHONE_LINK_BIND_HOST or
+ * AWDESK_PHONE_LINK_LAN=1 (or AWDESK_PHONE_LINK_TAILSCALE=1 for Tailscale IP).
+ */
+function resolveMeshListenHost(env = process.env, { tailscaleAddr = null } = {}) {
+  const explicit = String((env && env.AWDESK_PHONE_LINK_BIND_HOST) || "").trim();
+  if (explicit) return explicit;
+  if (env && env.AWDESK_PHONE_LINK_LAN === "1") return "0.0.0.0";
+  if (env && env.AWDESK_PHONE_LINK_TAILSCALE === "1" && tailscaleAddr) return tailscaleAddr;
+  return "127.0.0.1";
 }
 
 function verifySig(pubHex, msg, sigB64) {
@@ -88,6 +119,9 @@ function parseHelloHeader(value) {
     if (!h || typeof h !== "object" || h.auth !== "device") return null;
     if (!DEVICE_ID.test(String(h.device_id || "")) || !NONCE.test(String(h.nonce || ""))) return null;
     if (!Number.isInteger(h.ts) || typeof h.sig !== "string" || typeof h.relay !== "string") return null;
+    if (h.body_sha256 !== undefined && (typeof h.body_sha256 !== "string" || !SHA256_HEX.test(h.body_sha256.toLowerCase()))) {
+      return null;
+    }
     return h;
   } catch {
     return null;
@@ -216,11 +250,25 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
   }
 
   /** Who signed this request: {deviceId, pinned} or {error, status}. */
-  async function authenticate(header) {
+  async function authenticate(header, reqCtx = {}) {
     const h = parseHelloHeader(header);
     if (!h) return { status: 401, error: "a signed device hello is required" };
     if (String(h.relay).toLowerCase() !== audienceOf(deskId())) return { status: 401, error: "hello is for another desk" };
     if (Math.abs(now() / 1000 - h.ts) > CLOCK_SKEW_S) return { status: 401, error: "phone clock is off (or the hello is old)" };
+    const method = String((reqCtx && reqCtx.method) || "").toUpperCase();
+    const route = String((reqCtx && reqCtx.route) || "");
+    if (!method || !route) {
+      return { status: 401, error: "request method and path are required for signature verification" };
+    }
+    const bodyHash = reqCtx.bodyHash !== undefined
+      ? String(reqCtx.bodyHash).toLowerCase()
+      : bodySha256Hex(reqCtx.rawBody);
+    if (!SHA256_HEX.test(bodyHash)) {
+      return { status: 401, error: "invalid request body digest" };
+    }
+    if (h.body_sha256 && h.body_sha256.toLowerCase() !== bodyHash) {
+      return { status: 401, error: "body digest mismatch" };
+    }
     const id = h.device_id;
     const pinned = pins.get(id);
     let pub = pinned ? pinned.pub : "";
@@ -250,7 +298,9 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
         return { status: 403, error: `cannot confirm this phone is enrolled (${e.error || "identity unreachable"}); link it once while online` };
       }
     }
-    if (!verifySig(pub, helloMessage(h.relay, id, h.ts, h.nonce), h.sig)) return { status: 401, error: "bad device signature" };
+    if (!verifySig(pub, helloMessage(h.relay, id, h.ts, h.nonce, method, route, bodyHash), h.sig)) {
+      return { status: 401, error: "bad device signature" };
+    }
     if (!rememberNonce(h.nonce)) return { status: 401, error: "replayed hello" };
     const still = pins.get(id);
     return { deviceId: id, pub, pinned: Boolean(still && still.pub === pub) };
@@ -279,7 +329,9 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
   async function handle(ctx, req, res) {
     const transport = ctx.kind === "cable" ? "cable" : req.headers["x-aither-via"] === "tunnel" ? "remote" : "mesh";
     const send = (status, body) => {
-      res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-aither-transport": transport });
+      const hdrs = { "content-type": "application/json", "cache-control": "no-store", "x-aither-transport": transport };
+      if (status === 413) hdrs.connection = "close";
+      res.writeHead(status, hdrs);
       res.end(JSON.stringify(body));
     };
     // The app's native bridge sends no Origin. A web page on the phone that found this
@@ -295,15 +347,57 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
     if (req.method !== "POST" || !["/link/hello", "/link/pair-qr", "/link/do", "/link/revoke"].includes(route)) {
       return send(404, { error: "not a desk link route" });
     }
-    const limit = route === "/link/do" ? MAX_FILE_BODY : MAX_BODY;
+    const helloHdr = req.headers["x-aither-device-hello"];
+    const parsedHello = parseHelloHeader(helloHdr);
+    const contentLength = Number(req.headers["content-length"] || 0);
+    let who;
+    let rawBody;
+
+    // Two-phase body buffering & Ed25519 request-bound verification:
+    // 1. If the signed hello header declares body_sha256, authenticate BEFORE
+    //    reading the body (0 bytes pre-auth) so pinned /link/do uploads may
+    //    stream up to MAX_FILE_BODY (24 MB) and verify sha256(rawBody) after.
+    // 2. Otherwise, cap pre-auth body buffering strictly to MAX_PREAUTH_BODY
+    //    (64 KB) before verifying the Ed25519 signature over method+route+sha256(rawBody).
+    if (parsedHello && parsedHello.body_sha256) {
+      const declaredHash = parsedHello.body_sha256.toLowerCase();
+      who = await authenticate(helloHdr, { method: req.method, route, bodyHash: declaredHash });
+      if (who.error) return send(who.status, { error: who.error });
+      const postAuthLimit = (route === "/link/do" && who.pinned) ? MAX_FILE_BODY : MAX_BODY;
+      if (Number.isFinite(contentLength) && contentLength > postAuthLimit) {
+        return send(413, { error: "body too large" });
+      }
+      try {
+        rawBody = await readRaw(req, postAuthLimit);
+      } catch (e) {
+        return send(e.status || 400, { error: e.message });
+      }
+      const actualHash = bodySha256Hex(rawBody);
+      if (!nodeCrypto.timingSafeEqual(Buffer.from(actualHash, "hex"), Buffer.from(declaredHash, "hex"))) {
+        return send(401, { error: "body digest mismatch" });
+      }
+    } else {
+      if (Number.isFinite(contentLength) && contentLength > MAX_PREAUTH_BODY) {
+        return send(413, { error: "body too large" });
+      }
+      if (!parsedHello) {
+        return send(401, { error: "a signed device hello is required" });
+      }
+      try {
+        rawBody = await readRaw(req, MAX_PREAUTH_BODY);
+      } catch (e) {
+        return send(e.status || 400, { error: e.message });
+      }
+      who = await authenticate(helloHdr, { method: req.method, route, rawBody });
+      if (who.error) return send(who.status, { error: who.error });
+    }
+
     let body;
     try {
-      body = await readJson(req, limit);
+      body = parseJsonBuffer(rawBody);
     } catch (e) {
       return send(e.status || 400, { error: e.message });
     }
-    const who = await authenticate(req.headers["x-aither-device-hello"]);
-    if (who.error) return send(who.status, { error: who.error });
     if (entry && entry.deviceId && entry.deviceId !== who.deviceId) {
       return send(409, { error: "another phone is linked on this cable" });
     }
@@ -400,26 +494,33 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
         const p = pins.get(deviceId);
         return (p && p.model) || "Phone";
       };
-      Promise.resolve(onUpgrade(req, socket, head, { transport, authenticate, modelFor })).catch(() => {
+      const upgradeRoute = String(req.url || "").split("?")[0];
+      const upgradeMethod = String(req.method || "GET").toUpperCase();
+      const authForUpgrade = (hdr, reqCtx) => authenticate(
+        hdr,
+        reqCtx || { method: upgradeMethod, route: upgradeRoute, bodyHash: SHA256_EMPTY },
+      );
+      Promise.resolve(onUpgrade(req, socket, head, { transport, authenticate: authForUpgrade, modelFor })).catch(() => {
         try { socket.destroy(); } catch { /* gone */ }
       });
     });
   }
 
   /**
-   * The desk on LAN + mesh (0.0.0.0 or tailnet address, MESH_PORT): reachable from a phone on
-   * Wi-Fi/LAN, Tailscale, and the Aither tunnel's proxy. Approved phones + one-time QR pair only.
+   * The desk mesh listener (defaults to 127.0.0.1, opt-in LAN/tailnet via env).
+   * Approved phones + one-time QR pair only.
    */
-  function openMesh(host, port = MESH_PORT, { advertiseHost = "" } = {}) {
+  function openMesh(host = "127.0.0.1", port = MESH_PORT, { advertiseHost = "" } = {}) {
     if (mesh) return Promise.resolve(mesh.port);
+    const bindHost = host || "127.0.0.1";
     const server = http.createServer((req, res) => {
       handle({ kind: "mesh" }, req, res).catch(() => { try { res.writeHead(500); res.end(); } catch { /* gone */ } });
     });
     attachUpgrade(server, "mesh");
     return new Promise((resolve, reject) => {
       server.once("error", reject);
-      server.listen(port, host, () => {
-        mesh = { server, host, advertiseHost: advertiseHost || host, port: server.address().port };
+      server.listen(port, bindHost, () => {
+        mesh = { server, host: bindHost, advertiseHost: advertiseHost || bindHost, port: server.address().port };
         onChange();
         resolve(mesh.port);
       });
@@ -484,28 +585,47 @@ function createPhoneLink({ dataDir, deskId, deskName = "", enrollment, approve, 
   };
 }
 
-function readJson(req, limit) {
+function readRaw(req, limit) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      req.pause();
+      reject(err);
+    };
     req.on("data", (c) => {
+      if (settled) return;
       size += c.length;
       if (size > limit) {
         const e = new Error("body too large");
         e.status = 413;
-        reject(e);
-        req.destroy();
+        fail(e);
         return;
       }
       chunks.push(c);
     });
     req.on("end", () => {
-      const text = Buffer.concat(chunks).toString("utf8");
-      if (!text) return resolve({});
-      try { resolve(JSON.parse(text)); } catch { const e = new Error("body is not JSON"); e.status = 400; reject(e); }
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
     });
-    req.on("error", reject);
+    req.on("error", fail);
   });
+}
+
+function parseJsonBuffer(buf) {
+  const text = Buffer.isBuffer(buf) ? buf.toString("utf8") : String(buf || "");
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    const e = new Error("body is not JSON");
+    e.status = 400;
+    throw e;
+  }
 }
 
 /**
@@ -582,6 +702,8 @@ function trayItems(phones, links, { use, unlink, forget }) {
 }
 
 module.exports = {
-  ACTIONS, IDLE_MS, MESH_PORT, lanAddressesOf, meshAddressOf, trayItems, CLOCK_SKEW_S, HELLO_DOMAIN, PinStore, adkEnrollment, audienceOf, createFileShelf,
+  ACTIONS, IDLE_MS, MAX_BODY, MAX_FILE_BODY, MAX_PREAUTH_BODY, MESH_PORT, SHA256_EMPTY,
+  lanAddressesOf, meshAddressOf, resolveMeshListenHost, trayItems, CLOCK_SKEW_S, HELLO_DOMAIN,
+  PinStore, adkEnrollment, audienceOf, bodySha256Hex, createFileShelf,
   createPhoneLink, helloMessage, parseHelloHeader, safeFileName, verifySig,
 };
