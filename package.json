@@ -193,11 +193,11 @@
           "to": "native/windows/DeskMouseHook.cs"
         },
         {
-          "from": "../standalone/bootc/aither-setup.py",
+          "from": "vendor/aither-setup/aither-setup.py",
           "to": "aither-setup/aither-setup.py"
         },
         {
-          "from": "../standalone/bootc/aither-setup.json",
+          "from": "vendor/aither-setup/aither-setup.json",
           "to": "aither-setup/aither-setup.json"
         }
       ]

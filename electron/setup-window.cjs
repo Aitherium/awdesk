@@ -45,6 +45,7 @@ function execFileP(file, args, opts = {}) {
 function engineSource() {
   const candidates = [
     process.resourcesPath && path.join(process.resourcesPath, "aither-setup"),
+    path.join(__dirname, "..", "vendor", "aither-setup"),
     path.join(__dirname, "..", "..", "standalone", "bootc"),
   ].filter(Boolean);
   for (const dir of candidates) {
