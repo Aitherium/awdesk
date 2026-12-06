@@ -10,21 +10,62 @@
      here, or presses "Open Aither Desktop" there, which lands in the same place. -->
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--panel); color: var(--fg); font: 14px/1.5 var(--font-sans); }
-  main { padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; }
-  h1 { font-size: 18px; margin: 0; }
-  p { margin: 0; color: var(--muted); }
-  ol { margin: 0; padding-left: 20px; color: var(--muted); }
+  html, body {
+    margin: 0; height: 100%;
+    background: #07080B; color: #EDEFF5;
+    font: 14px/1.5 var(--font-sans, "Inter", "Segoe UI Variable Text", system-ui, sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  body { display: flex; padding: 14px; }
+  main {
+    flex: 1; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px;
+    background: #0C0E13;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+  h1 { font-size: 18px; font-weight: 700; margin: 0; color: #F8FAFC; letter-spacing: -0.01em; }
+  p { margin: 0; color: #A3B1C6; }
+  ol { margin: 0; padding-left: 20px; color: #A3B1C6; display: flex; flex-direction: column; gap: 4px; }
   .row { display: flex; gap: 8px; }
-  input { flex: 1; font: 600 20px/1 var(--font-mono, monospace); letter-spacing: .18em; text-transform: uppercase;
-    padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--btn); color: var(--fg); }
-  button { font: inherit; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--btn);
-    color: var(--fg); cursor: pointer; }
-  button.primary { background: var(--brand, var(--agent-purple)); border-color: transparent; color: #fff; }
-  button:disabled { opacity: .5; cursor: default; }
-  #status { min-height: 1.5em; }
-  #status.ok { color: var(--success, #3fb950); }
-  #status.err { color: var(--destructive); }
+  input {
+    flex: 1; font: 600 20px/1 var(--font-mono, "JetBrains Mono", Consolas, monospace);
+    letter-spacing: .18em; text-transform: uppercase;
+    padding: 10px 12px; border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: #07080B; color: #EDEFF5; outline: none;
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+  input::placeholder { color: #475569; }
+  input:focus {
+    border-color: rgba(0, 229, 255, 0.45);
+    box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.16);
+  }
+  button {
+    font: 600 13.5px/1.2 var(--font-sans, "Inter", system-ui, sans-serif);
+    padding: 10px 14px; border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: #141820; color: #EDEFF5; cursor: pointer;
+    transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  }
+  button:hover:not(:disabled) {
+    background: #1B2230; border-color: rgba(255, 255, 255, 0.24); color: #FFFFFF;
+  }
+  button.primary {
+    background: #00E5FF; border-color: #00E5FF;
+    color: #07080B; font-weight: 700;
+  }
+  button.primary:hover:not(:disabled) {
+    background: #33ECFF; border-color: #33ECFF; color: #07080B;
+  }
+  button:disabled,
+  button.primary:disabled {
+    background: #1E293B; border-color: rgba(255, 255, 255, 0.08);
+    color: #64748B; opacity: 1; cursor: default;
+  }
+  #status { min-height: 1.5em; font-size: 13px; color: #A3B1C6; }
+  #status.ok { color: #3FB950; }
+  #status.err { color: #F87171; }
 </style>
 </head>
 <body>

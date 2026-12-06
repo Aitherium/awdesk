@@ -42,6 +42,7 @@ function createDeviceConnect({ BrowserWindow, ipcMain, shell, runtime, dataDir }
       height: 430,
       resizable: false,
       title: "Connect this computer",
+      backgroundColor: "#0C0E13",
       autoHideMenuBar: true,
       webPreferences: {
         preload: path.join(__dirname, "device-connect-preload.cjs"),
