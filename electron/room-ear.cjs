@@ -25,6 +25,7 @@ function createRoomEar({
   log = () => {},
 } = {}) {
   let sock = null;
+  let hbTimer = null;
   const peers = new Map();
 
   function start() {
@@ -50,8 +51,12 @@ function createRoomEar({
       });
       s.bind(port, () => {
         try { s.setBroadcast(true); } catch { /* ignore */ }
+        broadcast(false, -60);
       });
       sock = s;
+      // Broadcast idle_s presence every 1.5s so laptops in the room know which machine the owner is actively using.
+      hbTimer = setInterval(() => broadcast(false, -60), 1500);
+      if (hbTimer.unref) hbTimer.unref();
       return { ok: true, port, node };
     } catch (err) {
       return { ok: false, error: String((err && err.message) || err) };
@@ -105,6 +110,7 @@ function createRoomEar({
   }
 
   function stop() {
+    if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
     if (!sock) return;
     try { sock.close(); } catch { /* ignore */ }
     sock = null;
