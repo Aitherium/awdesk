@@ -690,6 +690,21 @@ function handlers() {
       }
       return publicState(found.id);
     },
+    "ink:delete-selected": (event, id) => {
+      const found = senderEntry(event);
+      if (!found) return null;
+      const targetId = String(id || (modeState.grab && modeState.grab.id) || (modeState.view && modeState.view.hoverId) || "").trim();
+      if (!targetId) return publicState(found.id);
+      const doc = docFor(found.id);
+      const res = core.removeIds(doc, [targetId]);
+      if (res && res.removed && res.removed.length) {
+        setDoc(found.id, res.state);
+      }
+      if (modeState.grab) dispatch({ type: "middle-up" });
+      if (hoverDisplayId === found.id) hoverDisplayId = null;
+      broadcast();
+      return publicState(found.id);
+    },
     "ink:undo": (event) => {
       const found = senderEntry(event);
       if (!found) return null;

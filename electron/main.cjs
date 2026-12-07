@@ -8683,11 +8683,22 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         }
       }
     }
-    // Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell), awconnect Sidecar & Multi-Ring Fairy Radial
+    // Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell), awconnect Sidecar, Multi-Ring Fairy Radial & MMO Hotbar
     const encasingShortcuts = [
       ["CommandOrControl+Alt+Shift+A", () => { void encasingShell.toggleShell().then(() => refreshTrayMenu()); }],
       ["CommandOrControl+Alt+Shift+C", () => { void encasingShell.toggleRight("connect"); }],
       ["CommandOrControl+Alt+R", () => { void encasingShell.toggleRadial(); }],
+      ["CommandOrControl+Alt+A", () => { encasingShell.dispatchAction?.("agent.do"); }],
+      ["CommandOrControl+Alt+Shift+D", () => { encasingShell.dispatchAction?.("input.dictate"); }],
+      ["CommandOrControl+Alt+Shift+R", () => { encasingShell.dispatchAction?.("read.aloud"); }],
+      ["CommandOrControl+Alt+V", () => { encasingShell.dispatchAction?.("read.aloud"); }],
+      ["CommandOrControl+Alt+Shift+1", () => { encasingShell.dispatchAction?.("spirit.demiurge"); }],
+      ["CommandOrControl+Alt+Shift+2", () => { encasingShell.dispatchAction?.("app.aitherone"); }],
+      ["CommandOrControl+Alt+Shift+3", () => { encasingShell.dispatchAction?.("spirit.lyra"); }],
+      ["CommandOrControl+Alt+Shift+4", () => { encasingShell.dispatchAction?.("spirit.aither"); }],
+      ["CommandOrControl+Alt+Shift+5", () => { encasingShell.dispatchAction?.("inbox.open"); }],
+      ["CommandOrControl+Alt+Shift+6", () => { encasingShell.dispatchAction?.("spirit.iris"); }],
+      ["CommandOrControl+Alt+Shift+7", () => { encasingShell.dispatchAction?.("app.pulse"); }],
     ];
     for (const [chord, handler] of encasingShortcuts) {
       globalShortcut.register(chord, handler);

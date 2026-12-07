@@ -2051,8 +2051,8 @@ function createEncasingShell({
     return getState();
   }
 
-  async function closeShell() {
-    if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; notifyState(); return getState(); }
+  async function closeShell({ persist = true } = {}) {
+    if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; if (persist) notifyState(); return getState(); }
     active = false;
     await closeTopBars();
     if (leftWin && !leftWin.isDestroyed()) {
@@ -2065,7 +2065,7 @@ function createEncasingShell({
     if (appBar.isSupported()) {
       try { await appBar.setTaskbarAutoHide(false); } catch { /* ignore */ }
     }
-    notifyState();
+    if (persist) notifyState();
     return getState();
   }
 
@@ -2290,7 +2290,17 @@ function createEncasingShell({
 
   async function toggleShell() {
     if (linuxDelegate("awnix-shell-mode", ["toggle"])) { active = !active; notifyState(); return getState(); }
-    if (active || (leftWin && !leftWin.isDestroyed())) return closeShell();
+    if (active || (leftWin && !leftWin.isDestroyed())) {
+      const st = await closeShell();
+      try {
+        showBubble("AitherOS Shell hidden — press Ctrl+Alt+Shift+A to restore", 4000, {
+          title: "AitherOS Shell",
+          source: "encasing-shell",
+          persistent: false,
+        });
+      } catch { /* ignore */ }
+      return st;
+    }
     return openShell();
   }
 
@@ -2932,7 +2942,8 @@ function createEncasingShell({
   }
 
   async function shutdown() {
-    await closeShell();
+    // Preserve active=true in encasing-shell-state.json across graceful quit / relaunch.
+    await closeShell({ persist: false });
     if (hotbarWin && !hotbarWin.isDestroyed()) {
       hotbarWin.close();
       hotbarWin = null;
@@ -2970,6 +2981,7 @@ function createEncasingShell({
     openShell,
     closeShell,
     toggleShell,
+    dispatchAction,
     restoreSavedState,
     getState,
     toggleMinimizeLeft,
