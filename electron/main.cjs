@@ -302,6 +302,7 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
 let desktopRightHook = null;
 function ensureDesktopRightHook() {
   if (desktopRightHook) return desktopRightHook;
+  let lastNotifiedMouseMode = "";
   desktopRightHook = require("./desktop-right-hook.cjs").createDesktopRightHook({
     app,
     onRight: (point) => { void orbWindow.openRing({ at: point, hold: false }); },
@@ -309,12 +310,17 @@ function ensureDesktopRightHook() {
       const g = String(ev && ev.gesture || "");
       if (g === "mode") {
         const m = String(ev.mode || "browse");
-        const txt = m === "touchpad"
-          ? "Mouse Mode: TOUCHPAD (Mid-Click ↔/↕ · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
-          : (m === "browse"
-            ? "Mouse Mode: BROWSE (Native clicks · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
-            : "Mouse Mode: OFF (Pure Windows · M4+M5 to re-enable)");
-        encasingShell.showBubble(txt, 2200, { source: "input-gesture", persistent: false });
+        const prev = lastNotifiedMouseMode;
+        lastNotifiedMouseMode = m;
+        // Suppress the initial boot mode announcement so no top-right bubble pops up on startup.
+        if (prev && prev !== m) {
+          const txt = m === "touchpad"
+            ? "Mouse Mode: TOUCHPAD (Mid-Click ↔/↕ · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
+            : (m === "browse"
+              ? "Mouse Mode: BROWSE (Native clicks · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
+              : "Mouse Mode: OFF (Pure Windows · M4+M5 to re-enable)");
+          encasingShell.showBubble(txt, 2200, { source: "input-gesture", persistent: false });
+        }
         if (tray) refreshTrayMenu();
       } else if (g === "scroll_axis") {
         encasingShell.showBubble(
