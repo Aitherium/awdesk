@@ -37,13 +37,16 @@
     background: radial-gradient(circle at 50% 35%, rgba(0,229,255,0.16), #07090F 72%);
     border: 1px solid #1A2233; display: flex; align-items: center; justify-content: center;
   }
-  .av-img-wrap img { width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; }
-  .av-stage {
-    position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block;
-    background: transparent; opacity: 0; transition: opacity 220ms ease;
+  .av-img-wrap img.av-portrait {
+    position: absolute; inset: 0; z-index: 1;
+    width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block;
   }
-  .av-stage.ready { opacity: 1; }
-  .av-fallback { font-size: 34px; color: #00E5FF; }
+  .av-stage {
+    position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; border: 0; display: block;
+    background: transparent; opacity: 0; pointer-events: none; transition: opacity 240ms ease;
+  }
+  .av-stage.ready { opacity: 1; pointer-events: auto; }
+  .av-fallback { position: relative; z-index: 0; font-size: 34px; color: #00E5FF; }
   .btn-row { display: flex; gap: 6px; }
   .pill-cyan {
     all: unset; box-sizing: border-box; cursor: pointer; flex: 1;
@@ -222,13 +225,18 @@
     if (tab === "__left_min") document.body.classList.add("minimized");
     else if (tab === "__left_max") document.body.classList.remove("minimized");
   });
-  function mountPortraitFallback(wrap) {
+  function mountPortraitBase(wrap) {
+    if (!wrap || wrap.querySelector("img.av-portrait")) return;
     api.getAvatarUrl?.().then((url) => {
-      if (!url || !wrap) return;
+      if (!url || !wrap || wrap.querySelector("img.av-portrait")) return;
       const img = document.createElement("img");
+      img.className = "av-portrait";
       img.src = url;
       img.alt = "Aither";
-      img.onload = () => { wrap.innerHTML = ""; wrap.appendChild(img); };
+      img.onload = () => {
+        wrap.querySelector(".av-fallback")?.remove();
+        wrap.prepend(img);
+      };
     }).catch(() => {});
   }
 
@@ -241,40 +249,77 @@
     }
   }
 
+  function frameHasNonBlackCanvas(frame) {
+    try {
+      const doc = frame.contentDocument;
+      if (!doc) return false;
+      const cvs = doc.querySelector("canvas");
+      if (!cvs || cvs.width < 16 || cvs.height < 16) return false;
+      const probe = document.createElement("canvas");
+      probe.width = 16;
+      probe.height = 16;
+      const ctx = probe.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return false;
+      ctx.drawImage(cvs, 0, 0, 16, 16);
+      const data = ctx.getImageData(0, 0, 16, 16).data;
+      let lit = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 20 && (data[i] + data[i + 1] + data[i + 2]) > 36) lit += 1;
+      }
+      return lit >= 6;
+    } catch {
+      return false;
+    }
+  }
+
   (async () => {
     const wrap = document.getElementById("avWrap");
     if (!wrap) return;
+    // Always mount the crisp Aither portrait immediately at z-index 1 so the box is NEVER black/blank.
+    mountPortraitBase(wrap);
+    if (!hasWebGL()) return;
     let stageUrl = "";
     try { stageUrl = String((await api.getAvatarStageUrl?.()) || ""); } catch { stageUrl = ""; }
-    if (!stageUrl) stageUrl = "../dist/index.html";
-    if (!hasWebGL()) {
-      mountPortraitFallback(wrap);
-      return;
-    }
+    if (!stageUrl) return;
     const frame = document.createElement("iframe");
     frame.className = "av-stage";
     frame.title = "Aither 3D VRM";
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
     frame.src = stageUrl;
     let settled = false;
-    const failToPortrait = () => {
+    let probeTimer = null;
+    const revealStage = () => {
       if (settled) return;
       settled = true;
-      try { frame.remove(); } catch {}
-      mountPortraitFallback(wrap);
+      clearTimeout(guardTimer);
+      if (probeTimer) clearInterval(probeTimer);
+      window.removeEventListener("message", onStageMsg);
+      frame.classList.add("ready");
     };
-    const guardTimer = setTimeout(failToPortrait, 8000);
+    const dropStage = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(guardTimer);
+      if (probeTimer) clearInterval(probeTimer);
+      window.removeEventListener("message", onStageMsg);
+      try { frame.remove(); } catch {}
+    };
+    const onStageMsg = (ev) => {
+      if (ev.source !== frame.contentWindow) return;
+      const t = ev.data && typeof ev.data === "object" ? String(ev.data.type || "") : "";
+      if (t === "vrm-ready" || t === "avatar-ready" || t === "aither-vrm-ready") revealStage();
+    };
+    window.addEventListener("message", onStageMsg);
+    const guardTimer = setTimeout(dropStage, 8000);
     frame.addEventListener("load", () => {
       if (settled) return;
-      settled = true;
-      clearTimeout(guardTimer);
-      frame.classList.add("ready");
-      wrap.querySelector(".av-fallback")?.remove();
+      if (frameHasNonBlackCanvas(frame)) { revealStage(); return; }
+      probeTimer = setInterval(() => {
+        if (settled) { clearInterval(probeTimer); return; }
+        if (frameHasNonBlackCanvas(frame)) revealStage();
+      }, 450);
     });
-    frame.addEventListener("error", () => {
-      clearTimeout(guardTimer);
-      failToPortrait();
-    });
+    frame.addEventListener("error", dropStage);
     wrap.appendChild(frame);
   })();
 
