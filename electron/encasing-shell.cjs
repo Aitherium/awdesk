@@ -200,6 +200,7 @@ function createEncasingShell({
   runCommand = () => {},
   getNeedsYou = () => [],
   answerCard = () => false,
+  dispatchCardWork = null,
   getInputState = () => ({ mouse_mode: "browse" }),
   cycleMouseMode = () => {},
   speakAloud = () => {},
@@ -1267,6 +1268,23 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:hotbar-manifest", () => loadHotbarManifest());
     ipcMain.handle("aither-shell:stratagems", () => loadStratagems(rootDir));
     ipcMain.handle("encasing:stratagem-deploy", (_e, id) => deployStratagem(id));
+    ipcMain.handle("encasing:card-fix", async (_e, { card, directive } = {}) => {
+      try {
+        if (typeof dispatchCardWork === "function") {
+          return await dispatchCardWork(card || {}, String(directive || "Go fix this end-to-end."));
+        }
+        const fairyAttention = require("./fairy-attention.cjs");
+        const commandHarness = require("./command-harness.cjs");
+        const prompt = fairyAttention.buildCardWorkPrompt(card || {}, String(directive || "Go fix this end-to-end."));
+        const res = await commandHarness.runHarnessCommand(prompt, {
+          harness: process.env.AWDESK_COMMAND_HARNESS || "awdk",
+          modelProfile: process.env.AWDESK_FUSION_PROFILE || undefined,
+        });
+        return { ...res, backend: "harness" };
+      } catch (err) {
+        return { ok: false, error: String((err && err.message) || err) };
+      }
+    });
     ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());
     ipcMain.handle("aither-shell:theme-set", (_e, partial = {}) => {
       const merged = { ...loadSavedTheme(), ...(partial && typeof partial === "object" ? partial : {}) };

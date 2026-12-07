@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld("aitherShell", {
   getHotbarManifest: () => ipcRenderer.invoke("aither-shell:hotbar-manifest"),
   getStratagems: () => ipcRenderer.invoke("aither-shell:stratagems"),
   deployStratagem: (id) => ipcRenderer.invoke("encasing:stratagem-deploy", String(id || "")),
+  fixCard: (card, directive) => ipcRenderer.invoke("encasing:card-fix", { card: card || {}, directive: String(directive || "") }),
   onStratagemState: (cb) => ipcRenderer.on("aither-shell:stratagem-state", (_e, st) => cb(st)),
   getTheme: () => ipcRenderer.invoke("aither-shell:theme-get"),
   setTheme: (palette) => ipcRenderer.invoke("aither-shell:theme-set", palette || {}),

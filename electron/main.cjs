@@ -246,12 +246,43 @@ try { orbWindow.setRingOpener(quickMenu); } catch { /* not up yet */ }
 // ── Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell) + Fairy Radial ──
 // Encases the live desktop with Left Aither Rail + Right awconnect Sidecar (Ctrl+Alt+Shift+A)
 // and launches the transparent Multi-Ring Tiered Fairy Radial Constellation (tray click / Ctrl+Alt+R).
+async function dispatchCardWork(card, directive, { emit = () => {} } = {}) {
+  const fairyAttention = require("./fairy-attention.cjs");
+  const commandHarness = require("./command-harness.cjs");
+  const prompt = fairyAttention.buildCardWorkPrompt(card, directive);
+  const res = await commandHarness.runHarnessCommand(prompt, {
+    harness: process.env.AWDESK_COMMAND_HARNESS || "awdk",
+    modelProfile: process.env.AWDESK_FUSION_PROFILE || undefined,
+    emit,
+  });
+  if (res && (res.ok || !res.unreachable)) {
+    return { ...res, backend: "harness" };
+  }
+  emit({ text: "[backend] harness :8362 unavailable — falling back to CommandAgent", phase: "run" });
+  try {
+    const cmdRes = await commandWindow.getAgent(fleetControl).run(prompt, { source: "decision-card" });
+    return {
+      ok: Boolean(cmdRes && cmdRes.ok !== false),
+      reply: String((cmdRes && (cmdRes.reply || cmdRes.text)) || "Dispatched to CommandAgent."),
+      session: (cmdRes && cmdRes.session) || null,
+      backend: "command-agent",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: String((err && err.message) || err || "autonomous dispatch failed"),
+      backend: "command-agent",
+    };
+  }
+}
+
 const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   electron: require("electron"),
   rootDir: path.join(__dirname, ".."),
   runCommand: (id) => runCommand(id, undefined, { surface: "shortcut" }),
   getNeedsYou: () => (Array.isArray(openDecisions) && openDecisions.length ? openDecisions : (Array.isArray(needsYou) ? needsYou : [])),
   answerCard: (id, key) => answerDeckCard(id, key, null),
+  dispatchCardWork: (card, directive, opts) => dispatchCardWork(card, directive, opts),
   getInputState: () => ensureDesktopRightHook().getInputBindings(),
   cycleMouseMode: () => { ensureDesktopRightHook().cycleHandMode(); if (tray) refreshTrayMenu(); },
   speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
@@ -9553,35 +9584,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       attention: {
         answer: (id, key) => answerDeckCard(id, key, null),
         storeCredential: (id, value, secretName) => storeFairyCardCredential(id, value, secretName),
-        dispatchCardWork: async (card, directive, { emit = () => {} } = {}) => {
-          const fairyAttention = require("./fairy-attention.cjs");
-          const commandHarness = require("./command-harness.cjs");
-          const prompt = fairyAttention.buildCardWorkPrompt(card, directive);
-          const res = await commandHarness.runHarnessCommand(prompt, {
-            harness: process.env.AWDESK_COMMAND_HARNESS || "awdk",
-            modelProfile: process.env.AWDESK_FUSION_PROFILE || undefined,
-            emit,
-          });
-          if (res && (res.ok || !res.unreachable)) {
-            return { ...res, backend: "harness" };
-          }
-          emit({ text: "[backend] harness :8362 unavailable — falling back to CommandAgent", phase: "run" });
-          try {
-            const cmdRes = await commandWindow.getAgent(fleetControl).run(prompt, { source: "decision-card" });
-            return {
-              ok: Boolean(cmdRes && cmdRes.ok !== false),
-              reply: String((cmdRes && (cmdRes.reply || cmdRes.text)) || "Dispatched to CommandAgent."),
-              session: (cmdRes && cmdRes.session) || null,
-              backend: "command-agent",
-            };
-          } catch (err) {
-            return {
-              ok: false,
-              error: String((err && err.message) || err || "autonomous dispatch failed"),
-              backend: "command-agent",
-            };
-          }
-        },
+        dispatchCardWork: (card, directive, opts) => dispatchCardWork(card, directive, opts),
         open: (id) => openInbox(id || null),
         // "N more waiting ›" (owner, 2026-11-10): the whole queue as ONE searchable
         // list, not the Inbox on whatever card it last showed. Read-only; a row

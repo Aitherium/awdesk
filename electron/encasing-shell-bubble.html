@@ -150,7 +150,10 @@
   </div>
   <div class="ftr">
     <span class="sub" id="sub">live</span>
-    <button class="hbtn" id="copyBtn" title="Copy full context">Copy</button>
+    <div style="display:flex;gap:5px;align-items:center;">
+      <button class="hbtn" id="fixBtn" title="Dispatch autonomous fix (Copilot Fusion + local/platform agents + Issue/PR/Review)">Fix with Aither</button>
+      <button class="hbtn" id="copyBtn" title="Copy full context">Copy</button>
+    </div>
   </div>
 </div>
 <script>
@@ -169,7 +172,13 @@
   const sendBtn = document.getElementById("sendBtn");
   const pinBtn = document.getElementById("pinBtn");
   const histBtn = document.getElementById("histBtn");
+  const fixBtn = document.getElementById("fixBtn");
   const copyBtn = document.getElementById("copyBtn");
+  const CARD_ACTION_RE = /^(?:@[A-Za-z0-9_-]+|\/[A-Za-z0-9_.:-]+)\b|\b(?:go\s+fix|fix\s+it|fix\s+this|fix\s+the|resolve(?:\s+it|\s+this)?|investigate(?:\s+it|\s+this)?|open\s+a\s+pr|make\s+a\s+pr|create\s+a\s+pr|file\s+an?\s+issue|handle\s+it|take\s+care\s+of|repair|patch(?:\s+it|\s+this)?|deploy(?:\s+it|\s+this)?|restart(?:\s+it|\s+this)?|debug(?:\s+it|\s+this)?)\b/i;
+  function isCardActionDirective(text) {
+    const s = String(text || "").trim();
+    return Boolean(s && CARD_ACTION_RE.test(s));
+  }
 
   let stepTimer = null;
   let hideTimer = null;
@@ -347,6 +356,61 @@
     }, perWord);
   }
 
+  async function dispatchAutonomousFix(directive, waitEl) {
+    const p = activePayload || {};
+    const card = {
+      id: p.cardId || "",
+      title: p.title || "",
+      summary: p.text || "",
+      source: p.source || "awdesk",
+      host: p.host || "local",
+      facts: Array.isArray(p.facts) ? p.facts : [],
+    };
+    subEl.textContent = "dispatching autonomous fix (Copilot Fusion + agents)…";
+    const res = await api.fixCard?.(card, directive);
+    waitEl.classList.remove("thinking");
+    if (res && res.ok) {
+      const sess = res.session ? `session ${res.session}` : (res.backend || "harness");
+      const head = `Dispatched autonomous fix (${sess}) — Fusion + agents → Issue → Code Fix → PR → Review → Notify.`;
+      const body = String(res.reply || "").trim();
+      const out = body ? `${head}\n\n${body}` : head;
+      waitEl.textContent = out;
+      history.push({ role: "assistant", text: out });
+      subEl.textContent = "autonomous fix dispatched · pinned";
+    } else {
+      const err = String((res && (res.error || res.reply)) || "Could not dispatch autonomous fix.");
+      waitEl.textContent = err;
+      history.push({ role: "assistant", text: err });
+      subEl.textContent = "dispatch failed · pinned";
+    }
+  }
+
+  fixBtn?.addEventListener("click", async () => {
+    if (busy) return;
+    const directive = "Go fix this end-to-end: diagnose, file/update issue, fix in isolated worktree with test, open PR, review, and notify me when ready.";
+    engaged = true;
+    setPinned(true);
+    busy = true;
+    cancelHide();
+    sendBtn.disabled = true;
+    if (fixBtn) fixBtn.disabled = true;
+    appendMsg("me", "Fix with Aither");
+    history.push({ role: "user", text: directive });
+    const waitEl = appendMsg("ai", "Dispatching autonomous fix (Copilot Fusion + local/platform agents)…", "thinking");
+    try {
+      await dispatchAutonomousFix(directive, waitEl);
+    } catch {
+      waitEl.classList.remove("thinking");
+      waitEl.textContent = "Autonomous dispatch unavailable — check :8362 harness daemon.";
+      subEl.textContent = "offline · pinned";
+    } finally {
+      busy = false;
+      sendBtn.disabled = false;
+      if (fixBtn) fixBtn.disabled = false;
+      threadEl.scrollTop = threadEl.scrollHeight;
+    }
+  });
+
   async function sendReply() {
     const text = replyIn.value.trim();
     if (!text || busy) return;
@@ -356,11 +420,17 @@
     cancelHide();
     replyIn.value = "";
     sendBtn.disabled = true;
+    if (fixBtn) fixBtn.disabled = true;
     appendMsg("me", text);
     history.push({ role: "user", text });
-    const waitEl = appendMsg("ai", "Thinking…", "thinking");
-    subEl.textContent = "thinking…";
+    const isAction = isCardActionDirective(text);
+    const waitEl = appendMsg("ai", isAction ? "Dispatching autonomous fix (Copilot Fusion + agents)…" : "Thinking…", "thinking");
+    subEl.textContent = isAction ? "dispatching…" : "thinking…";
     try {
+      if (isAction && typeof api.fixCard === "function") {
+        await dispatchAutonomousFix(text, waitEl);
+        return;
+      }
       const p = activePayload || {};
       const ctxHdr = p.title || p.cardId ? `Context [${p.source || "awdesk"} · ${p.host || "local"}${p.cardId ? " · " + p.cardId : ""}]: ${p.title || ""}\n` : "";
       const ctx = history.slice(-6).map((m) => `${m.role === "user" ? "David" : "Aither"}: ${m.text}`).join("\n");
@@ -380,6 +450,7 @@
     } finally {
       busy = false;
       sendBtn.disabled = false;
+      if (fixBtn) fixBtn.disabled = false;
       threadEl.scrollTop = threadEl.scrollHeight;
       replyIn.focus();
     }
