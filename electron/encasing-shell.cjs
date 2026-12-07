@@ -842,6 +842,29 @@ function createEncasingShell({
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
     }
     if (cmd === "app.aitherone") { openStandaloneApp("https://app.aitherium.com/solo?app=aitherone", /aitherone/i, { width: 1320, height: 860 }); return; }
+    if (cmd === "app.agy") {
+      if (process.platform === "win32" && appBar.isSupported()) {
+        void appBar.listWindows().then((wins) => {
+          const hit = Array.isArray(wins) ? wins.find((w) => w && /antigravity/i.test(String(w.title || ""))) : null;
+          if (hit && hit.hwnd) void appBar.focusWindow(hit.hwnd);
+          else toggleLauncher();
+        }).catch(() => toggleLauncher());
+        return;
+      }
+      toggleLauncher();
+      return;
+    }
+    if (cmd === "app.cmdctr") { openStandaloneApp("https://app.aitherium.com/mission-control", /mission control|command center/i, { width: 1360, height: 880 }); return; }
+    if (cmd === "app.draw") { openStandaloneApp("https://app.aitherium.com/solo?app=image-studio", /image studio|draw/i, { width: 1320, height: 860 }); return; }
+    if (cmd === "app.openaw") { openStandaloneApp("https://openaw.org/", /openaw/i, { width: 1280, height: 840 }); return; }
+    if (cmd === "app.ctrlctr") { openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 }); return; }
+    if (cmd === "app.audio") { try { runCommand("audio.settings"); } catch { /* ignore */ } return; }
+    if (cmd === "app.notes") { try { runCommand("note.new"); } catch { /* ignore */ } return; }
+    if (cmd === "app.clip") { toggleLauncher(); return; }
+    if (cmd === "agent.do") { void toggleRight("connect"); return; }
+    if (cmd === "app.magnify" && process.platform === "win32") {
+      try { spawn("magnify.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* ignore */ }
+    }
     if (cmd === "app.calendar") { toggleCalendar(); return; }
     if (cmd === "app.mail") { openStandaloneApp("https://mail.aitherium.com/", /aithermail|mail\.aitherium/i, { width: 1260, height: 840 }); return; }
     if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
