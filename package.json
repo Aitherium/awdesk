@@ -157,6 +157,7 @@
       "electron/**/*.cjs",
       "electron/**/*.{html,css,json,js,svg,png}",
       "!electron/**/*.test.cjs",
+      "vendor/hotbar-manifest.json",
       "build/icon.png",
       "LICENSE",
       "package.json"
