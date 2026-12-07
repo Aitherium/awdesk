@@ -240,6 +240,7 @@ function createEncasingShell({
   let readAloudProc = null;
   let leftMinimized = false;
   let autoHideLeft = false;
+  let leftOverlay = false;
   let autoHideRight = false;
   let leftHovered = false;
   let rightHovered = false;
@@ -256,7 +257,7 @@ function createEncasingShell({
         if (parsed && typeof parsed === "object") return parsed;
       }
     } catch { /* ignore */ }
-    return { active: false, rightOpen: false, hotbarOpen: false, autoHideLeft: false, autoHideRight: false };
+    return { active: false, rightOpen: false, hotbarOpen: false, autoHideLeft: false, leftOverlay: false, autoHideRight: false };
   }
 
   function saveShellState() {
@@ -267,6 +268,7 @@ function createEncasingShell({
         rightOpen: Boolean(rightWin && !rightWin.isDestroyed()),
         hotbarOpen: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
         autoHideLeft: Boolean(autoHideLeft),
+        leftOverlay: Boolean(leftOverlay),
         autoHideRight: Boolean(autoHideRight),
       }, null, 2), "utf8");
     } catch { /* ignore */ }
@@ -281,6 +283,8 @@ function createEncasingShell({
       rightOpen: Boolean(rightWin && !rightWin.isDestroyed()),
       hotbarOpen: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
       autoHideLeft: Boolean(autoHideLeft),
+      leftOverlay: Boolean(leftOverlay),
+      leftMode: leftOverlay ? "overlay" : "push",
       autoHideRight: Boolean(autoHideRight),
       platform: process.platform,
       appBarSupported: Boolean(appBar.isSupported()),
@@ -289,7 +293,11 @@ function createEncasingShell({
 
   function notifyState() {
     saveShellState();
-    try { onStateChange(getState()); } catch { /* ignore */ }
+    const st = getState();
+    try { onStateChange(st); } catch { /* ignore */ }
+    try {
+      if (leftWin && !leftWin.isDestroyed()) leftWin.webContents.send("aither-shell:shell-state", st);
+    } catch { /* ignore */ }
   }
   const inputCtrl = createInputController({
     clipboard,
@@ -969,6 +977,7 @@ function createEncasingShell({
     if (cmd === "shell.off") { void closeShell(); return; }
     if (cmd === "shell.minimize-left") { void toggleMinimizeLeft(); return; }
     if (cmd === "shell.autohide-left") { void toggleAutoHideLeft(); return; }
+    if (cmd === "shell.left-overlay") { void toggleLeftOverlay(); return; }
     if (cmd === "shell.autohide-right") { void toggleAutoHideRight(); return; }
     if (cmd === "shell.mouse-cycle") { try { cycleMouseMode(); } catch { /* ignore */ } return; }
     if (cmd === "shell.hotbar") { void toggleHotbar(); return; }
@@ -1148,6 +1157,9 @@ function createEncasingShell({
 
     ipcMain.handle("aither-shell:telemetry", () => readHostTelemetry());
     ipcMain.handle("aither-shell:volume", (_e, force) => readMasterVolume(Boolean(force)));
+    ipcMain.handle("aither-shell:get-state", () => getState());
+    ipcMain.handle("aither-shell:toggle-left-overlay", () => toggleLeftOverlay());
+    ipcMain.handle("aither-shell:set-left-overlay", (_e, enabled) => setLeftOverlay(Boolean(enabled)));
     ipcMain.handle("aither-shell:power-status", () => fleetPower.getPowerStatus());
     ipcMain.handle("aither-shell:wol-wake", (_e, target) => {
       if (target && typeof target === "object") {
@@ -1489,6 +1501,8 @@ function createEncasingShell({
     leftWin.on("closed", () => { leftWin = null; });
     if (autoHideLeft) {
       ensureHoverWatcher();
+    } else if (leftOverlay) {
+      leftWin.setAlwaysOnTop(true, "screen-saver");
     } else if (appBar.isSupported()) {
       const phys = toPhysicalRect(leftWin, dipRect, disp);
       await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
@@ -1642,9 +1656,10 @@ function createEncasingShell({
     if (winStripWin && !winStripWin.isDestroyed()) { winStripWin.show(); return; }
     wireIpc();
     const disp = screen.getPrimaryDisplay();
-    const x = disp.bounds.x + LEFT_WIDTH;
+    const reserveLeft = !autoHideLeft && !leftOverlay;
+    const x = disp.bounds.x + (reserveLeft ? LEFT_WIDTH : 0);
     const y = disp.bounds.y + TOPBAR_HEIGHT;
-    const w = Math.max(400, disp.bounds.width - LEFT_WIDTH);
+    const w = Math.max(400, disp.bounds.width - (reserveLeft ? LEFT_WIDTH : 0));
     const dipRect = { x, y, width: w, height: WINSTRIP_HEIGHT };
     winStripWin = new BrowserWindow({
       ...dipRect,
@@ -1829,7 +1844,13 @@ function createEncasingShell({
         leftWin.setBounds(dipRect);
         leftWin.webContents.send("aither-shell:tab", "__left_max");
         leftWin.show();
-        if (appBar.isSupported()) {
+        if (leftOverlay) {
+          leftWin.setAlwaysOnTop(true, "screen-saver");
+          if (appBar.isSupported()) {
+            await appBar.unregisterWindow(leftWin);
+            await appBar.refitWindows();
+          }
+        } else if (appBar.isSupported()) {
           const phys = toPhysicalRect(leftWin, dipRect, disp);
           await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
           if (winStripWin && !winStripWin.isDestroyed()) {
@@ -1848,6 +1869,52 @@ function createEncasingShell({
 
   async function toggleAutoHideLeft() {
     return setAutoHideLeft(!autoHideLeft);
+  }
+
+  async function setLeftOverlay(enabled) {
+    leftOverlay = Boolean(enabled);
+    if (leftWin && !leftWin.isDestroyed() && !autoHideLeft) {
+      const disp = screen.getPrimaryDisplay();
+      const band = railVerticalBand(disp);
+      if (leftOverlay) {
+        if (appBar.isSupported()) {
+          await appBar.unregisterWindow(leftWin);
+        }
+        leftWin.setAlwaysOnTop(true, "screen-saver");
+        leftWin.show();
+        if (winStripWin && !winStripWin.isDestroyed()) {
+          const sr = { x: disp.bounds.x, y: disp.bounds.y + TOPBAR_HEIGHT, width: disp.bounds.width, height: WINSTRIP_HEIGHT };
+          winStripWin.setBounds(sr);
+          if (appBar.isSupported()) {
+            await appBar.unregisterWindow(winStripWin);
+            await appBar.registerWindow(winStripWin, { edge: ABE_TOP, ...toPhysicalRect(winStripWin, sr, disp) });
+          }
+        }
+        if (appBar.isSupported()) await appBar.refitWindows();
+      } else {
+        const dipRect = { x: disp.bounds.x, y: band.top, width: LEFT_WIDTH, height: band.height };
+        leftWin.setBounds(dipRect);
+        leftWin.webContents.send("aither-shell:tab", "__left_max");
+        leftWin.show();
+        if (appBar.isSupported()) {
+          const phys = toPhysicalRect(leftWin, dipRect, disp);
+          await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
+          if (winStripWin && !winStripWin.isDestroyed()) {
+            const sr = { x: disp.bounds.x + LEFT_WIDTH, y: disp.bounds.y + TOPBAR_HEIGHT, width: disp.bounds.width - LEFT_WIDTH, height: WINSTRIP_HEIGHT };
+            await appBar.unregisterWindow(winStripWin);
+            await appBar.registerWindow(winStripWin, { edge: ABE_TOP, ...toPhysicalRect(winStripWin, sr, disp) });
+          }
+          await appBar.refitWindows();
+          schedulePinSettle();
+        }
+      }
+    }
+    notifyState();
+    return getState();
+  }
+
+  async function toggleLeftOverlay() {
+    return setLeftOverlay(!leftOverlay);
   }
 
   async function setAutoHideRight(enabled) {
@@ -1890,6 +1957,7 @@ function createEncasingShell({
     if (process.platform !== "win32") return getState();
     const saved = loadSavedShellState();
     autoHideLeft = Boolean(saved.autoHideLeft);
+    leftOverlay = Boolean(saved.leftOverlay);
     autoHideRight = Boolean(saved.autoHideRight);
     if (saved.active) {
       await openShell({ withRight: Boolean(saved.rightOpen) });
@@ -2584,6 +2652,8 @@ function createEncasingShell({
     toggleMinimizeLeft,
     setAutoHideLeft,
     toggleAutoHideLeft,
+    setLeftOverlay,
+    toggleLeftOverlay,
     setAutoHideRight,
     toggleAutoHideRight,
     openHotbar,

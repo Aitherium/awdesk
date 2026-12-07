@@ -32,6 +32,7 @@
     display: inline-flex; align-items: center; justify-content: center;
   }
   .icon-btn:hover { color: #F8FAFC; border-color: #00E5FF; }
+  .icon-btn.active { color: #00E5FF; border-color: rgba(0,229,255,0.55); background: rgba(0,229,255,0.12); }
   .av-img-wrap {
     position: relative; width: 100%; height: 156px; border-radius: 8px; overflow: hidden;
     background: radial-gradient(circle at 50% 35%, rgba(0,229,255,0.16), #07090F 72%);
@@ -151,7 +152,8 @@
     <div class="av-hdr">
       <span class="dot">●</span>
       <div class="av-title">Aither <span>Prime</span></div>
-      <button class="icon-btn" title="Toggle Auto-Hide (hover left edge to slide out)" data-cmd="shell.autohide-left">◧</button>
+      <button class="icon-btn active" id="modeBtn" title="Push mode: reserves screen space so apps never get covered (click to float over apps)">◧</button>
+      <button class="icon-btn" id="pinBtn" title="Toggle Auto-Hide (hover left edge to slide out)" data-cmd="shell.autohide-left">📌</button>
       <button class="icon-btn" title="Minimize Rail to edge handle" data-cmd="shell.minimize-left">—</button>
     </div>
     <div class="av-img-wrap" id="avWrap"><div class="av-fallback">✦</div></div>
@@ -421,6 +423,37 @@
       }
     } catch {}
   }
+  const modeBtn = document.getElementById("modeBtn");
+  const pinBtn = document.getElementById("pinBtn");
+  function syncLeftModeUi(st) {
+    if (!st || typeof st !== "object") return;
+    const isOverlay = Boolean(st.leftOverlay);
+    if (modeBtn) {
+      modeBtn.textContent = isOverlay ? "❐" : "◧";
+      modeBtn.classList.toggle("active", !isOverlay);
+      modeBtn.title = isOverlay
+        ? "Float/Overlay mode: draws over apps without reflowing (click to push apps aside)"
+        : "Push mode: reserves screen space so apps never get covered (click to float over apps)";
+    }
+    if (pinBtn) {
+      pinBtn.classList.toggle("active", !st.autoHideLeft);
+      pinBtn.title = st.autoHideLeft
+        ? "Auto-Hide ON (hover left edge to slide out — click to pin)"
+        : "Pinned ON (click to auto-hide on edge hover)";
+    }
+  }
+  modeBtn?.addEventListener("click", async () => {
+    try {
+      const next = await api.toggleLeftOverlay?.();
+      if (next) syncLeftModeUi(next);
+      else api.run?.("shell.left-overlay");
+    } catch {
+      api.run?.("shell.left-overlay");
+    }
+  });
+  api.onShellState?.((st) => syncLeftModeUi(st));
+  api.getShellState?.().then((st) => syncLeftModeUi(st)).catch(() => {});
+
   refresh();
   setInterval(refresh, 5000);
 })();

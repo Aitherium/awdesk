@@ -224,3 +224,26 @@ test("vendor/stratagems.json has 32 prefix-free sequences across 4 banks, all ma
     try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
   }
 });
+
+test("leftOverlay defaults to false (Push) and persists toggleLeftOverlay / setLeftOverlay cleanly", async () => {
+  const tmpState = path.join(os.tmpdir(), `encasing-overlay-test-${process.pid}-${Date.now()}.json`);
+  try {
+    const sh = createEncasingShell({ statePath: tmpState });
+    assert.equal(sh.getState().leftOverlay, false);
+    assert.equal(sh.getState().leftMode, "push");
+
+    const st1 = await sh.toggleLeftOverlay();
+    assert.equal(st1.leftOverlay, true);
+    assert.equal(st1.leftMode, "overlay");
+    const persisted1 = JSON.parse(fs.readFileSync(tmpState, "utf8"));
+    assert.equal(persisted1.leftOverlay, true);
+
+    const st2 = await sh.setLeftOverlay(false);
+    assert.equal(st2.leftOverlay, false);
+    assert.equal(st2.leftMode, "push");
+    const persisted2 = JSON.parse(fs.readFileSync(tmpState, "utf8"));
+    assert.equal(persisted2.leftOverlay, false);
+  } finally {
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
