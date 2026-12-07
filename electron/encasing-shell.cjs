@@ -23,6 +23,7 @@ const { pathToFileURL } = require("node:url");
 
 const { createWinAppBar, ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM } = require("./win-appbar.cjs");
 const { createInputController } = require("./win-input-bridge.cjs");
+const fleetPower = require("./fleet-power.cjs");
 
 const TOPBAR_HEIGHT = 30;
 const WINSTRIP_HEIGHT = 30;
@@ -901,8 +902,55 @@ function createEncasingShell({
     if (cmd === "launcher.close") { closeLauncher(); return; }
     if (cmd === "stratagem.toggle") { toggleStratagem(); return; }
     if (cmd === "stratagem.close") { closeStratagem(); return; }
-    if (cmd === "app.lock" && process.platform === "win32") {
-      try { spawn("rundll32.exe", ["user32.dll,LockWorkStation"], { detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch { /* ignore */ }
+    if (cmd === "app.lock" || cmd === "power.lock") {
+      try { fleetPower.lock(); } catch { /* ignore */ }
+      return;
+    }
+    if (cmd === "power.sleep") {
+      try { fleetPower.sleep(); } catch { /* ignore */ }
+      return;
+    }
+    if (cmd === "power.hibernate") {
+      try { fleetPower.hibernate(); } catch { /* ignore */ }
+      return;
+    }
+    if (cmd === "power.settings") {
+      try { fleetPower.powerSettings({ openExternal: shell?.openExternal?.bind(shell) }); } catch { /* ignore */ }
+      return;
+    }
+    if (cmd.startsWith("wol.wake:")) {
+      const target = cmd.slice("wol.wake:".length).trim();
+      if (target) {
+        fleetPower.wakeHost(target).then((res) => {
+          if (res?.ok) {
+            showBubble?.({ title: "Wake-on-LAN", text: `Magic packet sent to ${res.target} (${res.mac})`, kind: "info" });
+          } else {
+            showBubble?.({ title: "Wake-on-LAN", text: res?.error || `Failed to wake ${target}`, kind: "warn" });
+          }
+        }).catch(() => {});
+      }
+      return;
+    }
+    if (cmd === "power.menu") {
+      try {
+        if (Menu && typeof Menu.buildFromTemplate === "function") {
+          const hosts = fleetPower.loadWolHosts();
+          const template = [
+            { label: "Lock Workstation", click: () => dispatchAction("power.lock") },
+            { label: "Sleep", click: () => dispatchAction("power.sleep") },
+            { label: "Hibernate", click: () => dispatchAction("power.hibernate") },
+            { label: "Power & Sleep Settings…", click: () => dispatchAction("power.settings") },
+            { type: "separator" },
+            { label: "Wake Fleet (WoL)", enabled: false },
+            ...hosts.map((h) => ({
+              label: `Wake ${h.name} (${h.mac})`,
+              click: () => dispatchAction(`wol.wake:${h.name}`),
+            })),
+          ];
+          const menu = Menu.buildFromTemplate(template);
+          menu.popup();
+        }
+      } catch { /* ignore */ }
       return;
     }
     if (cmd === "calendar.close") { closeCalendar(); return; }
@@ -1100,6 +1148,16 @@ function createEncasingShell({
 
     ipcMain.handle("aither-shell:telemetry", () => readHostTelemetry());
     ipcMain.handle("aither-shell:volume", (_e, force) => readMasterVolume(Boolean(force)));
+    ipcMain.handle("aither-shell:power-status", () => fleetPower.getPowerStatus());
+    ipcMain.handle("aither-shell:wol-wake", (_e, target) => {
+      if (target && typeof target === "object") {
+        return fleetPower.wakeHost(target.target || target.name || target.mac || "", {
+          broadcast: target.broadcast,
+          port: target.port,
+        });
+      }
+      return fleetPower.wakeHost(String(target || ""));
+    });
     ipcMain.handle("aither-shell:desk-session", (event) => {
       try {
         const senderUrl = String(event?.senderFrame?.url || event?.sender?.getURL?.() || "");
@@ -2589,7 +2647,7 @@ const STRATAGEM_WIN_COMMANDS = Object.freeze({
   call_read_aloud: "read.aloud",
   call_magnify: "app.magnify",
   call_screenshot: "snip.region",
-  call_lock: "app.lock",
+  call_lock: "power.lock",
   spirit_aither: "spirit.aither",
   spirit_atlas: "spirit.atlas",
   spirit_demiurge: "spirit.demiurge",

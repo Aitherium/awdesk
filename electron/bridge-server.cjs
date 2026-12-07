@@ -552,21 +552,31 @@ function createBridgeServer({
       }
       const action = request.url.slice("/shell/".length).split("?")[0];
       const isStatus = action === "status";
+      const isPower = action === "power";
+      const isWol = action === "wol";
       const isInput = action === "input";
-      if ((isStatus && request.method !== "GET") || (!isStatus && !isInput && request.method !== "POST")
+      const isGetOnly = isStatus || isPower;
+      if ((isGetOnly && request.method !== "GET") || (!isGetOnly && !isInput && request.method !== "POST")
         || (isInput && request.method !== "GET" && request.method !== "POST")) {
-        response.writeHead(405, { allow: isInput ? "GET, POST" : (isStatus ? "GET" : "POST") });
+        response.writeHead(405, { allow: isInput ? "GET, POST" : (isGetOnly ? "GET" : "POST") });
         response.end();
         return;
       }
-      if (!isStatus && !isInput && action !== "on" && action !== "off" && action !== "toggle") {
+      if (!isStatus && !isPower && !isWol && !isInput && action !== "on" && action !== "off" && action !== "toggle") {
         response.writeHead(404, { "content-type": "application/json" });
-        response.end(JSON.stringify({ ok: false, error: `unknown shell action "${action}" (on | off | toggle | input)` }));
+        response.end(JSON.stringify({ ok: false, error: `unknown shell action "${action}" (on | off | toggle | input | power | wol)` }));
         return;
       }
-      const run = isInput && request.method === "POST"
-        ? readJsonBody(request).then((body) => shellHandler("input-set", body))
-        : Promise.resolve().then(() => shellHandler(isInput ? "input-get" : action));
+      let run;
+      if (isInput && request.method === "POST") {
+        run = readJsonBody(request).then((body) => shellHandler("input-set", body));
+      } else if (isWol) {
+        run = readJsonBody(request).then((body) => shellHandler("wol-wake", body));
+      } else if (isPower) {
+        run = Promise.resolve().then(() => shellHandler("power-status"));
+      } else {
+        run = Promise.resolve().then(() => shellHandler(isInput ? "input-get" : action));
+      }
       run
         .then((result) => {
           response.writeHead(200, { "content-type": "application/json" });

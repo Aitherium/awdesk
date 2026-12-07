@@ -10365,6 +10365,15 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         return { ok: true, opened: mode === "status" ? null : mode, ...desktopStatus() };
       },
       shellHandler: async (action, body) => {
+        if (action === "power-status") {
+          const fleetPower = require("./fleet-power.cjs");
+          return fleetPower.getPowerStatus();
+        }
+        if (action === "wol-wake") {
+          const fleetPower = require("./fleet-power.cjs");
+          const target = body?.target || body?.name || body?.mac || "";
+          return fleetPower.wakeHost(target, { broadcast: body?.broadcast, port: body?.port });
+        }
         if (action === "input-get") return { ok: true, ...ensureDesktopRightHook().getInputBindings() };
         if (action === "input-set") {
           const res = ensureDesktopRightHook().setInputBindings(body || {});

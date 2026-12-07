@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld("aitherShell", {
   dictateSubmit: (wavB64, aiPolish = true) => ipcRenderer.invoke("aither-shell:dictate-submit", { wavB64: String(wavB64 || ""), aiPolish: Boolean(aiPolish) }),
   getTelemetry: () => ipcRenderer.invoke("aither-shell:telemetry"),
   getVolume: (force = false) => ipcRenderer.invoke("aither-shell:volume", Boolean(force)),
+  getPowerStatus: () => ipcRenderer.invoke("aither-shell:power-status"),
+  wakeHost: (target) => ipcRenderer.invoke("aither-shell:wol-wake", target),
   getPulse: () => ipcRenderer.invoke("aither-shell:pulse"),
   getInbox: () => ipcRenderer.invoke("aither-shell:inbox"),
   answerCard: (id, key) => ipcRenderer.invoke("aither-shell:answer-card", { id: String(id || ""), key: String(key || "") }),
