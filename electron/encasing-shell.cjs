@@ -863,7 +863,21 @@ function createEncasingShell({
     if (cmd === "app.clip") { toggleLauncher(); return; }
     if (cmd === "agent.do") { void toggleRight("connect"); return; }
     if (cmd === "app.magnify" && process.platform === "win32") {
-      try { spawn("magnify.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* ignore */ }
+      const magExe = path.join(process.env.WINDIR || "C:\\Windows", "System32", "Magnify.exe");
+      try {
+        if (shell && typeof shell.openPath === "function") {
+          void Promise.resolve(shell.openPath(magExe)).then((err) => {
+            if (err) {
+              try {
+                spawn("cmd.exe", ["/c", "start", "", "magnify.exe"], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+              } catch { /* ignore */ }
+            }
+          });
+          return;
+        }
+        spawn("cmd.exe", ["/c", "start", "", "magnify.exe"], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+        return;
+      } catch { /* ignore */ }
     }
     if (cmd === "app.calendar") { toggleCalendar(); return; }
     if (cmd === "app.mail") { openStandaloneApp("https://mail.aitherium.com/", /aithermail|mail\.aitherium/i, { width: 1260, height: 840 }); return; }
