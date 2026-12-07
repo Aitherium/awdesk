@@ -1156,6 +1156,70 @@ function onForeground(rect) {
   sendSwarmView();
 }
 
+const fairyContextReader = require("./fairy-context-reader.cjs");
+let activeContextReader = null;
+let lastAutoContextKey = "";
+let lastAutoContextAt = 0;
+
+function ensureContextReader() {
+  if (!activeContextReader) {
+    activeContextReader = fairyContextReader.createFairyContextReader();
+  }
+  return activeContextReader;
+}
+
+function getActiveContext() {
+  try {
+    return ensureContextReader().getLast();
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err || "error") };
+  }
+}
+
+async function readActiveContext({ fly = true, reason = "manual", onlyEditable = false } = {}) {
+  let workArea = { x: 0, y: 0, width: 1920, height: 1040 };
+  try {
+    workArea = displayForOrb().workArea || workArea;
+  } catch { /* fallback */ }
+  const res = await ensureContextReader().read({ workArea, orbSize: ORB_SIZE });
+  if (!res || !res.ok || res.sensitive) {
+    return res || { ok: false, reason: "unreadable" };
+  }
+  if (onlyEditable && !res.editable) {
+    return { ...res, flown: false, skipped: "not-editable" };
+  }
+  let flown = false;
+  if (fly && res.perch && alive(orbWindow) && state.visible && !flight && !dragging && !nudging && !ringOpen) {
+    try {
+      send("orb:mode", { mode: "reading", reason, ttlMs: 1800 });
+      flyTo({ x: res.perch.centerX, y: res.perch.centerY }, { durationMs: 420 });
+      flown = true;
+    } catch { /* non-fatal */ }
+  }
+  return { ...res, flown, reason };
+}
+
+function maybeAutoReadFollowContext(target) {
+  if (state.follow !== true || quitting || !target) return;
+  const key = `${target.hwnd || ""}:${target.app || target.title || ""}`;
+  const now = Date.now();
+  if (!fairyContextReader.shouldAutoReadContext({
+    prevKey: lastAutoContextKey,
+    nextKey: key,
+    lastReadAt: lastAutoContextAt,
+    now,
+    throttleMs: fairyContextReader.DEFAULT_THROTTLE_MS,
+  })) {
+    return;
+  }
+  lastAutoContextKey = key;
+  lastAutoContextAt = now;
+  setTimeout(() => {
+    if (quitting || state.follow !== true) return;
+    void readActiveContext({ fly: true, reason: "follow-settle", onlyEditable: true }).catch(() => {});
+  }, 600).unref?.();
+}
+
 /** How often the rule is retried while a flight, a card or a drag holds the fairy, and
  *  for how many ticks: long enough to outlast a 560 ms flight, short enough that a card
  *  left open never wakes the main process for minutes. */
@@ -1207,6 +1271,7 @@ async function applyFollow() {
       }
       await attachTo(decision.target, { quiet: true });
       followRetries = 0;
+      maybeAutoReadFollowContext(decision.target);
       return decision;
     }
     if (decision.act === "release") {
@@ -7438,6 +7503,8 @@ module.exports = {
   __setLastCaption: (t) => { lastCaption = String(t || ""); },
   sprite: () => publicSprite(),
   refreshSprite, restTint,
+  getActiveContext,
+  readActiveContext,
   flashNudge,
   setReservedBox,
   setDockWindow,

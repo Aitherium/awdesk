@@ -290,6 +290,9 @@ function createBridgeServer({
   // Switchable Encasing OS Shell (Win32 SHAppBarMessage / Wayland layer-shell):
   // GET /shell/status, POST /shell/on | /shell/off | /shell/toggle.
   shellHandler = null,
+  // Fairy Fly-Over Active-Context Reading:
+  // GET /orb/context (cached active context), POST /orb/read-context (fly + UIA snapshot).
+  orbContextHandler = null,
   // POST /speak {text, voice?}: the avatar says it through AitherVoice.
   speakHandler = null,
   // The agent swarm (agent-swarm-host.cjs). GET /swarm = the live roster + forms;
@@ -530,6 +533,39 @@ function createBridgeServer({
         .then((result) => {
           response.writeHead(200, { "content-type": "application/json" });
           response.end(JSON.stringify(result ?? { ok: true }));
+        })
+        .catch((error) => {
+          if (response.headersSent) return;
+          response.writeHead(500, { "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+        });
+      return;
+    }
+
+    if (request.url === "/orb/context" || request.url === "/orb/read-context") {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      if (orbContextHandler == null) {
+        response.writeHead(404);
+        response.end();
+        return;
+      }
+      const isGet = request.url === "/orb/context";
+      if ((isGet && request.method !== "GET") || (!isGet && request.method !== "POST")) {
+        response.writeHead(405, { allow: isGet ? "GET" : "POST" });
+        response.end();
+        return;
+      }
+      const run = isGet
+        ? Promise.resolve().then(() => orbContextHandler("get"))
+        : readJsonBody(request).catch(() => ({})).then((body) => orbContextHandler("read", body || {}));
+      run
+        .then((result) => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify(result ?? { ok: false, reason: "empty" }));
         })
         .catch((error) => {
           if (response.headersSent) return;

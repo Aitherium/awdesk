@@ -285,6 +285,7 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   dispatchCardWork: (card, directive, opts) => dispatchCardWork(card, directive, opts),
   getInputState: () => ensureDesktopRightHook().getInputBindings(),
   cycleMouseMode: () => { ensureDesktopRightHook().cycleHandMode(); if (tray) refreshTrayMenu(); },
+  onReadContext: (opts) => orbWindow.readActiveContext(opts),
   speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
   openUrl: (url) => {
     // Pure Chromium + awcopilot first (owner 2026-12-04: retire Electron AitherBrowser).
@@ -10429,6 +10430,16 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           if (!verdict.ok) return { ...verdict, opened: null, ...desktopStatus() };
         } else if (mode === "app") showDesktopApp();
         return { ok: true, opened: mode === "status" ? null : mode, ...desktopStatus() };
+      },
+      orbContextHandler: async (action, body) => {
+        if (action === "read") {
+          return orbWindow.readActiveContext({
+            fly: body?.fly !== false,
+            reason: String(body?.reason || "bridge"),
+            onlyEditable: Boolean(body?.onlyEditable),
+          });
+        }
+        return orbWindow.getActiveContext();
       },
       shellHandler: async (action, body) => {
         if (action === "overlays-list") {
