@@ -792,7 +792,7 @@ test("the count is a BUTTON, not decoration (owner 2026-11-20: the 58 read as pa
   assert.match(html, /#badge\.on::after \{ content: "›"/, "a chevron says 'this opens something'");
   // The 72 px window ignores clicks outside the disc: the badge must be in the hit test.
   assert.match(html, /function badgeUnder\(e\)/, "the badge's rect is measured");
-  assert.match(html, /toggleHit\(onDisc \|\| Boolean\(m\) \|\| badgeUnder\(e\)\)/, "and it is part of the hit test");
+  assert.match(html, /toggleHit\(onDisc \|\| Boolean\(m\) \|\| (?:onBadge|badgeUnder\(e\))/, "and it is part of the hit test");
   // A keyboard user gets the same door.
   assert.match(html, /badge\.addEventListener\("keydown"/);
   assert.match(html, /role", "button"/);
@@ -2113,15 +2113,32 @@ test("a new companion list drops the tip and hands the swarm back to click-throu
   assert.equal(swarm.ignoreMouse, true, "and the swarm passes clicks through again");
 });
 
-test("the orb page draws no native tooltip; its own line rides the guarded tip window", () => {
+test("the fairy overlay views draw no native HTML tooltips; hover lines ride the guarded tip window", () => {
   const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
   const orb = html.slice(html.indexOf('if (view === "orb")'), html.indexOf('if (view === "swarm")'));
-  assert.doesNotMatch(orb, /<div id="orb" title=/, "no native title on the disc");
-  assert.doesNotMatch(orb, /orb\.title = (?!"")/, "the title is only ever cleared");
-  assert.match(orb, /api\.onHitReset/);
   const swarm = html.slice(html.indexOf('if (view === "swarm")'), html.indexOf("// ── the right-click menu"));
+  const menuToBubble = html.slice(html.indexOf('if (view === "menu")'), html.indexOf('if (view === "bubble")'));
+  for (const [name, slice] of [["orb", orb], ["swarm/pin", swarm], ["menu/tip/nudge", menuToBubble]]) {
+    assert.doesNotMatch(slice, /\stitle="/, `${name}: no native HTML title attribute`);
+    assert.doesNotMatch(slice, /\.title[ \t]*=[ \t]*(?!"")/, `${name}: no native .title assignment (causes ghost OS tooltips)`);
+  }
+  assert.match(orb, /dwell\.on\("badge",\s*badgeTip/, "badge count sentence rides the guarded dwell tip");
+  assert.match(orb, /dwell\.on\("chip",\s*chipTip/, "folded-companion dot rides the guarded dwell tip");
+  assert.match(orb, /api\.onHitReset/);
   assert.match(swarm, /api\.onHitReset/);
   assert.match(swarm, /orbited out from under a still pointer/);
+});
+
+test("a hidden fairy window cannot pop a ghost tip, and flying away drops an active tip", async () => {
+  startAttention();
+  const orb = orbWin();
+  cursor = { x: 500, y: 400 };
+  await invoke("desk:fairy-tip", orb, "39 need you · all workspaces", { x: 500, y: 400 });
+  assert.equal(tipWin().isVisible(), true, "visible orb can show a guarded tip");
+  orbWindow.hideOrb();
+  assert.equal(tipWin().isVisible(), false, "hiding the orb drops the tip");
+  await invoke("desk:fairy-tip", orb, "39 need you · all workspaces", { x: 500, y: 400 });
+  assert.equal(tipWin().isVisible(), false, "a stale dwell IPC from a hidden orb never pops a ghost tip");
 });
 
 // ── owner 2026-11-14: the Aither panel, one box, one button, every action works ──
@@ -2570,10 +2587,13 @@ test("the owner hides the fairy with cards waiting: those cards do not bring it 
   startAttention();
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" })]);
   orbWindow.hideOrb();
+  assert.equal(orbWindow.carriesCards(), false, "owner-hidden fairy yields the attention claim so fallback lanes deliver");
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" })]);
   assert.equal(orbWindow.state().visible, false, "his hide holds for the cards he saw");
+  assert.equal(orbWindow.carriesCards(), false, "still owner-hidden: claim stays off");
   orbWindow.setAttentionCards([blockedCard({ id: "d-h1" }), blockedCard({ id: "d-h2" })]);
   assert.equal(orbWindow.state().visible, true, "a new card surfaces it");
+  assert.equal(orbWindow.carriesCards(), true, "once surfaced again, the fairy reclaims attention");
 });
 
 test("the cluster grows with sessions and decisions, shrinks when they end, and reaps an unreadable source after 30 s", () => {
@@ -2615,7 +2635,7 @@ test("the swarm page keeps the cluster count behind the ring, never a floating n
   // Owner 2026-11-22: no unlabelled "+40" over the cluster. The bead's count lives
   // in its hover line (mateTip) and in the count element's title/aria.
   assert.doesNotMatch(html, /c\.kind === "more" \? `\+\$/, "the bead draws no number");
-  assert.match(html, /countEl\.title = total > 0/, "the ring's total stays in the title");
+  assert.match(html, /const ringLabel = total > 0[\s\S]*?countEl\.setAttribute\("aria-label", ringLabel\)/, "the ring's total stays in aria-label / data-tip (no native title)");
   const main = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
   assert.match(main, /claim: \(\) => \(orbWindow\.carriesCards\(\) \? \{ attention: "fairy" \} : null\)/,
     "the heartbeat claim no longer needs the fairy companion mode or an on-screen fairy");
@@ -2891,6 +2911,47 @@ test("the whisper card shows Read it to me and Answer by voice without opening '
   assert.match(html, /#n-foot button, #n-voice button/);
 });
 
+test("the whisper card shows summary and facts on its face outside 'more' and renders option consequences inline", () => {
+  const html = require("node:fs").readFileSync(require("node:path").join(__dirname, "orb.html"), "utf8");
+  const ctxIdx = html.indexOf('<div id="n-context">');
+  const sumIdx = html.indexOf('<div id="n-sum">');
+  const factsIdx = html.indexOf('<ul id="n-facts">');
+  const actsIdx = html.indexOf('<div id="n-acts">');
+  const extraIdx = html.indexOf('<div id="n-extra">');
+  assert.ok(ctxIdx > 0 && sumIdx > ctxIdx && factsIdx > sumIdx && actsIdx > factsIdx && extraIdx > actsIdx,
+    "summary and facts render directly above the buttons, never hidden behind 'more'");
+  assert.doesNotMatch(html, /#n-extra\s+#n-sum\s*\{[^}]*nowrap/, "summary is never truncated to a single clipped line");
+  assert.match(html, /sub\.className\s*=\s*"cons"/, "option consequences render inline on each button");
+});
+
+test("Read it to me speaks the card's actual question/title followed by concise options (never options-only)", async () => {
+  const calls = startAttention({ micMuted: () => true });
+  const c = {
+    id: "d-g14",
+    title: "awgov G14 refuses any agent podman pull on 5090",
+    kind: "approval",
+    urgency: "high",
+    createdAt: Math.floor((Date.now() - 20 * 60_000) / 1000),
+    options: [
+      { key: "approve-restore", label: "approve-restore", consequence: "Restore the image once." },
+      { key: "hold", label: "hold", consequence: "Keep pulls blocked." },
+    ],
+  };
+  orbWindow.setAttentionCards([c]);
+  orbWindow.__resetAttentionClock();
+  const plan = await orbWindow.attentionTick();
+  assert.equal(plan.act, "nudge");
+  const res = await orbWindow.nudgeAct("read");
+  assert.equal(res.ok, true);
+  assert.ok(calls.speak.length >= 1, "Read it to me invoked speak");
+  const [spoken, opts] = calls.speak[calls.speak.length - 1];
+  assert.equal(opts.force, true, "Read it to me forces speech even when muted");
+  assert.match(spoken, /^awgov G14 refuses any agent podman pull on 5090\./, "must lead with the card title/question");
+  assert.match(spoken, /approve-restore/, "includes concise options");
+  assert.match(spoken, /hold/, "includes concise options");
+  orbWindow.endNudge("seen", { stay: true });
+});
+
 test("a flash re-measures the whisper so an error line is never cut off", () => {
   const html = require("node:fs").readFileSync(require("node:path").join(__dirname, "orb.html"), "utf8");
   const flash = html.slice(html.indexOf("api.onNudgeFlash"), html.indexOf("api.init().then((s) => { if (s && s.nudge)"));
@@ -3151,4 +3212,89 @@ test("the menu page renders the radial fan, not a column: hub, nodes and number 
   assert.match(html, /dataset\.key === e\.key/, "number keys pick a ring button");
   assert.match(html, /ArrowRight/, "arrows walk the ring");
   assert.match(html, /#m-ring/, "the ring is drawn");
+});
+
+test("a whisper card stays open while the OS cursor is on it even if renderer mousemove drops", async () => {
+  startAttention();
+  const now = Math.floor(Date.now() / 1000);
+  orbWindow.setAttentionCards([
+    blockedCard({ id: "d-hold1", agent: "atlas", createdAt: now }),
+    blockedCard({ id: "d-hold2", agent: "lyra", createdAt: now }),
+  ]);
+  assert.equal(orbWindow.peekCard("d-hold1").ok, true);
+  const nw = nudgeWin();
+  const b = nw.getBounds();
+  // Move OS cursor inside the card WITHOUT sending renderer hover:true.
+  cursor = { x: b.x + Math.floor(b.width / 2), y: b.y + Math.floor(b.height / 2) };
+  assert.equal(orbWindow.isNudgeHovered(), true, "OS cursor inside card holds it open without renderer IPC");
+  assert.equal(orbWindow.peekCard("d-hold2").ok, false, "another fairy hover cannot yank a card the cursor is on");
+  // Move OS cursor away from the card: hold releases so normal timeout / swap works.
+  cursor = { x: 10, y: 10 };
+  assert.equal(orbWindow.isNudgeHovered(), false, "moving cursor off releases the hover hold");
+  const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
+  assert.match(html, /pointerenter/, "orb.html wires pointerenter on nudge view");
+  assert.match(html, /box\.matches\(":hover"\)/, "orb.html checks :hover on initial render");
+  orbWindow.endNudge("seen", { stay: true });
+});
+
+test("Decision Card 'go fix it' and 1-click 'fix' dispatch autonomous work with Copilot Fusion/Issue/PR/Review brief; plain Q&A stays in chat", async () => {
+  const fairyAttention = require("./fairy-attention.cjs");
+  assert.equal(fairyAttention.isCardActionDirective("go fix it"), true);
+  assert.equal(fairyAttention.isCardActionDirective("please make a PR and fix this"), true);
+  assert.equal(fairyAttention.isCardActionDirective("@demiurge patch it"), true);
+  assert.equal(fairyAttention.isCardActionDirective("what is this card about?"), false);
+  assert.equal(fairyAttention.isCardActionDirective("why did this fail?"), false);
+
+  const sampleCard = blockedCard({
+    id: "d-fix1",
+    agent: "atlas",
+    title: "aitheros-veil 502 on /api/decisions",
+    summary: "Upstream timeout on :8000",
+    facts: ["host: DESKTOP-EG38V5F", "status: 502"],
+    createdAt: Math.floor(Date.now() / 1000),
+  });
+  const prompt = fairyAttention.buildCardWorkPrompt(sampleCard, "go fix it");
+  assert.match(prompt, /d-fix1/);
+  assert.match(prompt, /Copilot Fusion/);
+  assert.match(prompt, /gh issue/);
+  assert.match(prompt, /gh pr create/);
+  assert.match(prompt, /adk decide ask/);
+
+  const dispatched = [];
+  startAttention({
+    dispatchCardWork: async (card, directive, { emit } = {}) => {
+      dispatched.push({ card, directive });
+      emit?.({ text: "[backend] harness awdk", phase: "run" });
+      emit?.({ text: "[session] awdk/default sess-fix-42", phase: "run", session: "sess-fix-42" });
+      return { ok: true, session: "sess-fix-42", backend: "harness", reply: "Opened PR #999." };
+    },
+  });
+  orbWindow.setAttentionCards([sampleCard]);
+  assert.equal(orbWindow.peekCard("d-fix1").ok, true);
+  const nw = nudgeWin();
+
+  // 1. Typing "go fix it" in the card chat box dispatches real autonomous work (no ReferenceError drop)
+  const r1 = await invoke("desk:nudge-act", nw, "chat", "go fix it");
+  assert.equal(r1.ok, true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(dispatched.length, 1, "nudgeAct('chat', 'go fix it') must dispatch dispatchCardWork");
+  assert.equal(dispatched[0].card.id, "d-fix1");
+  assert.equal(dispatched[0].directive, "go fix it");
+
+  // 2. 1-click "Fix with Aither" button (nudgeAct("fix")) dispatches autonomous work too
+  assert.equal(orbWindow.peekCard("d-fix1").ok, true);
+  const r2 = await invoke("desk:nudge-act", nw, "fix");
+  assert.equal(r2.ok, true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(dispatched.length, 2, "nudgeAct('fix') must dispatch dispatchCardWork");
+  assert.equal(dispatched[1].card.id, "d-fix1");
+
+  // 3. Plain Q&A on the card still answers via vision/ask (not dispatchCardWork)
+  let visionAsked = false;
+  orbWindow.__setCapture(captureFake());
+  orbWindow.__setAskVision(async () => { visionAsked = true; return { ok: true, text: "It is a 502 alert.", via: "test" }; });
+  const r3 = await orbWindow.askText("what is this card about?");
+  assert.equal(r3.ok, true);
+  assert.equal(visionAsked, true, "plain Q&A on card must stay on ask/vision chat path");
+  assert.equal(dispatched.length, 2, "plain Q&A must not trigger autonomous dispatchCardWork");
 });

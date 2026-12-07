@@ -79,6 +79,7 @@ async function runHarnessCommand(text, {
   token = undefined,
   cwd = process.env.AWDESK_COMMAND_CWD || "C:\\AitherOS-Fresh",
   harness = DEFAULT_HARNESS(),
+  modelProfile = process.env.AWDESK_FUSION_PROFILE || undefined,
   systemPromptAppend = BUILTIN_APPEND,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   pollMs = POLL_MS,
@@ -89,7 +90,7 @@ async function runHarnessCommand(text, {
     ok: false, reply, kind: "agent", verdict: { ok: false, error: reply }, session: null, ...extra,
   });
   if (!bearer) {
-    return failed("no harness token (~/.aither/harness_token) — the daemon never ran here? start it: adk harness serve");
+    return failed("no harness token (~/.aither/harness_token) — the daemon never ran here? start it: adk harness serve", { unreachable: true });
   }
   const addr = parseAddress(text);
   if (!addr.prompt) return failed("nothing to run — type a sentence after the @agent / skill address");
@@ -102,11 +103,12 @@ async function runHarnessCommand(text, {
     owner: "desk",
     system_prompt_append: systemPromptAppend,
   };
+  if (modelProfile) body.model_profile = String(modelProfile);
   if (addr.agent) body.agent = addr.agent;
   if (addr.skill) { body.skill = addr.skill; body.skill_arguments = addr.skillArguments; }
 
   emit({
-    text: `[backend] harness ${harness}${addr.agent ? ` @${addr.agent}` : ""}${addr.skill ? ` /skill ${addr.skill}` : ""}`,
+    text: `[backend] harness ${harness}${modelProfile ? ` (${modelProfile})` : ""}${addr.agent ? ` @${addr.agent}` : ""}${addr.skill ? ` /skill ${addr.skill}` : ""}`,
     phase: "run",
   });
 
@@ -116,7 +118,7 @@ async function runHarnessCommand(text, {
     if (!res.ok) return failed(`daemon refused the session (${res.status}): ${await detailOf(res)}`);
     created = await res.json();
   } catch (error) {
-    return failed(unreachable(error));
+    return failed(unreachable(error), { unreachable: true });
   }
   const sessionId = created && created.id;
   if (!sessionId) return failed("daemon created no session id");
@@ -197,18 +199,27 @@ async function runHarnessCommand(text, {
 
 /**
  * Route a CommandAgent's agent lane through the daemon. Installed by
- * command-window.cjs when AWDESK_COMMAND_BACKEND=harness; the fleet lane,
- * queueing, transcript and relay ack stay exactly as they are.
+ * command-window.cjs when AWDESK_COMMAND_BACKEND=auto (default) or harness;
+ * in `auto` mode, falls back cleanly to the agent's original claude lane if
+ * the harness token is absent or :8362 is unreachable.
  */
 function installHarnessBackend(agent, options = {}) {
+  const { auto = false, ...runOpts } = options;
+  const fallbackHandler = typeof agent._handleAgentCommand === "function"
+    ? agent._handleAgentCommand.bind(agent)
+    : null;
   agent._handleAgentCommand = async function handleAgentCommand(id, text) {
     const result = await runHarnessCommand(text, {
-      ...options,
+      ...runOpts,
       emit: (payload) => this.emit("progress", { id, ...payload }),
     });
+    if (auto && !result.ok && result.unreachable && fallbackHandler) {
+      this.emit("progress", { id, text: "[backend] harness :8362 unavailable — falling back to claude lane", phase: "run" });
+      return fallbackHandler(id, text);
+    }
     return { id, ...result };
   };
-  agent.commandBackend = "harness";
+  agent.commandBackend = auto ? "auto" : "harness";
   return agent;
 }
 

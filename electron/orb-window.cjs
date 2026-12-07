@@ -2766,8 +2766,13 @@ async function askText(text, { slotId = null } = {}) {
   if (!claimAsk()) return busyLine();
   try {
     // Chatting about a card (the whisper's Chat, or Alt+Space -> "Ask the fairy
-    // about"): the card is the context, ahead of a held file or a past screen.
+    // about"): imperative action directives ("go fix it", "make a PR", "@agent", "/skill")
+    // dispatch a REAL autonomous session via :8362 harness + Copilot Fusion; plain Q&A
+    // stays in fast card chat.
     if (bubbleMode === "card" && cardChat) {
+      if (fairyAttention.isCardActionDirective(said) && typeof (attentionHooks && attentionHooks.dispatchCardWork) === "function") {
+        return await runCardWork(cardChat.card || { id: cardChat.id, title: cardChat.title }, said, { slotId });
+      }
       const question = fairyAttention.chatQuestion(cardChat.context, said);
       const shot = await captureScreen();
       if (!shot) {
@@ -5558,17 +5563,74 @@ async function nudgeAct(action, key) {
     return { ok: speakNudge(n.decision, { force: true }) };
   }
   if (what === "talk") return talkNudge(n);
+  if (what === "fix") {
+    const r = chatAboutCard(card.id);
+    const directive = String(key || "").trim()
+      || "Go fix this end-to-end: diagnose, file/update issue, fix in isolated worktree with test, open PR, review, and notify me when ready.";
+    if (r.ok) {
+      try { send("orb:prefill-send", { text: directive }); } catch { /* ignore */ }
+      if (nudging === n) endNudge("seen", { stay: true });
+      void askText(directive);
+    }
+    return r;
+  }
   if (what === "chat") {
     const r = chatAboutCard(card.id);
     const initialText = String(key || "").trim();
-    if (r.ok && initialText) {
-      setTimeout(() => { try { send("orb:prefill-send", { text: initialText }); } catch { /* ignore */ } }, 120);
-      try { void handleOrbSend(initialText); } catch { /* fallback to open bubble */ }
-    }
     if (r.ok && nudging === n) endNudge("seen", { stay: true });
+    if (r.ok && initialText) {
+      try { send("orb:prefill-send", { text: initialText }); } catch { /* ignore */ }
+      void askText(initialText);
+    }
     return r;
   }
   return { ok: false, error: `unknown nudge action ${what}` };
+}
+
+/**
+ * Dispatch an autonomous engineering/ops session for a Decision Card through
+ * main's `dispatchCardWork` hook (:8362 harness + Copilot Fusion + CommandAgent
+ * fallback), streaming `[backend]`/`[session]`/`[tool]` rows into the orb bubble.
+ */
+async function runCardWork(card, directive, { slotId = null } = {}) {
+  const fn = attentionHooks && attentionHooks.dispatchCardWork;
+  if (typeof fn !== "function") {
+    fail("Autonomous card dispatch is not wired in this build.", { code: "dispatch" });
+    return { ok: false, error: "dispatchCardWork unavailable" };
+  }
+  let liveSession = "";
+  pushStatus("Dispatching autonomous session (Copilot Fusion + agents)…", 120000);
+  const emit = (payload) => {
+    if (!payload) return;
+    if (payload.session) liveSession = String(payload.session);
+    const line = String(payload.text || "").trim();
+    if (/^\[(backend|session|tool|error)\]/i.test(line)) {
+      pushStatus(line, 120000);
+    }
+  };
+  try {
+    const res = await fn(card, directive, { emit });
+    dropStatuses();
+    const sess = String((res && res.session) || liveSession || "").trim();
+    if (res && res.ok) {
+      const body = String(res.reply || "").trim();
+      const head = sess
+        ? `Dispatched autonomous session ${sess} (${res.backend || "harness"}).`
+        : `Dispatched autonomous fix (${res.backend || "harness"}).`;
+      const out = body ? `${head}\n\n${body}` : head;
+      answer(out, { via: "card-work", session: sess || undefined });
+      speakAnswer(head, slotId, { onlyIfAttached: true });
+      return { ok: true, via: "card-work", session: sess || null, text: out };
+    }
+    const err = String((res && (res.error || res.reply)) || "Could not dispatch autonomous session.");
+    fail(err, { code: "dispatch" });
+    return { ok: false, error: err, session: sess || null };
+  } catch (err) {
+    dropStatuses();
+    const msg = String((err && err.message) || err || "Autonomous dispatch failed.");
+    fail(msg, { code: "dispatch" });
+    return { ok: false, error: msg };
+  }
 }
 
 /** The chime for a nudge at `level`, or null when the fairy should stay silent. */
@@ -5674,6 +5736,7 @@ function chatAboutCard(id) {
     who: f.known || f.crew ? f.label : "",
     title: String(card.title || "this card").replace(/^Claude Code needs you:\s*/i, "").slice(0, 80),
     context: fairyAttention.chatContext(card, Date.now(), { session }),
+    card,
   };
   suppressed = false;
   bubbleMode = "card";

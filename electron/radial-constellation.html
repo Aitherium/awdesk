@@ -144,16 +144,20 @@
   if (api.onState) {
     api.onState((payload) => {
       if (!payload) return;
+      if (payload.telemetryOnly) {
+        if (typeof payload.gpuLabel === "string") state.gpuLabel = payload.gpuLabel;
+        return;
+      }
       state.shellLabel = payload.shellActive ? "Encased" : "Desk";
       state.gpuLabel = payload.gpuLabel || "";
       state.cursorX = typeof payload.cursorX === "number" ? payload.cursorX : null;
       state.cursorY = typeof payload.cursorY === "number" ? payload.cursorY : null;
       if (typeof payload.initialTier === "number") {
         state.activeTier = payload.initialTier;
-        state.bloom = payload.initialTier >= 0 ? 0.55 : 0;
+        state.bloom = payload.initialTier >= 0 ? 0.65 : 0;
       }
       t0 = performance.now();
-      state.openAnim = 0.08;
+      state.openAnim = 0.55;
     });
   }
 
@@ -187,9 +191,9 @@
     const { cx, cy } = getCenter();
     const now = (performance.now() - t0) / 1000;
 
-    if (state.openAnim < 1) state.openAnim = Math.min(1, state.openAnim + 0.16);
-    if (state.activeTier >= 0 && state.bloom < 1) state.bloom = Math.min(1, state.bloom + 0.24);
-    else if (state.activeTier < 0 && state.bloom > 0) state.bloom = Math.max(0, state.bloom - 0.22);
+    if (state.openAnim < 1) state.openAnim = Math.min(1, state.openAnim + 0.28);
+    if (state.activeTier >= 0 && state.bloom < 1) state.bloom = Math.min(1, state.bloom + 0.30);
+    else if (state.activeTier < 0 && state.bloom > 0) state.bloom = Math.max(0, state.bloom - 0.28);
 
     const oa = state.openAnim;
     const sOpen = 0.88 + 0.12 * oa;
@@ -428,7 +432,13 @@
 
     ctx.font = "11px 'JetBrains Mono', 'Consolas', monospace";
     ctx.fillStyle = `rgba(174, 192, 220, ${0.86 * oa})`;
-    ctx.fillText("0 Rolodex  ·  1–6 Rings  ·  Scroll Rotate  ·  Click Fairy Summon  ·  Type to Search  ·  Esc Close", cx, cy + R_T2_OUT + 30);
+    const hintText = "0 Rolodex  ·  1–6 Rings  ·  Scroll Rotate  ·  Click Fairy Summon  ·  Type to Search  ·  Esc Close";
+    const hintPad = 24;
+    const hintMaxW = Math.max(200, w - hintPad * 2);
+    const hintW = Math.min(ctx.measureText(hintText).width, hintMaxW);
+    const hintX = Math.max(hintPad + hintW / 2, Math.min(w - hintPad - hintW / 2, cx));
+    const hintY = Math.min(h - 18, cy + R_T2_OUT + 30);
+    ctx.fillText(hintText, hintX, hintY, hintMaxW);
 
     ctx.restore();
     requestAnimationFrame(draw);

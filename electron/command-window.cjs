@@ -22,10 +22,12 @@ let ipcWired = false;
 function getAgent(fleetControl) {
   if (!agent) {
     agent = new CommandAgent({ fleetControl });
-    // AWDESK_COMMAND_BACKEND=harness: the agent lane runs as ONE session on the
-    // awdk harness daemon (@agent /skill addressing) instead of `claude -p`.
-    // Opt-in until the parity test is green (daily-driver plan, decision 5).
-    if (process.env.AWDESK_COMMAND_BACKEND === "harness") installHarnessBackend(agent);
+    // Default AWDESK_COMMAND_BACKEND=auto: prefer :8362 awdk harness daemon (Copilot Fusion +
+    // local/platform agents + skills) when token & daemon are reachable, falling back cleanly
+    // to `claude -p` when :8362 is down or AWDESK_COMMAND_BACKEND=claude is explicitly set.
+    const backendMode = String(process.env.AWDESK_COMMAND_BACKEND || "auto").trim().toLowerCase();
+    if (backendMode === "harness") installHarnessBackend(agent, { auto: false });
+    else if (backendMode !== "claude") installHarnessBackend(agent, { auto: true });
     agent.on("progress", (payload) => {
       if (commandWindow && !commandWindow.isDestroyed()) {
         commandWindow.webContents.send("desk:command-progress", payload);

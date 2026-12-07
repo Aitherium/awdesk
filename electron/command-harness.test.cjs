@@ -120,3 +120,32 @@ test("installHarnessBackend routes only the agent lane and tags progress with th
   assert.equal(r.reply, "done");
   assert.ok(rows.length > 0 && rows.every((p) => p.id === "id-9"));
 });
+
+test("runHarnessCommand forwards modelProfile as model_profile and auto mode falls back to claude lane when daemon is unreachable", async () => {
+  const d = fakeDaemon({ events: [{ seq: 1, kind: "text.delta", text: "fusion ok" }, { seq: 2, kind: "turn.completed" }] });
+  const r = await runHarnessCommand("fix it", {
+    fetchImpl: d.fetchImpl, token: "t", daemon: "http://d", modelProfile: "fusion-auto", sleep: noSleep,
+  });
+  assert.equal(r.ok, true);
+  const create = d.calls.find((c) => /\/sessions$/.test(c.url));
+  assert.equal(create.body.model_profile, "fusion-auto");
+
+  const agent = new EventEmitter();
+  let claudeCalled = false;
+  agent._handleAgentCommand = async (id, text) => {
+    claudeCalled = true;
+    return { id, ok: true, reply: `claude:${text}`, kind: "agent" };
+  };
+  installHarnessBackend(agent, {
+    auto: true,
+    fetchImpl: async () => { const e = new Error("offline"); e.cause = { code: "ECONNREFUSED" }; throw e; },
+    token: "t",
+    daemon: "http://d",
+    sleep: noSleep,
+  });
+  assert.equal(agent.commandBackend, "auto");
+  const fb = await agent._handleAgentCommand("id-10", "go fix it");
+  assert.equal(claudeCalled, true, "auto backend falls back to claude lane when :8362 is unreachable");
+  assert.equal(fb.ok, true);
+  assert.equal(fb.reply, "claude:go fix it");
+});

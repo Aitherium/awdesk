@@ -109,6 +109,7 @@ contextBridge.exposeInMainWorld("aitherOrb", {
   onNudge: (fn) => on("orb:nudge", fn),
   onNudgeView: (fn) => on("orb:nudge-view", fn),
   onNudgeFlash: (fn) => on("orb:nudge-flash", fn),
+  onPrefillSend: (fn) => on("orb:prefill-send", fn),
   // The agent fairy (agent-fairy.cjs): whose colours the fairy wears, the
   // companions orbiting it. `peek` is refused since 2026-11-12: a hover never opens a card.
   onFairy: (fn) => on("orb:fairy", fn),

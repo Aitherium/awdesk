@@ -1030,6 +1030,64 @@ function chatQuestion(context, said) {
   return `${context}\n\nAnswer about THIS card (not about the screen unless asked). The owner asks: ${q}`;
 }
 
+const CARD_ACTION_RE = /^(?:@[A-Za-z0-9_-]+|\/[A-Za-z0-9_.:-]+)\b|\b(?:go\s+fix|fix\s+it|fix\s+this|fix\s+the|resolve(?:\s+it|\s+this)?|investigate(?:\s+it|\s+this)?|open\s+a\s+pr|make\s+a\s+pr|create\s+a\s+pr|file\s+an?\s+issue|handle\s+it|take\s+care\s+of|repair|patch(?:\s+it|\s+this)?|deploy(?:\s+it|\s+this)?|restart(?:\s+it|\s+this)?|debug(?:\s+it|\s+this)?)\b/i;
+const PLAIN_QUESTION_START_RE = /^(?:what|why|how|who|when|where|which|is\s+this|is\s+it|are\s+these|can\s+you\s+explain|explain|tell\s+me|summarize|describe)\b/i;
+
+/**
+ * True when the owner's reply on a Decision Card is an imperative directive to
+ * autonomously act/fix/investigate/PR rather than a plain Q&A question.
+ */
+function isCardActionDirective(text) {
+  const s = String(text || "").trim();
+  if (!s) return false;
+  if (/^(?:@[A-Za-z0-9_-]+|\/[A-Za-z0-9_.:-]+)\b/.test(s)) return true;
+  if (CARD_ACTION_RE.test(s)) return true;
+  if (PLAIN_QUESTION_START_RE.test(s) || s.endsWith("?")) return false;
+  return false;
+}
+
+/**
+ * Build the autonomous engineering prompt dispatched to the :8362 harness daemon
+ * (Copilot Fusion + local & platform agents + skills/tools) for a Decision Card.
+ */
+function buildCardWorkPrompt(card, directive) {
+  const c = card && typeof card === "object" ? card : {};
+  const id = clipText(c.id || "", 40);
+  const title = clipText(String(c.title || "Decision card").replace(/^Claude Code needs you:\s*/i, ""), 220);
+  const summary = clipText(c.summary || c.detail || "", 900);
+  const facts = Array.isArray(c.facts)
+    ? c.facts.filter((f) => typeof f === "string" && f.trim()).slice(0, 6).map((f) => `- ${clipText(f, 240)}`)
+    : [];
+  const source = clipText(c.source || c.agent || "", 80);
+  const host = clipText(c.host || c.hostname || "", 80);
+  const dir = clipText(directive || "Go fix this end-to-end.", 400);
+
+  const lines = [
+    `OWNER DIRECTIVE ON DECISION CARD ${id ? `[${id}]` : ""}: ${dir}`.trim(),
+    "",
+    "CARD CONTEXT:",
+    `- Card ID: ${id || "(unknown)"}`,
+    `- Title: ${title}`,
+  ];
+  if (source) lines.push(`- Source / Agent: ${source}`);
+  if (host) lines.push(`- Host: ${host}`);
+  if (summary) lines.push(`- Summary: ${summary}`);
+  if (facts.length) {
+    lines.push("- Facts:");
+    lines.push(...facts);
+  }
+  lines.push(
+    "",
+    "AUTONOMOUS EXECUTION CONTRACT:",
+    "1. Diagnose the live root cause directly (inspect logs, services, and code — do not guess).",
+    "2. Use Copilot Fusion (local flagship + cloud escalation) together with local & platform agents (Demiurge, Atlas, Lyra) and installed skills/tools.",
+    "3. File or update the GitHub issue (`gh issue`), implement the fix in an isolated worktree (`awgit wt`) with a regression test, and open a PR (`gh pr create`).",
+    "4. Run adversarial/peer review and verify tests pass cleanly.",
+    "5. Notify the owner via a Decision Card (`adk decide ask`) ONLY when a verified PR is ready to merge or on a real B1/B2/B3 blocker.",
+  );
+  return lines.join("\n");
+}
+
 module.exports = {
   LEVEL,
   DEFAULTS,
@@ -1074,4 +1132,6 @@ module.exports = {
   chimePattern,
   chatContext,
   chatQuestion,
+  isCardActionDirective,
+  buildCardWorkPrompt,
 };

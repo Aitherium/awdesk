@@ -2429,6 +2429,11 @@
         if (!l || typeof l.url !== "string" || !/^https?:\/\//i.test(l.url)) continue;
         links.append(button(l.label || l.url, "link ext", () => api.nudgeAct("open-url", l.url), l.url));
       }
+      if (!v.credential) {
+        links.append(
+          button("Fix with Aither", "link", () => api.nudgeAct("fix"), "Dispatch autonomous fix (Copilot Fusion + agents + issue/PR/review)"),
+        );
+      }
       links.append(
         button("Copy", "link", () => {
           const sel = window.getSelection && String(window.getSelection()).trim();
@@ -3251,6 +3256,7 @@
     });
 
     api.onLine(render);
+    if (api.onPrefillSend) api.onPrefillSend((p) => { if (p && p.text) render({ kind: "status", text: "You: " + String(p.text) }); });
     api.onHold(renderHold);
     api.onResults(renderResults);
     api.onTrips(renderTrips);

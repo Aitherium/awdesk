@@ -205,6 +205,7 @@ function createEncasingShell({
   speakAloud = () => {},
   openUrl = () => {},
   onStateChange = () => {},
+  readTelemetry = readHostTelemetry,
   statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
 } = {}) {
   const { BrowserWindow, ipcMain, screen, shell, clipboard, Menu } = electron || {};
@@ -215,6 +216,12 @@ function createEncasingShell({
   let leftWin = null;
   let rightWin = null;
   let radialWin = null;
+  let lastGpuLabel = "";
+  let lastGpuAt = 0;
+  let gpuRefreshPending = null;
+  let lastRadialShowAt = 0;
+  let lastRadialHideAt = 0;
+  let lastRadialBoundsKey = "";
   let launcherWin = null;
   let calendarWin = null;
   let expeditionWin = null;
@@ -1614,6 +1621,8 @@ function createEncasingShell({
     }
     // Pre-warm installed Windows apps cache asynchronously so Super Launcher returns Steam/Discord/etc. in 0ms
     setTimeout(() => { void listInstalledApps(false); }, 1500);
+    // Pre-warm hidden Radial Constellation window + cached GPU label so Alt+Space opens in <16ms
+    setTimeout(() => { prewarmRadial(); }, 800);
     notifyState();
     return getState();
   }
@@ -1816,27 +1825,19 @@ function createEncasingShell({
   function closeRadial() {
     if (radialWin && !radialWin.isDestroyed()) {
       radialWin.hide();
+      lastRadialHideAt = Date.now();
     }
   }
 
-  async function toggleRadial(initialTier = -1) {
-    if (linuxDelegate("awnix-radial", [])) return;
-    wireIpc();
-    if (radialWin && !radialWin.isDestroyed() && radialWin.isVisible()) {
-      radialWin.hide();
-      return;
-    }
-    const cursor = screen.getCursorScreenPoint();
-    const disp = screen.getDisplayNearestPoint(cursor);
-    const b = disp.bounds;
-    const cursorX = Math.round(cursor.x - b.x);
-    const cursorY = Math.round(cursor.y - b.y);
+  function ensureRadialWindow(b) {
+    const boundsKey = `${b.x},${b.y},${b.width},${b.height}`;
     if (!radialWin || radialWin.isDestroyed()) {
       radialWin = new BrowserWindow({
         x: b.x,
         y: b.y,
         width: b.width,
         height: b.height,
+        show: false,
         transparent: true,
         frame: false,
         resizable: false,
@@ -1852,29 +1853,90 @@ function createEncasingShell({
           nodeIntegration: false,
         },
       });
+      lastRadialBoundsKey = boundsKey;
       radialWin.setAlwaysOnTop(true, "screen-saver");
       radialWin.loadFile(path.join(__dirname, "radial-constellation.html"));
-      radialWin.on("blur", () => { if (radialWin && !radialWin.isDestroyed()) radialWin.hide(); });
-      radialWin.on("closed", () => { radialWin = null; });
-    } else {
+      radialWin.on("blur", () => {
+        if (Date.now() - lastRadialShowAt < 180) return;
+        if (radialWin && !radialWin.isDestroyed() && radialWin.isVisible()) {
+          radialWin.hide();
+          lastRadialHideAt = Date.now();
+        }
+      });
+      radialWin.on("closed", () => {
+        radialWin = null;
+        lastRadialBoundsKey = "";
+      });
+    } else if (boundsKey !== lastRadialBoundsKey) {
       radialWin.setBounds(b);
+      lastRadialBoundsKey = boundsKey;
     }
+    return radialWin;
+  }
 
-    const telem = await readHostTelemetry();
-    const gpuLabel = telem.vramTot ? `${telem.gpuName || "GPU"} ${telem.vramUsed}/${telem.vramTot}M · ${telem.gpuUtil}%` : "";
+  function refreshRadialTelemetryAsync() {
+    if (Date.now() - lastGpuAt < 5000 && lastGpuLabel) return;
+    if (gpuRefreshPending) return;
+    gpuRefreshPending = Promise.resolve()
+      .then(() => readTelemetry())
+      .then((telem) => {
+        if (!telem) return;
+        const label = telem.vramTot
+          ? `${telem.gpuName || "GPU"} ${telem.vramUsed}/${telem.vramTot}M · ${telem.gpuUtil}%`
+          : "";
+        lastGpuLabel = label;
+        lastGpuAt = Date.now();
+        if (radialWin && !radialWin.isDestroyed() && radialWin.isVisible()) {
+          radialWin.webContents.send("aither-radial:state", {
+            telemetryOnly: true,
+            gpuLabel: lastGpuLabel,
+          });
+        }
+      })
+      .catch(() => { /* non-fatal */ })
+      .finally(() => { gpuRefreshPending = null; });
+  }
+
+  function prewarmRadial() {
+    if (process.platform === "linux" || !BrowserWindow || !screen) return;
+    try {
+      wireIpc();
+      const disp = screen.getPrimaryDisplay();
+      if (disp && disp.bounds) ensureRadialWindow(disp.bounds);
+      refreshRadialTelemetryAsync();
+    } catch { /* ignore */ }
+  }
+
+  function toggleRadial(initialTier = -1) {
+    if (linuxDelegate("awnix-radial", [])) return;
+    wireIpc();
+    if (radialWin && !radialWin.isDestroyed() && radialWin.isVisible()) {
+      radialWin.hide();
+      lastRadialHideAt = Date.now();
+      return;
+    }
+    const cursor = screen.getCursorScreenPoint();
+    const disp = screen.getDisplayNearestPoint(cursor);
+    const b = disp.bounds;
+    const cursorX = Math.round(cursor.x - b.x);
+    const cursorY = Math.round(cursor.y - b.y);
+    ensureRadialWindow(b);
+
     const sendState = () => {
       radialWin?.webContents.send("aither-radial:state", {
         shellActive: active || Boolean(leftWin && !leftWin.isDestroyed()),
-        gpuLabel,
+        gpuLabel: lastGpuLabel,
         initialTier,
         cursorX,
         cursorY,
       });
     };
-    if (radialWin.webContents.isLoading()) radialWin.webContents.once("did-finish-load", sendState);
+    if (radialWin.webContents.isLoading?.()) radialWin.webContents.once("did-finish-load", sendState);
     else sendState();
+    lastRadialShowAt = Date.now();
     radialWin.show();
     radialWin.focus();
+    refreshRadialTelemetryAsync();
   }
 
   async function toggleMinimizeLeft() {
