@@ -25,7 +25,7 @@ const NUMBER_WORDS = [
   ["six", "sixth", "6"],
 ];
 const SPOKEN = ["one", "two", "three", "four", "five", "six"];
-const AFFIRM = /^(yes|yeah|yep|sure|ok(ay)?|do it|go( ahead)?|approve[d]?|sounds good|the recommended( one)?)\b/;
+const AFFIRM = /^(yes|yeah|yep|yup|sure|ok(ay)?|ship it|do it|let s do it|go( ahead)?|approve[d]?|sounds good|(the )?recommended( one)?)\b/;
 const MAX_OPTIONS = SPOKEN.length;
 
 function norm(text) {
@@ -120,11 +120,13 @@ function matchReply(card, transcript) {
         return pick(scored[0].o);
       }
     }
-    // A bare yes means the raiser's recommendation -- or the only option.
+    // A bare yes/yeah/ship it means the raiser's recommendation -- or the first option.
     if (AFFIRM.test(said) && words.length <= 5) {
       const rec = options.find((o) => o.recommended)
         || options.find((o) => o.key === card.defaultKey)
-        || (options.length === 1 ? options[0] : null);
+        || options.find((o) => /\brecommended\b/i.test(String(o.label || "")))
+        || options[0]
+        || null;
       if (rec) return pick(rec);
     }
   }

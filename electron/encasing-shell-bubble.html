@@ -268,8 +268,16 @@
         optsRow.querySelectorAll("button").forEach((b) => { b.disabled = true; });
         subEl.textContent = `submitting '${lbl}'…`;
         try {
-          const ok = payload.cardId ? await api.answerCard?.(payload.cardId, String(o.key || "")) : false;
-          if (ok !== false) {
+          const ok = payload.cardId
+            ? await Promise.race([
+                Promise.resolve(api.answerCard?.(payload.cardId, String(o.key || ""))),
+                new Promise((resolve) => setTimeout(() => resolve("__timeout__"), 10000)),
+              ])
+            : false;
+          if (ok === "__timeout__") {
+            subEl.textContent = "! Timed out — try again or reply below";
+            optsRow.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+          } else if (ok !== false) {
             subEl.textContent = `✓ Answered: ${lbl}`;
             setPinned(false);
             scheduleHide(3500);

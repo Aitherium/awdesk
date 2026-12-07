@@ -170,6 +170,19 @@ function normalizeProvenance({ mode = "", openMic = false, cardWaiting = false }
  * @param {boolean} [input.pcPlaying]  true when PC audio was audibly playing during capture
  * @returns {{pass:boolean,text:string,provenance:string,addressed:boolean,reasons:string[]}}
  */
+const DIRECT_CARD_REPLY_RE = /^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|ship it|do it|let'?s do it|go ahead|approve[d]?|sounds good|(?:the )?recommended(?: one)?|(?:option )?(?:one|two|three|four|five|six|1|2|3|4|5|6)|(?:the )?(?:first|second|third|fourth|fifth|sixth)(?: one)?|hold|hold on|wait|no|nope|cancel|reject|deny|later|not now|snooze(?: it)?)(?: please| thanks)?$/;
+
+function isDirectCardReply(raw) {
+  const cleaned = String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9'\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return false;
+  if (cleaned.split(" ").length > 5) return false;
+  return DIRECT_CARD_REPLY_RE.test(cleaned);
+}
+
 function assessVoice({
   text,
   provenance = "unknown",
@@ -179,6 +192,7 @@ function assessVoice({
   pcPlaying = false,
   explicitGesture = false,
   cardOptionMatched = false,
+  cardActive = false,
 } = {}) {
   const raw = normalize(text);
   const prov = PROVENANCES.includes(provenance) ? provenance : "unknown";
@@ -195,9 +209,13 @@ function assessVoice({
   //    owner gesture behind a sentence, so its words must name the desk (or a
   //    speaker id must prove the owner is talking).
   //    When the owner explicitly pressed Push-To-Talk / "Answer by voice"
-  //    (explicitGesture) or spoke a direct option match on an active card while
-  //    no PC audio is playing (cardOptionMatched), let the card answer through.
-  const cardDirectOk = Boolean(explicitGesture || (cardOptionMatched && !pcPlaying));
+  //    (explicitGesture), spoke a direct option match on an active card
+  //    (cardOptionMatched), or gave a clean direct short reply ("Yeah.", "Ship it",
+  //    "First one", "Hold", "No", etc.) while a card prompt is actively awaiting
+  //    an answer (cardActive) and no PC audio is playing, let the card answer through.
+  const cardDirectOk = Boolean(
+    explicitGesture || ((cardOptionMatched || (cardActive && isDirectCardReply(raw))) && !pcPlaying),
+  );
   if (prov === "open-mic" && !addressed && !ownerVoice) {
     reasons.push("open microphone needs a wake word or a direct address");
   }
@@ -303,6 +321,7 @@ function createRejectionLog({
 module.exports = {
   PROVENANCES,
   WHISPER_PHANTOMS,
+  isDirectCardReply,
   assessVoice,
   fragmentReason,
   notSpeechReason,

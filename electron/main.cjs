@@ -4311,6 +4311,9 @@ async function handleVoiceHeard(text, provenance) {
   // armed the microphone: the desk opened it, not the owner's own gesture.
   const provMode = provenance && typeof provenance === "object" ? String(provenance.mode || "") : "";
   const explicitGesture = provMode === "push-to-talk" || provMode === "one-shot";
+  const cardActive = Boolean(
+    voiceAsk.waiting || (lastCardAnnouncedAt && (Date.now() - lastCardAnnouncedAt) < 45000),
+  );
   const kind = voiceGate.normalizeProvenance({
     mode: provMode,
     openMic: openMicOn,
@@ -4319,8 +4322,9 @@ async function handleVoiceHeard(text, provenance) {
   let cardOptionMatched = false;
   if (kind === "card-answer") {
     try {
-      const activeId = voiceAskCardId || (orbWindow.nudgeCard && orbWindow.nudgeCard()?.id) || null;
-      const activeCard = activeId ? openDecisions.find((c) => c && c.id === activeId) : null;
+      const nudgeCard = orbWindow.nudgeCard ? orbWindow.nudgeCard() : null;
+      const activeId = voiceAskCardId || (nudgeCard && nudgeCard.id) || null;
+      const activeCard = (activeId ? openDecisions.find((c) => c && c.id === activeId) : null) || nudgeCard || null;
       if (activeCard) {
         const mr = require("./voice-card.cjs").matchReply(activeCard, raw);
         cardOptionMatched = Boolean(mr && (mr.kind === "answer" || mr.kind === "later"));
@@ -4328,7 +4332,7 @@ async function handleVoiceHeard(text, provenance) {
     } catch { /* best-effort */ }
   }
   const verdict = voiceGate.assessVoice({
-    text: raw, provenance: kind, wakeWord, pcPlaying: pcAudioAudible(), explicitGesture, cardOptionMatched,
+    text: raw, provenance: kind, wakeWord, pcPlaying: pcAudioAudible(), explicitGesture, cardOptionMatched, cardActive,
   });
   listenState = "idle";
   syncOrbVoiceState();
@@ -4475,6 +4479,7 @@ const voiceAsk = require("./voice-ask.cjs").createVoiceAsk({
 // immediately cancels the 90s voice wait and dismisses the whisper card instead
 // of timing out with "I did not get that (no answer within 90s)".
 let voiceAskCardId = null;
+let lastCardAnnouncedAt = 0;
 
 /**
  * Ask a decision card aloud and apply the spoken reply: a number or an
@@ -4484,6 +4489,7 @@ let voiceAskCardId = null;
 async function answerCardByVoice(card, { promptOverride = null, history = [] } = {}) {
   const { cardPrompt, cardChatContext, matchReply } = require("./voice-card.cjs");
   voiceAskCardId = card && card.id ? card.id : null;
+  lastCardAnnouncedAt = Date.now();
   let res;
   try {
     res = await voiceAsk.ask(promptOverride || cardPrompt(card), { timeoutMs: 90000 });

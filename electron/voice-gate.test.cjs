@@ -192,3 +192,36 @@ test("a real request that opens with a pleasantry still passes", () => {
   assert.equal(verdict.pass, true, verdict.reasons.join("; "));
   assert.equal(verdict.text, text);
 });
+
+test("direct short card answers pass when a card is active without needing wake word", () => {
+  const directAnswers = [
+    "Yeah.",
+    "Yes.",
+    "Yep.",
+    "Ship it.",
+    "Do it.",
+    "Go ahead.",
+    "Approve.",
+    "First one.",
+    "Second one.",
+    "Recommended.",
+    "Hold.",
+    "No.",
+    "Later.",
+  ];
+  for (const text of directAnswers) {
+    const ok = gate.assessVoice({ text, provenance: "card-answer", cardActive: true });
+    assert.equal(ok.pass, true, `active card-answer rejected "${text}": ${ok.reasons.join("; ")}`);
+    assert.equal(ok.text, text);
+
+    // Open-mic with NO active card still rejects unaddressed short speech.
+    const ambient = gate.assessVoice({ text, provenance: "open-mic", wakeWord: "aither" });
+    assert.equal(ambient.pass, false, `open-mic should reject unaddressed "${text}"`);
+  }
+
+  // Long unrelated background chatter is still rejected even when cardActive is true.
+  for (const chatter of [FRAGMENT_HORRENDOUS, FRAGMENT_MEDIA_LECTURE, "We should probably talk about dinner tonight after the meeting."]) {
+    const rej = gate.assessVoice({ text: chatter, provenance: "card-answer", cardActive: true, wakeWord: "aither" });
+    assert.equal(rej.pass, false, `cardActive should still reject unrelated chatter: ${chatter}`);
+  }
+});
