@@ -184,7 +184,7 @@
   // Left Wing (1:1 parity with awnix0: Dictate | Read | Magnify)
   const LEFT_WING_SLOTS = [
     { id: "voice_dictate", ic: "mic",    lb: "Dictate", cmd: "input.dictate", title: "1-Click Voice Dictation straight into active cursor" },
-    { id: "read_aloud",    ic: "volume", lb: "Read",    cmd: "talk.toggle",   title: "Read highlighted text or screen aloud" },
+    { id: "read_aloud",    ic: "volume", lb: "Read",    cmd: "read.aloud",    title: "Read clipboard/selected text aloud (click again to stop)" },
     { id: "sys_magnify",   ic: "search", lb: "Magnify", cmd: "app.magnify",   title: "System Magnifier" },
   ];
 
@@ -596,6 +596,39 @@
   }
   tickClock();
   setInterval(tickClock, 15000);
+
+  // Sync canonical labels/tooltips/slots from single-source vendor/hotbar-manifest.json
+  function applyManifest(m) {
+    if (!m || typeof m !== "object") return;
+    if (Array.isArray(m.left_wing) && m.left_wing.length) {
+      const cmdById = { voice_dictate: "input.dictate", read_aloud: "read.aloud", sys_magnify: "app.magnify" };
+      const icById = { voice_dictate: "mic", read_aloud: "volume", sys_magnify: "search" };
+      LEFT_WING_SLOTS.length = 0;
+      for (const s of m.left_wing) {
+        if (!s || !s.id) continue;
+        LEFT_WING_SLOTS.push({
+          id: s.id,
+          ic: icById[s.id] || "sparkles",
+          lb: String(s.label || s.id),
+          cmd: cmdById[s.id] || "launcher.open",
+          title: String(s.tooltip || s.label || ""),
+        });
+      }
+    }
+    const syncLayer = (manifestArr, targetArr) => {
+      if (!Array.isArray(manifestArr) || !manifestArr.length) return;
+      manifestArr.forEach((ms, i) => {
+        if (targetArr[i] && ms && ms.label) {
+          targetArr[i].lb = String(ms.label);
+          if (ms.color) targetArr[i].c = String(ms.color);
+        }
+      });
+    };
+    syncLayer(m.layers?.apps_1, CANONICAL_APPS_1);
+    syncLayer(m.layers?.apps_2, CANONICAL_APPS_2);
+    render();
+  }
+  api.getHotbarManifest?.().then(applyManifest).catch(() => {});
   render();
 })();
 </script>

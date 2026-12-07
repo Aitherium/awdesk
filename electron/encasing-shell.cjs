@@ -225,6 +225,7 @@ function createEncasingShell({
   let dictateWin = null;
   let qwertyWin = null;
   let bubbleWin = null;
+  let readAloudProc = null;
   let leftMinimized = false;
   let autoHideLeft = false;
   let autoHideRight = false;
@@ -449,6 +450,130 @@ function createEncasingShell({
       }
     } catch { /* ignore */ }
     return { bg_base: "#090b10", bg_surface: "#0e1118", accent_primary: "#00E5FF", accent_secondary: "#8B5CF6" };
+  }
+
+  function loadHotbarManifest() {
+    const candidates = [
+      path.join(rootDir, "vendor", "hotbar-manifest.json"),
+      path.join(__dirname, "..", "vendor", "hotbar-manifest.json"),
+    ];
+    for (const p of candidates) {
+      try {
+        if (fs.existsSync(p)) {
+          const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+          if (parsed && typeof parsed === "object" && parsed.layers) return parsed;
+        }
+      } catch { /* ignore */ }
+    }
+    return null;
+  }
+
+  function stopReadAloud() {
+    if (!readAloudProc) return false;
+    const p = readAloudProc;
+    readAloudProc = null;
+    try { p.kill(); } catch { /* ignore */ }
+    return true;
+  }
+
+  function speakViaSapi(text) {
+    if (process.platform !== "win32" || !text) return false;
+    try {
+      const child = spawn(
+        "powershell.exe",
+        [
+          "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+          "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:AITHER_READ_TEXT)",
+        ],
+        {
+          stdio: "ignore",
+          windowsHide: true,
+          env: { ...process.env, AITHER_READ_TEXT: String(text) },
+        },
+      );
+      readAloudProc = child;
+      child.on("exit", () => { if (readAloudProc === child) readAloudProc = null; });
+      child.on("error", () => { if (readAloudProc === child) readAloudProc = null; });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function fetchVoiceWav(text, timeoutMs = 3500) {
+    return new Promise((resolve) => {
+      try {
+        const body = Buffer.from(JSON.stringify({
+          model: "chatterbox",
+          voice: "aither",
+          input: text,
+          response_format: "wav",
+        }), "utf8");
+        const req = http.request({
+          hostname: "127.0.0.1",
+          port: 8084,
+          path: "/v1/audio/speech",
+          method: "POST",
+          timeout: timeoutMs,
+          headers: { "Content-Type": "application/json", "Content-Length": body.length },
+        }, (res) => {
+          if (res.statusCode !== 200) { res.resume(); resolve(null); return; }
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const buf = Buffer.concat(chunks);
+            resolve(buf.length > 44 ? buf : null);
+          });
+        });
+        req.on("timeout", () => { req.destroy(); resolve(null); });
+        req.on("error", () => resolve(null));
+        req.write(body);
+        req.end();
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function toggleReadAloud() {
+    if (stopReadAloud()) {
+      showBubble("Stopped reading aloud.", 1600);
+      return;
+    }
+    let text = "";
+    try { text = String(clipboard?.readText?.() || "").trim(); } catch { text = ""; }
+    if (!text) {
+      showBubble("Copy or highlight text to clipboard, then click Read.", 3000);
+      return;
+    }
+    const clean = text.replace(/\s+/g, " ").slice(0, 2400);
+    showBubble("Reading aloud… (click Read again to stop)", 2400);
+    const wav = await fetchVoiceWav(clean, 3500);
+    if (wav && process.platform === "win32") {
+      try {
+        const wavPath = path.join(os.tmpdir(), `aither-read-${process.pid}-${Date.now()}.wav`);
+        fs.writeFileSync(wavPath, wav);
+        const child = spawn(
+          "powershell.exe",
+          [
+            "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+            "$p = New-Object System.Media.SoundPlayer $env:AITHER_WAV; try { $p.PlaySync() } finally { Remove-Item -LiteralPath $env:AITHER_WAV -ErrorAction SilentlyContinue }",
+          ],
+          {
+            stdio: "ignore",
+            windowsHide: true,
+            env: { ...process.env, AITHER_WAV: wavPath },
+          },
+        );
+        readAloudProc = child;
+        child.on("exit", () => { if (readAloudProc === child) readAloudProc = null; });
+        child.on("error", () => { if (readAloudProc === child) readAloudProc = null; });
+        return;
+      } catch { /* fall through to SAPI */ }
+    }
+    if (!speakViaSapi(clean)) {
+      try { speakAloud(clean.slice(0, 320)); } catch { /* ignore */ }
+    }
   }
 
   function broadcastTheme(palette) {
@@ -862,6 +987,7 @@ function createEncasingShell({
     if (cmd === "app.notes") { try { runCommand("note.new"); } catch { /* ignore */ } return; }
     if (cmd === "app.clip") { toggleLauncher(); return; }
     if (cmd === "agent.do") { void toggleRight("connect"); return; }
+    if (cmd === "app.read" || cmd === "read.aloud") { void toggleReadAloud(); return; }
     if (cmd === "app.magnify" && process.platform === "win32") {
       const magExe = path.join(process.env.WINDIR || "C:\\Windows", "System32", "Magnify.exe");
       try {
@@ -1122,6 +1248,7 @@ function createEncasingShell({
     });
     ipcMain.handle("aither-shell:avatar-url", () => findAvatarPortrait(rootDir));
     ipcMain.handle("aither-shell:avatar-stage-url", () => findAvatarStageUrl(rootDir));
+    ipcMain.handle("aither-shell:hotbar-manifest", () => loadHotbarManifest());
     ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());
     ipcMain.handle("aither-shell:theme-set", (_e, partial = {}) => {
       const merged = { ...loadSavedTheme(), ...(partial && typeof partial === "object" ? partial : {}) };
@@ -2143,6 +2270,7 @@ function createEncasingShell({
     closeDictate();
     closeBubble();
     closeCalendar();
+    stopReadAloud();
     if (qwertyWin && !qwertyWin.isDestroyed()) {
       qwertyWin.close();
       qwertyWin = null;
