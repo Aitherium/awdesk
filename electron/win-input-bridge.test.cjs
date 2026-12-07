@@ -2,7 +2,11 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const {
+  DEFAULT_LLM_ENDPOINTS,
+  DEFAULT_STT_ENDPOINTS,
   applyLexiconAndSpacing,
   isHallucination,
   parseDictation,
@@ -68,4 +72,24 @@ test("aiPolishText uses local awzeal endpoint and falls back cleanly when offlin
     postJson: async () => { throw new Error("offline"); },
   });
   assert.equal(fallback, "using awzeal-nitrous on AitherOS.hi");
+});
+
+test("Windows voice dictation defaults target fast local awzeal CUDA Whisper (:8098) & aitherzeal-35b (:8126)", () => {
+  assert.equal(DEFAULT_STT_ENDPOINTS[0], "http://127.0.0.1:8098/v1/audio/transcriptions");
+  assert.equal(DEFAULT_LLM_ENDPOINTS[0].url, "http://127.0.0.1:8126/v1/chat/completions");
+  assert.equal(DEFAULT_LLM_ENDPOINTS[0].model, "aitherzeal-35b");
+});
+
+test("encasing-shell-dictate uses MediaRecorder + AnalyserNode (zero ScriptProcessorNode) and main sets autoplay-policy", () => {
+  const html = fs.readFileSync(path.join(__dirname, "encasing-shell-dictate.html"), "utf8");
+  assert.match(html, /new MediaRecorder/);
+  assert.match(html, /createAnalyser/);
+  assert.match(html, /recGen/);
+  assert.doesNotMatch(html, /createScriptProcessor/);
+
+  const mainJs = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
+  assert.match(mainJs, /appendSwitch\("autoplay-policy",\s*"no-user-gesture-required"\)/);
+
+  const shellJs = fs.readFileSync(path.join(__dirname, "encasing-shell.cjs"), "utf8");
+  assert.match(shellJs, /backgroundThrottling:\s*false/);
 });

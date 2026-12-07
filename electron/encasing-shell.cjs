@@ -1478,13 +1478,37 @@ function createEncasingShell({
     });
     ipcMain.on("aither-radial:close", () => closeRadial());
 
-    ipcMain.handle("aither-shell:dictate-submit", async (_e, { wavB64, aiPolish = true } = {}) => {
+    ipcMain.handle("aither-shell:dictate-submit", async (_e, { wavB64, aiPolish = true, format = "wav" } = {}) => {
+      const t0 = Date.now();
       try {
         const wavBuf = Buffer.from(String(wavB64 || ""), "base64");
-        const raw = await inputCtrl.transcribeWavBuffer(wavBuf);
-        if (!raw) return { ok: false, error: "No speech detected" };
-        return await inputCtrl.executeDictationTranscript(raw, { aiPolish });
+        if (wavBuf.length < 256) {
+          console.warn(`[dictate] rejected tiny audio buffer (${wavBuf.length}B, format=${format})`);
+          return { ok: false, error: "No mic audio captured" };
+        }
+        const raw = await inputCtrl.transcribeWavBuffer(wavBuf, { format });
+        const sttMs = Date.now() - t0;
+        if (!raw) {
+          console.warn(`[dictate] empty transcript (${wavBuf.length}B, ${sttMs}ms, format=${format})`);
+          return { ok: false, error: "No speech detected" };
+        }
+        const res = await inputCtrl.executeDictationTranscript(raw, { aiPolish });
+        const totalMs = Date.now() - t0;
+        console.log(`[dictate] ok=${Boolean(res?.ok)} bytes=${wavBuf.length} sttMs=${sttMs} totalMs=${totalMs} kind=${res?.kind || ""} text=${JSON.stringify(String(res?.text || raw).slice(0, 80))}`);
+        try {
+          writeJsonAtomic(path.join(os.homedir(), ".aither", "desk-dictate-last.json"), {
+            at: new Date().toISOString(),
+            bytes: wavBuf.length,
+            format,
+            sttMs,
+            totalMs,
+            raw: String(raw).slice(0, 200),
+            result: res,
+          });
+        } catch { /* non-fatal */ }
+        return res;
       } catch (err) {
+        console.error("[dictate] submit failed:", err);
         return { ok: false, error: String(err?.message || err) };
       }
     });
@@ -2778,12 +2802,12 @@ function createEncasingShell({
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
         contextIsolation: true,
         nodeIntegration: false,
+        backgroundThrottling: false,
       },
     });
     dictateWin.setAlwaysOnTop(true, "screen-saver");
-    dictateWin.loadFile(path.join(__dirname, "encasing-shell-dictate.html"));
-    dictateWin.webContents.once("did-finish-load", () => {
-      dictateWin?.webContents.send("aither-shell:dictate-mode", mode);
+    dictateWin.loadFile(path.join(__dirname, "encasing-shell-dictate.html"), {
+      query: { mode: String(mode || "once") },
     });
     dictateWin.on("closed", () => { dictateWin = null; });
   }
