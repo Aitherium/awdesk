@@ -65,6 +65,25 @@ test("ink overlay supports floating selection pill, Delete/Backspace/Esc, left-c
   assert.ok(inkPreload.includes("deleteSelected:"), "ink-preload.cjs must expose deleteSelected");
 });
 
+test("hotbar applyManifest merges without wiping hk badges, uses crisp Windows key notation (no Mac glyphs), and rails clamp above hotbar", () => {
+  const html = fs.readFileSync(path.join(__dirname, "encasing-shell-hotbar.html"), "utf8");
+  const shellSrc = fs.readFileSync(path.join(__dirname, "encasing-shell.cjs"), "utf8");
+  const appbarSrc = fs.readFileSync(path.join(__dirname, "win-appbar.cjs"), "utf8");
+  const preloadSrc = fs.readFileSync(path.join(__dirname, "awcopilot-preload.cjs"), "utf8");
+
+  // No Mac option/shift/command symbols in Windows key badges
+  assert.equal(/[⌥⇧⌘]/.test(html), false, "Windows hotbar must not render macOS glyphs (⌥⇧⌘) in key badges");
+  // applyManifest must merge onto existing LEFT_WING_SLOTS rather than dropping hk
+  assert.ok(html.includes("existingById = new Map(LEFT_WING_SLOTS"), "applyManifest must preserve LEFT_WING_SLOTS hk metadata");
+  assert.ok(html.includes("hk: prev.hk || s.win_hk"), "applyManifest must preserve hk on merged left_wing slots");
+  // Rails must clamp above workArea / hotbarWin so they never overlap wing badges
+  assert.ok(shellSrc.includes("hotbarWin.getBounds()"), "railVerticalBand must clamp above hotbarWin");
+  assert.ok(appbarSrc.includes("BottomBarTop > top + 200"), "win-appbar PinWindow must clamp side rails above shifted bottom hotbar");
+  // awdesk embedded awcopilot must auto-seed scoped awc_harness_token
+  assert.ok(shellSrc.includes("aither-shell:awcopilot-harness-token"), "encasing-shell must expose awcopilot-harness-token IPC");
+  assert.ok(preloadSrc.includes('HARNESS_KEY = "awc_harness_token"'), "awcopilot-preload must seed awc_harness_token");
+});
+
 test("encasingShell shutdown() preserves active=true in encasing-shell-state.json across restart", async () => {
   const tmpState = path.join(os.tmpdir(), `encasing-shutdown-test-${process.pid}-${Date.now()}.json`);
   try {

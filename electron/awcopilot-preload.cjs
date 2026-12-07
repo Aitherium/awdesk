@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer, webFrame } = require("electron");
 
 const DESK_SESSION_IPC = "aither-shell:desk-session";
+const HARNESS_TOKEN_IPC = "aither-shell:awcopilot-harness-token";
 
 async function fetchDeskSession() {
   try {
@@ -13,13 +14,67 @@ async function fetchDeskSession() {
   }
 }
 
+async function fetchHarnessToken() {
+  try {
+    const res = await ipcRenderer.invoke(HARNESS_TOKEN_IPC);
+    return (res && res.ok && typeof res.token === "string") ? res.token : "";
+  } catch {
+    return "";
+  }
+}
+
 contextBridge.exposeInMainWorld("aitherShell", {
   run: (cmd, arg) => ipcRenderer.send("aither-shell:run", { cmd: String(cmd || ""), arg }),
   deskSession: fetchDeskSession,
+  harnessToken: fetchHarnessToken,
 });
 
-function installAwcopilotShim(deskSessionBridge) {
+function installAwcopilotShim(deskSessionBridge, harnessTokenBridge) {
   const c = (window.chrome = window.chrome || {});
+  const HARNESS_KEY = "awc_harness_token";
+  let seedingHarness = false;
+  const seedHarnessToken = async () => {
+    if (seedingHarness) return;
+    const area = c?.storage?.local;
+    if (!area || typeof area.get !== "function" || typeof area.set !== "function") return;
+    seedingHarness = true;
+    try {
+      const existing = await new Promise((resolve) => {
+        try {
+          const maybe = area.get(HARNESS_KEY, (items) => resolve(items || {}));
+          if (maybe && typeof maybe.then === "function") maybe.then((v) => resolve(v || {}), () => resolve({}));
+        } catch { resolve({}); }
+      });
+      if (existing && typeof existing[HARNESS_KEY] === "string" && existing[HARNESS_KEY]) return;
+      const fn = typeof harnessTokenBridge === "function"
+        ? harnessTokenBridge
+        : (window.aitherShell && typeof window.aitherShell.harnessToken === "function"
+          ? window.aitherShell.harnessToken
+          : null);
+      if (!fn) return;
+      const tok = await fn();
+      if (typeof tok === "string" && tok) {
+        await new Promise((resolve) => {
+          try {
+            const maybe = area.set({ [HARNESS_KEY]: tok }, () => resolve());
+            if (maybe && typeof maybe.then === "function") maybe.then(() => resolve(), () => resolve());
+          } catch { resolve(); }
+        });
+      }
+    } catch { /* ignore */ } finally {
+      seedingHarness = false;
+    }
+  };
+  void seedHarnessToken();
+  try {
+    if (c?.storage?.onChanged?.addListener) {
+      c.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName === "local" && changes && HARNESS_KEY in changes && !changes[HARNESS_KEY]?.newValue) {
+          setTimeout(() => { void seedHarnessToken(); }, 250);
+        }
+      });
+    }
+  } catch { /* ignore */ }
   const aitherDeskSession = async () => {
     try {
       const fn = typeof deskSessionBridge === "function"
@@ -70,7 +125,7 @@ function installAwcopilotShim(deskSessionBridge) {
 let installedSync = false;
 if (typeof contextBridge.executeInMainWorld === "function") {
   try {
-    contextBridge.executeInMainWorld({ func: installAwcopilotShim, args: [fetchDeskSession] });
+    contextBridge.executeInMainWorld({ func: installAwcopilotShim, args: [fetchDeskSession, fetchHarnessToken] });
     installedSync = true;
   } catch { /* fallback below */ }
 }
