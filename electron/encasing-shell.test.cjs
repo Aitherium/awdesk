@@ -6,7 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createWinAppBar, hwndFromBuffer, ABE_LEFT, ABE_RIGHT, ABE_BOTTOM } = require("./win-appbar.cjs");
-const { LEFT_WIDTH, RIGHT_WIDTH, SPIRIT_URLS, shapeGenesisExpeditions, createEncasingShell } = require("./encasing-shell.cjs");
+const { LEFT_WIDTH, RIGHT_WIDTH, SPIRIT_URLS, STRATAGEM_WIN_COMMANDS, loadStratagems, shapeGenesisExpeditions, createEncasingShell } = require("./encasing-shell.cjs");
 
 test("hwndFromBuffer decodes 64-bit little-endian Windows HWND cleanly", () => {
   const buf = Buffer.alloc(8);
@@ -144,6 +144,82 @@ test("toggleRadial shows synchronously before slow telemetry resolves and handle
     const telemMsg = rw.sent.find(([ch, p]) => ch === "aither-radial:state" && p && p.telemetryOnly);
     assert.ok(telemMsg, "async telemetry update sent to visible radial");
     assert.match(telemMsg[1].gpuLabel, /RTX 5090/);
+  } finally {
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("vendor/stratagems.json has 32 prefix-free sequences across 4 banks, all mapped to Windows actions, and toggleStratagem is instant", () => {
+  const { EventEmitter } = require("node:events");
+  const m = loadStratagems(path.join(__dirname, ".."));
+  assert.equal(m.banks.length, 4);
+  assert.equal(m.stratagems.length, 32);
+
+  // Prefix-free within each bank + every stratagem ID mapped in STRATAGEM_WIN_COMMANDS
+  const byBank = new Map();
+  for (const s of m.stratagems) {
+    assert.ok(STRATAGEM_WIN_COMMANDS[s.id], `missing Windows mapping for stratagem ${s.id}`);
+    const key = s.seq.join("");
+    const arr = byBank.get(s.bank) || [];
+    for (const prev of arr) {
+      assert.equal(prev.startsWith(key) || key.startsWith(prev), false, `prefix collision in ${s.bank}: ${prev} vs ${key}`);
+    }
+    arr.push(key);
+    byBank.set(s.bank, arr);
+  }
+
+  // Hotbar HTML carries [⚡↑↓] button + hotkey micro-badges
+  const hb = fs.readFileSync(path.join(__dirname, "encasing-shell-hotbar.html"), "utf8");
+  assert.match(hb, /id="stratagemBtn"/);
+  assert.match(hb, /⚡↑↓/);
+  assert.match(hb, /class="hk-badge"/);
+
+  // toggleStratagem instant show/hide + deployStratagem dispatch
+  const created = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.visible = opts.show !== false;
+      this.destroyed = false;
+      this.webContents = { isLoading: () => false, once: () => {}, send: () => {} };
+      created.push(this);
+    }
+    setAlwaysOnTop() {}
+    loadFile() {}
+    setBounds() {}
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    show() { this.visible = true; }
+    hide() { this.visible = false; }
+    focus() {}
+    close() { this.destroyed = true; }
+  }
+  const ran = [];
+  const tmpState = path.join(os.tmpdir(), `encasing-strat-test-${process.pid}-${Date.now()}.json`);
+  try {
+    const sh = createEncasingShell({
+      electron: {
+        BrowserWindow: FakeBrowserWindow,
+        ipcMain: { on() {}, handle() {} },
+        screen: {
+          getCursorScreenPoint: () => ({ x: 960, y: 540 }),
+          getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+        },
+        shell: { openExternal() {} },
+      },
+      runCommand: (cmd) => ran.push(cmd),
+      statePath: tmpState,
+    });
+    sh.toggleStratagem();
+    assert.equal(created.length, 1);
+    assert.equal(created[0].isVisible(), true);
+    sh.toggleStratagem();
+    assert.equal(created[0].isVisible(), false);
+    const res = sh.deployStratagem("cap_snip");
+    assert.equal(res.ok, true);
+    assert.equal(res.cmd, "snip.region");
+    assert.ok(ran.includes("snip.region"));
   } finally {
     try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
   }

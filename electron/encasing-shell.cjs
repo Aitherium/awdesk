@@ -208,7 +208,7 @@ function createEncasingShell({
   readTelemetry = readHostTelemetry,
   statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
 } = {}) {
-  const { BrowserWindow, ipcMain, screen, shell, clipboard, Menu } = electron || {};
+  const { BrowserWindow, ipcMain, screen, shell, clipboard, Menu, globalShortcut } = electron || {};
   const appBar = createWinAppBar();
 
   let topWin = null;
@@ -223,6 +223,9 @@ function createEncasingShell({
   let lastRadialHideAt = 0;
   let lastRadialBoundsKey = "";
   let launcherWin = null;
+  let stratagemWin = null;
+  let lastStratagemShowAt = 0;
+  let stratagemShortcutsRegistered = false;
   let calendarWin = null;
   let expeditionWin = null;
   let hotbarWin = null;
@@ -895,6 +898,12 @@ function createEncasingShell({
     if (cmd.startsWith("launcher.open:")) { toggleLauncher({ initialQuery: cmd.slice("launcher.open:".length) }); return; }
     if (cmd === "launcher.open" || cmd === "search.universal") { toggleLauncher(); return; }
     if (cmd === "launcher.close") { closeLauncher(); return; }
+    if (cmd === "stratagem.toggle") { toggleStratagem(); return; }
+    if (cmd === "stratagem.close") { closeStratagem(); return; }
+    if (cmd === "app.lock" && process.platform === "win32") {
+      try { spawn("rundll32.exe", ["user32.dll,LockWorkStation"], { detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch { /* ignore */ }
+      return;
+    }
     if (cmd === "calendar.close") { closeCalendar(); return; }
     if (cmd === "expedition.close") { closeExpeditionInspector(); return; }
     if (cmd === "app.launch" && arg && typeof arg === "object") {
@@ -1256,6 +1265,8 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:avatar-url", () => findAvatarPortrait(rootDir));
     ipcMain.handle("aither-shell:avatar-stage-url", () => findAvatarStageUrl(rootDir));
     ipcMain.handle("aither-shell:hotbar-manifest", () => loadHotbarManifest());
+    ipcMain.handle("aither-shell:stratagems", () => loadStratagems(rootDir));
+    ipcMain.handle("encasing:stratagem-deploy", (_e, id) => deployStratagem(id));
     ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());
     ipcMain.handle("aither-shell:theme-set", (_e, partial = {}) => {
       const merged = { ...loadSavedTheme(), ...(partial && typeof partial === "object" ? partial : {}) };
@@ -1621,8 +1632,9 @@ function createEncasingShell({
     }
     // Pre-warm installed Windows apps cache asynchronously so Super Launcher returns Steam/Discord/etc. in 0ms
     setTimeout(() => { void listInstalledApps(false); }, 1500);
-    // Pre-warm hidden Radial Constellation window + cached GPU label so Alt+Space opens in <16ms
-    setTimeout(() => { prewarmRadial(); }, 800);
+    // Pre-warm hidden Radial Constellation & Stratagem Caller HUD so Alt+Space / Alt+Shift+Space open in <16ms
+    setTimeout(() => { prewarmRadial(); prewarmStratagem(); }, 800);
+    registerStratagemShortcuts();
     notifyState();
     return getState();
   }
@@ -2232,6 +2244,110 @@ function createEncasingShell({
     calendarWin.on("closed", () => { calendarWin = null; });
   }
 
+  function closeStratagem() {
+    if (stratagemWin && !stratagemWin.isDestroyed()) {
+      stratagemWin.hide();
+    }
+  }
+
+  function ensureStratagemWindow() {
+    if (!BrowserWindow || !screen) return null;
+    if (stratagemWin && !stratagemWin.isDestroyed()) return stratagemWin;
+    const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const wa = disp.workArea || disp.bounds;
+    const w = 680;
+    const h = 430;
+    const x = Math.round(wa.x + (wa.width - w) / 2);
+    const y = Math.round(wa.y + (wa.height - h) / 2);
+    stratagemWin = new BrowserWindow({
+      x, y, width: w, height: h,
+      show: false,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: true,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      focusable: true,
+      title: "AitherOS Stratagem Caller",
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    stratagemWin.setAlwaysOnTop(true, "screen-saver");
+    stratagemWin.loadFile(path.join(__dirname, "encasing-shell-stratagem.html"));
+    stratagemWin.on("blur", () => {
+      if (Date.now() - lastStratagemShowAt < 180) return;
+      if (stratagemWin && !stratagemWin.isDestroyed() && stratagemWin.isVisible()) {
+        stratagemWin.hide();
+      }
+    });
+    stratagemWin.on("closed", () => { stratagemWin = null; });
+    return stratagemWin;
+  }
+
+  function prewarmStratagem() {
+    if (process.platform === "linux" || !BrowserWindow || !screen) return;
+    try {
+      wireIpc();
+      ensureStratagemWindow();
+    } catch { /* ignore */ }
+  }
+
+  function registerStratagemShortcuts() {
+    if (stratagemShortcutsRegistered || !globalShortcut || typeof globalShortcut.register !== "function") return;
+    stratagemShortcutsRegistered = true;
+    for (const acc of ["Alt+Shift+Space", "CommandOrControl+Alt+G"]) {
+      try { globalShortcut.register(acc, () => toggleStratagem()); } catch { /* ignore */ }
+    }
+  }
+
+  function unregisterStratagemShortcuts() {
+    if (!stratagemShortcutsRegistered || !globalShortcut || typeof globalShortcut.unregister !== "function") return;
+    stratagemShortcutsRegistered = false;
+    for (const acc of ["Alt+Shift+Space", "CommandOrControl+Alt+G"]) {
+      try { globalShortcut.unregister(acc); } catch { /* ignore */ }
+    }
+  }
+
+  function toggleStratagem(bank = "command") {
+    if (linuxDelegate("awnix-stratagem", [])) return;
+    wireIpc();
+    if (stratagemWin && !stratagemWin.isDestroyed() && stratagemWin.isVisible()) {
+      stratagemWin.hide();
+      return;
+    }
+    const win = ensureStratagemWindow();
+    if (!win) return;
+    const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const wa = disp.workArea || disp.bounds;
+    const w = 680;
+    const h = 430;
+    const x = Math.round(wa.x + (wa.width - w) / 2);
+    const y = Math.round(wa.y + (wa.height - h) / 2);
+    try { win.setBounds({ x, y, width: w, height: h }); } catch { /* ignore */ }
+    const sendSt = () => {
+      try { win.webContents.send("aither-shell:stratagem-state", { bank }); } catch { /* ignore */ }
+    };
+    if (win.webContents.isLoading?.()) win.webContents.once("did-finish-load", sendSt);
+    else sendSt();
+    lastStratagemShowAt = Date.now();
+    win.show();
+    win.focus();
+  }
+
+  function deployStratagem(id) {
+    const cleanId = String(id || "").trim();
+    const mapped = STRATAGEM_WIN_COMMANDS[cleanId];
+    if (!mapped) return { ok: false, error: `unknown stratagem: ${cleanId}` };
+    dispatchAction(mapped);
+    return { ok: true, id: cleanId, cmd: mapped };
+  }
+
   function closeLauncher() {
     if (launcherWin && !launcherWin.isDestroyed()) {
       launcherWin.close();
@@ -2333,6 +2449,11 @@ function createEncasingShell({
     closeBubble();
     closeCalendar();
     stopReadAloud();
+    unregisterStratagemShortcuts();
+    if (stratagemWin && !stratagemWin.isDestroyed()) {
+      stratagemWin.close();
+      stratagemWin = null;
+    }
     if (qwertyWin && !qwertyWin.isDestroyed()) {
       qwertyWin.close();
       qwertyWin = null;
@@ -2367,6 +2488,9 @@ function createEncasingShell({
     toggleRight,
     toggleRadial,
     closeRadial,
+    toggleStratagem,
+    closeStratagem,
+    deployStratagem,
     toggleLauncher,
     closeLauncher,
     toggleCalendar,
@@ -2433,11 +2557,69 @@ async function fetchLiveGenesisExpeditions(limit = 15) {
   return shapeGenesisExpeditions(rows);
 }
 
+const STRATAGEM_WIN_COMMANDS = Object.freeze({
+  call_aitherchat: "spirit.aither",
+  call_council: "app.cmdctr",
+  call_copilot: "shell.sidecar",
+  call_dictate: "input.dictate",
+  call_agent_do: "agent.do",
+  call_pillars: "app.aitherone",
+  call_decisions: "inbox.open",
+  call_radial: "radial.open",
+  call_palette: "launcher.open",
+  call_strata: "files.open",
+  call_read_aloud: "read.aloud",
+  call_magnify: "app.magnify",
+  call_screenshot: "snip.region",
+  call_lock: "app.lock",
+  spirit_aither: "spirit.aither",
+  spirit_atlas: "spirit.atlas",
+  spirit_demiurge: "spirit.demiurge",
+  spirit_lyra: "spirit.lyra",
+  spirit_iris: "spirit.iris",
+  spirit_vera: "spirit.vera",
+  spirit_saga: "spirit.saga",
+  spirit_hera: "spirit.hera",
+  spirit_pulse: "app.pulse",
+  spirit_posture: "shell.model-posture",
+  tac_dock: "shell.autohide-left",
+  tac_recall: "shell.toggle",
+  tac_snap_l: "input.key.desktop_prev",
+  tac_snap_r: "input.key.desktop_next",
+  tac_fs_iso: "input.key.f11",
+  tac_layout: "shell.hotbar",
+  tac_scrubber: "launcher.open",
+  cap_record: "record.region",
+  cap_snip: "snip.region",
+  cap_vision: "orb.ask-screen",
+  cap_magnify: "app.magnify",
+  cap_read: "read.aloud",
+  cap_clip: "app.clip",
+});
+
+function loadStratagems(rootDir = path.join(__dirname, "..")) {
+  const candidates = [
+    path.join(rootDir, "vendor", "stratagems.json"),
+    path.join(__dirname, "..", "vendor", "stratagems.json"),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+        if (parsed && Array.isArray(parsed.stratagems)) return parsed;
+      }
+    } catch { /* ignore */ }
+  }
+  return { version: 1, banks: [], stratagems: [] };
+}
+
 module.exports = {
   LEFT_WIDTH,
   LEFT_MINI_WIDTH,
   RIGHT_WIDTH,
   SPIRIT_URLS,
+  STRATAGEM_WIN_COMMANDS,
+  loadStratagems,
   shapeGenesisExpeditions,
   readHostTelemetry,
   createEncasingShell,
