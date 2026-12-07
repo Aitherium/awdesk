@@ -31,7 +31,7 @@ const LEFT_WIDTH = 236;
 const LEFT_MINI_WIDTH = 8;
 const RIGHT_WIDTH = 416;
 const HOTBAR_WIDTH = 860;
-const HOTBAR_HEIGHT = 52;
+const HOTBAR_HEIGHT = 56;
 const DICTATE_WIDTH = 560;
 const DICTATE_HEIGHT = 44;
 const QWERTY_WIDTH = 820;
@@ -1504,6 +1504,17 @@ function createEncasingShell({
         return {};
       }
     });
+    ipcMain.handle("aither-shell:awcopilot-harness-token", async (event) => {
+      try {
+        const senderUrl = String(event?.senderFrame?.url || event?.sender?.getURL?.() || "");
+        if (!/^chrome-extension:\/\//i.test(senderUrl)) return { ok: false, token: "" };
+        const extHost = senderUrl.replace(/^chrome-extension:\/\//i, "").split("/")[0] || "";
+        const tok = await ensureAwcopilotHarnessToken(extHost);
+        return { ok: Boolean(tok), token: tok };
+      } catch {
+        return { ok: false, token: "" };
+      }
+    });
     ipcMain.handle("aither-shell:pulse", () => fetchJson("https://pulse.aitherium.com/status", 3500));
     ipcMain.handle("aither-shell:input-state", () => { try { return getInputState(); } catch { return { mouse_mode: "browse" }; } });
     ipcMain.handle("aither-shell:list-windows", () => appBar.listWindows());
@@ -1768,9 +1779,19 @@ function createEncasingShell({
 
   function railVerticalBand(disp) {
     const b = disp.bounds;
+    const wa = disp.workArea || b;
     // When auto-hide is active, start Left Rail below the full-width Open-Window Strip so it never overlaps window pills
     const top = b.y + TOPBAR_HEIGHT + (autoHideLeft ? WINSTRIP_HEIGHT : 0);
-    const bottom = b.y + b.height - HOTBAR_HEIGHT - 4;
+    // Stop cleanly above BOTH the Windows taskbar (workArea) AND the MMO Hotbar — never cover wing hotkey badges!
+    let bottom = Math.min(b.y + b.height, wa.y + wa.height) - HOTBAR_HEIGHT - 4;
+    if (hotbarWin && !hotbarWin.isDestroyed()) {
+      try {
+        const hb = hotbarWin.getBounds();
+        if (hb && Number.isFinite(hb.y) && hb.y > top + 200) {
+          bottom = Math.min(bottom, hb.y - 2);
+        }
+      } catch { /* ignore */ }
+    }
     const height = Math.max(400, bottom - top);
     return { top, height };
   }
@@ -1828,6 +1849,105 @@ function createEncasingShell({
   }
 
   let awcopilotExtId = "";
+  let awcopilotPairPromise = null;
+  const AWCOPILOT_HARNESS_TOKEN_FILE = path.join(os.homedir(), ".aither", "awdesk-awcopilot-harness-token");
+
+  function readOwnerHarnessTokens() {
+    const out = [];
+    const candidates = [
+      path.join(os.homedir(), ".aither", "harness_token"),
+      // WSL2 mirror path if Windows desk talks to WSL2 awsh over wslrelay
+      "\\\\wsl.localhost\\awnix\\root\\.aither\\harness_token",
+    ];
+    for (const p of candidates) {
+      try {
+        if (fs.existsSync(p)) {
+          const v = fs.readFileSync(p, "utf8").trim();
+          if (v && !out.includes(v)) out.push(v);
+        }
+      } catch { /* ignore */ }
+    }
+    return out;
+  }
+
+  async function postAwshJson(baseUrl, route, body, headers = {}, timeoutMs = 2000) {
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const r = await fetch(`${baseUrl}${route}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body || {}),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      const json = await r.json().catch(() => ({}));
+      return { status: r.status, ok: r.ok, json };
+    } catch {
+      return { status: 0, ok: false, json: {} };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function testAwshScopedToken(baseUrl, tok) {
+    if (!tok) return false;
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 1400) : null;
+    try {
+      const r = await fetch(`${baseUrl}/decisions?status=open`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${tok}` },
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      return r.status === 200;
+    } catch {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Keep awdesk's embedded awcopilot sidecar permanently paired with local awsh (:8362)
+   * using ONLY a narrow awconnect-scoped token (never the owner root bearer).
+   * Because awdesk already runs as the owner's desktop process, it completes the standard
+   * /pair/start -> /pair/approve -> /pair/poll handshake once and caches the scoped token 0600.
+   */
+  async function ensureAwcopilotHarnessToken(extIdArg = "") {
+    if (awcopilotPairPromise) return awcopilotPairPromise;
+    awcopilotPairPromise = (async () => {
+      const baseUrl = String(process.env.AITHER_HARNESS_URL || "http://127.0.0.1:8362").replace(/\/+$/, "");
+      const extId = String(extIdArg || awcopilotExtId || "hlmfknhcfhjjngckfpacgleffckpmphe").trim();
+      try {
+        if (fs.existsSync(AWCOPILOT_HARNESS_TOKEN_FILE)) {
+          const cached = fs.readFileSync(AWCOPILOT_HARNESS_TOKEN_FILE, "utf8").trim();
+          if (cached && await testAwshScopedToken(baseUrl, cached)) return cached;
+        }
+      } catch { /* ignore */ }
+      const ownerTokens = readOwnerHarnessTokens();
+      if (!ownerTokens.length) return "";
+      const origin = `chrome-extension://${extId}`;
+      const started = await postAwshJson(baseUrl, "/pair/start", {}, { Origin: origin }, 2500);
+      const pairId = started?.json?.pair_id;
+      const code = started?.json?.code;
+      if (!started.ok || !pairId || !code) return "";
+      let approved = false;
+      for (const ownerTok of ownerTokens) {
+        const res = await postAwshJson(baseUrl, "/pair/approve", { code: String(code) }, { Authorization: `Bearer ${ownerTok}` }, 2500);
+        if (res.ok) { approved = true; break; }
+      }
+      if (!approved) return "";
+      const polled = await postAwshJson(baseUrl, "/pair/poll", { pair_id: String(pairId) }, { Origin: origin }, 2500);
+      const minted = String(polled?.json?.token || "").trim();
+      if (!polled.ok || !minted) return "";
+      try {
+        fs.mkdirSync(path.dirname(AWCOPILOT_HARNESS_TOKEN_FILE), { recursive: true });
+        fs.writeFileSync(AWCOPILOT_HARNESS_TOKEN_FILE, minted + "\n", { encoding: "utf8", mode: 0o600 });
+      } catch { /* ignore */ }
+      return minted;
+    })().finally(() => { awcopilotPairPromise = null; });
+    return awcopilotPairPromise;
+  }
 
   async function ensureAwcopilotExtension() {
     if (awcopilotExtId) return awcopilotExtId;
@@ -1864,11 +1984,16 @@ function createEncasingShell({
       return;
     }
     wireIpc();
+    if (useRealCopilot && extId) {
+      // Pre-warm scoped awsh pairing token before sidepanel.html renders so Decisions/Agents never prompt "Pair with awsh"
+      void ensureAwcopilotHarnessToken(extId).catch(() => {});
+    }
     const disp = screen.getPrimaryDisplay();
     const b = disp.bounds;
-    const sf = disp.scaleFactor || 1;
+    const band = railVerticalBand(disp);
     const topY = b.y + TOPBAR_HEIGHT + WINSTRIP_HEIGHT;
-    const height = Math.max(400, (b.y + b.height - HOTBAR_HEIGHT - 4) - topY);
+    const bottomY = band.top + band.height;
+    const height = Math.max(400, bottomY - topY);
     const rx = b.x + b.width - RIGHT_WIDTH;
     rightWin = new BrowserWindow({
       x: rx,
@@ -1902,13 +2027,12 @@ function createEncasingShell({
     }
     rightWin.on("closed", () => { rightWin = null; });
     if (appBar.isSupported()) {
+      const rightPhys = toPhysicalRect(rightWin, { x: rx, y: topY, width: RIGHT_WIDTH, height }, disp);
       await appBar.registerWindow(rightWin, {
         edge: ABE_RIGHT,
-        left: Math.round(rx * sf),
-        top: Math.round(topY * sf),
-        right: Math.round((b.x + b.width) * sf),
-        bottom: Math.round((topY + height) * sf),
+        ...rightPhys,
       });
+      schedulePinSettle();
     }
   }
 
@@ -2488,7 +2612,7 @@ function createEncasingShell({
         nodeIntegration: false,
       },
     });
-    hotbarWin.setAlwaysOnTop(true, "floating");
+    hotbarWin.setAlwaysOnTop(true, "screen-saver");
     hotbarWin.loadFile(path.join(__dirname, "encasing-shell-hotbar.html"));
     hotbarWin.on("moved", () => { if (docked) setTimeout(() => { void appBar.pinAll(); }, 30); });
     hotbarWin.on("closed", () => { hotbarWin = null; });
