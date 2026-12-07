@@ -387,6 +387,7 @@ function createEncasingShell({
   openUrl = () => {},
   onStateChange = () => {},
   onThemeChange = null,
+  onReadContext = null,
   readTelemetry = readHostTelemetry,
   platform = process.platform,
   statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
@@ -1384,8 +1385,16 @@ function createEncasingShell({
     if (cmd === "app.audio") { try { runCommand("audio.settings"); } catch { /* ignore */ } return; }
     if (cmd === "app.notes") { try { runCommand("note.new"); } catch { /* ignore */ } return; }
     if (cmd === "app.clip") { toggleLauncher(); return; }
-    if (cmd === "agent.do") { void toggleRight("connect"); return; }
-    if (cmd === "app.read" || cmd === "read.aloud") { void toggleReadAloud(); return; }
+    if (cmd === "agent.do") {
+      try { void Promise.resolve(onReadContext?.({ fly: true, reason: "agent.do" })).catch(() => {}); } catch { /* ignore */ }
+      void toggleRight("connect");
+      return;
+    }
+    if (cmd === "app.read" || cmd === "read.aloud") {
+      try { void Promise.resolve(onReadContext?.({ fly: true, reason: "read.aloud" })).catch(() => {}); } catch { /* ignore */ }
+      void toggleReadAloud();
+      return;
+    }
     if (cmd === "app.magnify" && process.platform === "win32") {
       const magExe = path.join(process.env.WINDIR || "C:\\Windows", "System32", "Magnify.exe");
       try {
