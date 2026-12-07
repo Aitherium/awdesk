@@ -5508,23 +5508,23 @@ function trayTemplateNow() {
     ...(systemGroup.length ? [{ label: "System && Fleet", submenu: systemGroup }] : []),
     ...(otherGroup.length ? [{ type: "separator" }, ...otherGroup] : []),
   ];
+  const { isLinuxZenLayout, findLinuxBinary } = require("./encasing-shell.cjs");
   const linuxLayoutRow = (() => {
     if (process.platform !== "linux") return null;
     const cfgPath = path.join(os.homedir(), ".config", "awnix", "desktop.json");
-    let isMinimal = false;
+    let isZen = false;
     try {
       if (fs.existsSync(cfgPath)) {
-        const mods = (JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {}).modules || {};
-        isMinimal = !mods.left_rail && !mods.bottom_dock && !mods.mmo_hotbar;
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {};
+        isZen = (cfg.layout_mode === "minimal" || cfg.layout_mode === "zen") ? true : isLinuxZenLayout(cfg);
       }
     } catch { /* ignore */ }
     return {
-      label: isMinimal
-        ? "⇄ Exit Minimal Mode → Full Desktop (Super+Shift+A)"
-        : "⇄ Switch to Minimal Mode (Super+Shift+A)",
+      label: isZen
+        ? "⇄ Exit Zen Mode → Command Desktop (Super+Shift+A)"
+        : "⇄ Switch to Zen Mode (Super+Shift+A)",
       click: () => {
-        const localBin = path.join(os.homedir(), ".local", "bin", "aither-desktop");
-        const bin = fs.existsSync(localBin) ? localBin : "aither-desktop";
+        const bin = findLinuxBinary("aither-desktop") || "aither-desktop";
         try {
           const child = spawn(bin, ["toggle-layout"], { detached: true, stdio: "ignore" });
           child.unref();
@@ -5535,12 +5535,46 @@ function trayTemplateNow() {
       },
     };
   })();
+  const linuxQuickRows = (() => {
+    if (process.platform !== "linux") return [];
+    const rows = [];
+    const ccBin = findLinuxBinary("awnix-control-center");
+    if (ccBin) {
+      rows.push({
+        label: "⚙ Control Center",
+        click: () => {
+          try {
+            const child = spawn(ccBin, [], { detached: true, stdio: "ignore" });
+            child.unref();
+          } catch (err) {
+            debugLog("awnix-control-center failed", err && err.message);
+          }
+        },
+      });
+    }
+    const tsBin = findLinuxBinary("awnix-theme-studio");
+    if (tsBin) {
+      rows.push({
+        label: "🎨 Theme Studio",
+        click: () => {
+          try {
+            const child = spawn(tsBin, [], { detached: true, stdio: "ignore" });
+            child.unref();
+          } catch (err) {
+            debugLog("awnix-theme-studio failed", err && err.message);
+          }
+        },
+      });
+    }
+    return rows;
+  })();
   const compact = [
     {
       label: "✦ Radial Constellation (Ctrl+Alt+R)",
       click: () => void encasingShell.toggleRadial(),
     },
     ...(linuxLayoutRow ? [linuxLayoutRow] : []),
+    ...linuxQuickRows,
     {
       label: encasingShell.isActive()
         ? "◫ Switch to Standard Desktop (Ctrl+Alt+Shift+A)"
