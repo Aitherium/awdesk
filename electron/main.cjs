@@ -6056,6 +6056,8 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
       return void recorder.startRecording({ mode: "region", format: "mp4", systemAudio: true, mic: true });
     case "record.region.gif": return void recorder.startRecording({ mode: "region", format: "gif" });
     case "record.pause": return void recorder.togglePause();
+    case "desk.overlays.clear":
+      return void require("./overlay-guardian.cjs").clearStuckOverlays({ BrowserWindow, probeDom: true }).catch(() => {});
     // Radial menu at the cursor: Ctrl+Alt+Q and the HOLD half of Alt+Space (the
     // launcher opens this same ring). Notes/whiteboards and the reversible right-
     // click menu live in their own modules; nothing here invents a second list.
@@ -8649,6 +8651,13 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
   }
 
   app.whenReady().then(async () => {
+    try {
+      const overlayGuardian = require("./overlay-guardian.cjs");
+      overlayGuardian.installMouseIgnoreTracker(BrowserWindow);
+      if (!smokeIsRequested) {
+        overlayGuardian.startOverlayWatchdog({ BrowserWindow, intervalMs: 10000, log: debugLog });
+      }
+    } catch { /* ignore */ }
     // Protected video and music: start the Widevine CDM install (castLabs build) before
     // any browser window exists, so a DRM page finds it. Not awaited: it settles in about
     // a second, never rejects, and on stock Electron (no `components`) it does nothing.
@@ -10365,6 +10374,12 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         return { ok: true, opened: mode === "status" ? null : mode, ...desktopStatus() };
       },
       shellHandler: async (action, body) => {
+        if (action === "overlays-list") {
+          return require("./overlay-guardian.cjs").inspectOverlays({ BrowserWindow, probeDom: true });
+        }
+        if (action === "overlays-clear-stuck") {
+          return require("./overlay-guardian.cjs").clearStuckOverlays({ BrowserWindow, probeDom: true });
+        }
         if (action === "power-status") {
           const fleetPower = require("./fleet-power.cjs");
           return fleetPower.getPowerStatus();

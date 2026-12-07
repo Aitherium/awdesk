@@ -554,17 +554,19 @@ function createBridgeServer({
       const isStatus = action === "status";
       const isPower = action === "power";
       const isWol = action === "wol";
+      const isOverlays = action === "overlays";
+      const isOverlaysClear = action === "overlays/clear-stuck";
       const isInput = action === "input";
-      const isGetOnly = isStatus || isPower;
+      const isGetOnly = isStatus || isPower || isOverlays;
       if ((isGetOnly && request.method !== "GET") || (!isGetOnly && !isInput && request.method !== "POST")
         || (isInput && request.method !== "GET" && request.method !== "POST")) {
         response.writeHead(405, { allow: isInput ? "GET, POST" : (isGetOnly ? "GET" : "POST") });
         response.end();
         return;
       }
-      if (!isStatus && !isPower && !isWol && !isInput && action !== "on" && action !== "off" && action !== "toggle") {
+      if (!isStatus && !isPower && !isWol && !isOverlays && !isOverlaysClear && !isInput && action !== "on" && action !== "off" && action !== "toggle") {
         response.writeHead(404, { "content-type": "application/json" });
-        response.end(JSON.stringify({ ok: false, error: `unknown shell action "${action}" (on | off | toggle | input | power | wol)` }));
+        response.end(JSON.stringify({ ok: false, error: `unknown shell action "${action}" (on | off | toggle | input | power | wol | overlays | overlays/clear-stuck)` }));
         return;
       }
       let run;
@@ -574,6 +576,10 @@ function createBridgeServer({
         run = readJsonBody(request).then((body) => shellHandler("wol-wake", body));
       } else if (isPower) {
         run = Promise.resolve().then(() => shellHandler("power-status"));
+      } else if (isOverlays) {
+        run = Promise.resolve().then(() => shellHandler("overlays-list"));
+      } else if (isOverlaysClear) {
+        run = Promise.resolve().then(() => shellHandler("overlays-clear-stuck"));
       } else {
         run = Promise.resolve().then(() => shellHandler(isInput ? "input-get" : action));
       }

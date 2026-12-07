@@ -923,9 +923,9 @@ function createEncasingShell({
       if (target) {
         fleetPower.wakeHost(target).then((res) => {
           if (res?.ok) {
-            showBubble?.({ title: "Wake-on-LAN", text: `Magic packet sent to ${res.target} (${res.mac})`, kind: "info" });
+            showBubble(`Magic packet sent to ${res.target} (${res.mac})`, 3500, { title: "Wake-on-LAN", source: "fleet-power", persistent: false });
           } else {
-            showBubble?.({ title: "Wake-on-LAN", text: res?.error || `Failed to wake ${target}`, kind: "warn" });
+            showBubble(res?.error || `Failed to wake ${target}`, 4000, { title: "Wake-on-LAN", source: "fleet-power", persistent: false });
           }
         }).catch(() => {});
       }
@@ -1464,6 +1464,7 @@ function createEncasingShell({
       movable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
+      title: "AitherOS Shell Rail",
       backgroundColor: "#07080B",
       webPreferences: {
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
@@ -1548,6 +1549,7 @@ function createEncasingShell({
       movable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
+      title: "AitherOS awcopilot",
       backgroundColor: "#07080B",
       webPreferences: {
         preload: path.join(__dirname, useRealCopilot && extId ? "awcopilot-preload.cjs" : "encasing-shell-preload.cjs"),
@@ -1618,6 +1620,7 @@ function createEncasingShell({
       focusable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
+      title: "AitherOS Top Bar",
       backgroundColor: "#07080B",
       webPreferences: {
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
@@ -1651,6 +1654,7 @@ function createEncasingShell({
       focusable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
+      title: "AitherOS Window Strip",
       backgroundColor: "#06080D",
       webPreferences: {
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
@@ -1934,6 +1938,7 @@ function createEncasingShell({
         alwaysOnTop: true,
         hasShadow: false,
         focusable: true,
+        title: "Aither Radial Constellation",
         backgroundColor: "#00000000",
         webPreferences: {
           preload: path.join(__dirname, "radial-constellation-preload.cjs"),
@@ -2079,6 +2084,7 @@ function createEncasingShell({
       skipTaskbar: true,
       alwaysOnTop: true,
       hasShadow: false,
+      title: "AitherOS 2D MMO Hotbar",
       backgroundColor: docked ? "#07080B" : "#00000000",
       webPreferences: {
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
@@ -2155,6 +2161,7 @@ function createEncasingShell({
       skipTaskbar: true,
       alwaysOnTop: true,
       hasShadow: false,
+      title: "AitherOS Voice Dictation",
       backgroundColor: "#00000000",
       webPreferences: {
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
@@ -2196,6 +2203,7 @@ function createEncasingShell({
       skipTaskbar: true,
       alwaysOnTop: true,
       hasShadow: false,
+      title: "AitherOS Touch Keyboard",
       backgroundColor: "#00000000",
       webPreferences: {
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
@@ -2208,7 +2216,17 @@ function createEncasingShell({
     qwertyWin.on("closed", () => { qwertyWin = null; });
   }
 
+  let bubbleAutoCloseTimer = null;
+
+  function clearBubbleAutoClose() {
+    if (bubbleAutoCloseTimer) {
+      clearTimeout(bubbleAutoCloseTimer);
+      bubbleAutoCloseTimer = null;
+    }
+  }
+
   function closeBubble() {
+    clearBubbleAutoClose();
     if (bubbleWin && !bubbleWin.isDestroyed()) {
       bubbleWin.close();
       bubbleWin = null;
@@ -2216,14 +2234,17 @@ function createEncasingShell({
   }
 
   function showBubble(text, durationMs = 0, meta = {}) {
-    if (!text || !BrowserWindow || !screen) return;
+    const rawText = typeof text === "string" ? text : (text && typeof text === "object" ? String(text.text || "") : "");
+    const cleanText = rawText.trim();
+    if (!cleanText || !BrowserWindow || !screen) return;
     wireIpc();
-    const m = meta && typeof meta === "object" ? meta : {};
+    clearBubbleAutoClose();
+    const m = meta && typeof meta === "object" ? meta : (text && typeof text === "object" ? text : {});
     const options = Array.isArray(m.options) ? m.options.slice(0, 6) : [];
     const facts = Array.isArray(m.facts) ? m.facts.slice(0, 8) : [];
     const links = Array.isArray(m.links) ? m.links.slice(0, 4) : [];
     const cardId = String(m.cardId || m.card_id || "").trim();
-    const txt = String(text);
+    const txt = cleanText;
     const persistent = m.persistent !== undefined
       ? Boolean(m.persistent)
       : Boolean(cardId || options.length > 0 || m.kind === "decision_card" || txt.includes("?"));
@@ -2241,6 +2262,17 @@ function createEncasingShell({
       links,
       persistent,
     };
+    const armFallbackClose = () => {
+      if (persistent) return;
+      const fallbackMs = Math.max(16000, (Number(durationMs) || 0) + 15000);
+      bubbleAutoCloseTimer = setTimeout(() => {
+        bubbleAutoCloseTimer = null;
+        if (bubbleWin && !bubbleWin.isDestroyed() && !bubbleWin.isFocused?.()) {
+          closeBubble();
+        }
+      }, fallbackMs);
+      if (bubbleAutoCloseTimer.unref) bubbleAutoCloseTimer.unref();
+    };
     const needHeight = Math.min(540, Math.max(BUBBLE_HEIGHT, 240 + (payload.title || facts.length ? 86 : 0) + (options.length ? 46 : 0)));
     if (bubbleWin && !bubbleWin.isDestroyed()) {
       try {
@@ -2249,6 +2281,7 @@ function createEncasingShell({
       } catch { /* ignore */ }
       bubbleWin.showInactive?.();
       bubbleWin.webContents.send("aither-shell:bubble", payload);
+      armFallbackClose();
       return;
     }
     const disp = screen.getPrimaryDisplay();
@@ -2260,6 +2293,7 @@ function createEncasingShell({
       y,
       width: Math.max(BUBBLE_WIDTH, 430),
       height: needHeight,
+      show: false,
       frame: false,
       transparent: true,
       resizable: true,
@@ -2268,6 +2302,7 @@ function createEncasingShell({
       skipTaskbar: true,
       alwaysOnTop: true,
       hasShadow: false,
+      title: "Aither Fairy Action Card",
       backgroundColor: "#00000000",
       webPreferences: {
         preload: path.join(__dirname, "encasing-shell-preload.cjs"),
@@ -2278,9 +2313,12 @@ function createEncasingShell({
     bubbleWin.setAlwaysOnTop(true, "screen-saver");
     bubbleWin.loadFile(path.join(__dirname, "encasing-shell-bubble.html"));
     bubbleWin.webContents.once("did-finish-load", () => {
-      bubbleWin?.webContents.send("aither-shell:bubble", payload);
+      if (!bubbleWin || bubbleWin.isDestroyed()) return;
+      bubbleWin.webContents.send("aither-shell:bubble", payload);
+      bubbleWin.showInactive?.();
+      armFallbackClose();
     });
-    bubbleWin.on("closed", () => { bubbleWin = null; });
+    bubbleWin.on("closed", () => { clearBubbleAutoClose(); bubbleWin = null; });
   }
 
   function closeCalendar() {

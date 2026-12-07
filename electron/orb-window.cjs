@@ -5084,6 +5084,8 @@ function ensureNudge() {
         nudgeWindow.setAlwaysOnTop(true, "screen-saver", 2);
         nudgeWindow.moveTop();
       } catch { /* gone */ }
+    } else if (!nudging && alive(nudgeWindow) && nudgeWindow.isVisible()) {
+      try { nudgeWindow.hide(); } catch { /* gone */ }
     }
   });
   void nudgeWindow.loadFile(path.join(__dirname, "orb.html"), { query: { view: "nudge" } });

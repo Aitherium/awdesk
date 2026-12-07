@@ -1705,6 +1705,11 @@ const COMMANDS = Object.freeze([
     surfaces: ["palette", "jumplist"],
   }),
   Object.freeze({
+    id: "desk.overlays.clear", label: "Clear stuck invisible overlays", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Self-healing diagnostic action; runs automatically every 10s and is exposed via /commands and POST /shell/overlays/clear-stuck.",
+  }),
+  Object.freeze({
     id: "about", label: "About AitherOS", group: "app",
     surfaces: ["palette"],
     whySingle: "Lives on the Stage page / console now (owner, 2026-10-03: too many menus); the palette (Ctrl+K) is its keyboard path.",
