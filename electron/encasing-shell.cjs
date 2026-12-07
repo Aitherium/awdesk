@@ -1494,6 +1494,88 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:get-state", () => getState());
     ipcMain.handle("aither-shell:toggle-left-overlay", () => toggleLeftOverlay());
     ipcMain.handle("aither-shell:set-left-overlay", (_e, enabled) => setLeftOverlay(Boolean(enabled)));
+    let vdeskCache = { ts: 0, data: null };
+    const getVirtualDesktopsCached = async (force = false) => {
+      if (!force && vdeskCache.data && Date.now() - vdeskCache.ts < 1500) return vdeskCache.data;
+      const data = await readVirtualDesktopsWin32();
+      vdeskCache = { ts: Date.now(), data };
+      return data;
+    };
+    ipcMain.handle("aither-shell:virtual-desktops", (_e, force) => getVirtualDesktopsCached(Boolean(force)));
+    ipcMain.handle("aither-shell:switch-desktop", async (_e, targetIdx) => {
+      const target = Math.max(1, Number(targetIdx) || 1);
+      const cur = await getVirtualDesktopsCached(true);
+      const curOneBased = (cur?.activeIndex || 0) + 1;
+      const delta = target - curOneBased;
+      const steps = Math.min(8, Math.abs(delta));
+      const key = delta > 0 ? "desktop_next" : "desktop_prev";
+      for (let i = 0; i < steps; i += 1) {
+        await inputCtrl.sendKey(key);
+        if (i + 1 < steps) await new Promise((r) => setTimeout(r, 70));
+      }
+      await new Promise((r) => setTimeout(r, 120));
+      return getVirtualDesktopsCached(true);
+    });
+    ipcMain.handle("aither-shell:new-desktop", async () => {
+      await sendWinCtrlD();
+      await new Promise((r) => setTimeout(r, 220));
+      return getVirtualDesktopsCached(true);
+    });
+    const getDetectedWorkspaceHint = async () => {
+      try {
+        const ctxPath = path.join(os.homedir(), ".aither", "fairy-active-context.json");
+        if (fs.existsSync(ctxPath)) {
+          const parsed = JSON.parse(fs.readFileSync(ctxPath, "utf8"));
+          if (parsed && (parsed.title || parsed.app)) return `${parsed.app || ""} ${parsed.title || ""}`;
+        }
+      } catch { /* ignore */ }
+      try {
+        const wins = await appBar.listWindows();
+        if (Array.isArray(wins) && wins.length) {
+          return wins.slice(0, 6).map((w) => `${w.process || ""} ${w.title || ""}`).join(" ");
+        }
+      } catch { /* ignore */ }
+      return "";
+    };
+    const broadcastWorkspace = (ws) => {
+      for (const w of [topWin, leftWin, hotbarWin]) {
+        try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:workspace-changed", ws); } catch { /* ignore */ }
+      }
+    };
+    ipcMain.handle("aither-shell:workspaces", async () => {
+      const hint = await getDetectedWorkspaceHint();
+      return loadAitherWorkspaces({ detectedHint: hint });
+    });
+    ipcMain.handle("aither-shell:set-workspace", async (_e, nameOrId) => {
+      const hint = await getDetectedWorkspaceHint();
+      const ws = saveActiveWorkspace(nameOrId, { detectedHint: hint });
+      broadcastWorkspace(ws);
+      return ws;
+    });
+    ipcMain.handle("aither-shell:workspace-menu", async () => {
+      const hint = await getDetectedWorkspaceHint();
+      const ws = loadAitherWorkspaces({ detectedHint: hint });
+      if (Menu && typeof Menu.buildFromTemplate === "function") {
+        const template = [
+          { label: `Active Workspace: ${ws.active}`, enabled: false },
+          { type: "separator" },
+          ...ws.workspaces.map((item) => ({
+            label: `${item.name}${item.detected ? " (detected)" : ""}`,
+            type: "radio",
+            checked: item.slug === ws.activeSlug,
+            click: () => {
+              const updated = saveActiveWorkspace(item.name, { detectedHint: hint });
+              broadcastWorkspace(updated);
+            },
+          })),
+          { type: "separator" },
+          { label: "Workspace Settings…", click: () => dispatchAction("settings.open") },
+          { label: "awsettings (Local Config)…", click: () => dispatchAction("app.awsettings") },
+        ];
+        Menu.buildFromTemplate(template).popup();
+      }
+      return ws;
+    });
     ipcMain.handle("aither-shell:power-status", () => fleetPower.getPowerStatus());
     ipcMain.handle("aither-shell:wol-wake", (_e, target) => {
       if (target && typeof target === "object") {
@@ -3214,6 +3296,190 @@ async function fetchLiveGenesisExpeditions(limit = 15) {
   return shapeGenesisExpeditions(rows);
 }
 
+function parseVirtualDesktopsRegistry(rawJson) {
+  const fallback = { desktops: [{ index: 1, guid: "", name: "Desktop 1" }], activeIndex: 0, count: 1 };
+  if (!rawJson) return fallback;
+  try {
+    const parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+    const rawList = Array.isArray(parsed?.desktops) ? parsed.desktops : [];
+    if (!rawList.length) return fallback;
+    const desktops = rawList.map((d, idx) => ({
+      index: idx + 1,
+      guid: String(d?.guid || ""),
+      name: String(d?.name || "").trim() || `Desktop ${idx + 1}`,
+    }));
+    const curGuid = String(parsed?.current || "").toLowerCase();
+    let activeIndex = desktops.findIndex((d) => d.guid && d.guid.toLowerCase() === curGuid);
+    if (activeIndex < 0) {
+      const idxNum = Number(parsed?.activeIndex);
+      activeIndex = Number.isInteger(idxNum) && idxNum >= 0 && idxNum < desktops.length ? idxNum : 0;
+    }
+    return { desktops, activeIndex, count: desktops.length };
+  } catch {
+    return fallback;
+  }
+}
+
+const DEFAULT_AITHER_WORKSPACES = Object.freeze(["Aitherium", "Garg", "Eusyra", "Wesyn"]);
+
+const WORKSPACE_DETECT_RULES = Object.freeze([
+  { re: /\bgarg\b/i, name: "Garg" },
+  { re: /\beusyra\b/i, name: "Eusyra" },
+  { re: /\bwesyn\b/i, name: "Wesyn" },
+  { re: /\baitheros-ui\b/i, name: "aitheros-ui" },
+  { re: /\b(?:awdesk|d:\\desk|\/desk)\b/i, name: "Desk" },
+  { re: /\b(?:aitherium|aitheros)\b/i, name: "Aitherium" },
+]);
+
+function detectWorkspaceFromText(text) {
+  const s = String(text || "").trim();
+  if (!s) return "";
+  for (const rule of WORKSPACE_DETECT_RULES) {
+    if (rule.re.test(s)) return rule.name;
+  }
+  return "";
+}
+
+function slugifyWorkspace(name) {
+  return String(name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "aitherium";
+}
+
+function loadAitherWorkspaces({ homeDir = os.homedir(), fsImpl = fs, detectedHint = "" } = {}) {
+  const aitherDir = path.join(homeDir, ".aither");
+  const bySlug = new Map();
+  const order = [];
+  const add = (raw, extra = {}) => {
+    const name = typeof raw === "string"
+      ? raw.trim()
+      : String(raw?.name || raw?.label || raw?.slug || raw?.id || "").trim();
+    if (!name) return;
+    const id = typeof raw === "object" && raw?.id ? String(raw.id).trim() : slugifyWorkspace(name);
+    const slug = slugifyWorkspace(typeof raw === "object" && raw?.slug ? raw.slug : name);
+    if (!bySlug.has(slug)) order.push(slug);
+    const prev = bySlug.get(slug) || {};
+    bySlug.set(slug, {
+      id: prev.id || id,
+      name: prev.name || name,
+      slug,
+      detected: Boolean(prev.detected || extra.detected),
+    });
+  };
+
+  try {
+    const authFile = path.join(aitherDir, "auth.json");
+    if (fsImpl.existsSync(authFile)) {
+      const auth = JSON.parse(fsImpl.readFileSync(authFile, "utf8"));
+      if (Array.isArray(auth?.workspaces)) {
+        for (const w of auth.workspaces) add(w);
+      }
+      if (auth?.workspace) add(auth.workspace);
+      if (auth?.tenant_name) add(auth.tenant_name);
+    }
+  } catch { /* ignore */ }
+
+  try {
+    const wsFile = path.join(aitherDir, "workspaces.json");
+    if (fsImpl.existsSync(wsFile)) {
+      const parsed = JSON.parse(fsImpl.readFileSync(wsFile, "utf8"));
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.workspaces) ? parsed.workspaces : []);
+      for (const w of list) add(w);
+    }
+  } catch { /* ignore */ }
+
+  for (const def of DEFAULT_AITHER_WORKSPACES) add(def);
+
+  const detected = detectWorkspaceFromText(detectedHint);
+  if (detected) add(detected, { detected: true });
+
+  let savedActive = "";
+  try {
+    const activeFile = path.join(aitherDir, "active-workspace.json");
+    if (fsImpl.existsSync(activeFile)) {
+      const parsed = JSON.parse(fsImpl.readFileSync(activeFile, "utf8"));
+      savedActive = String(parsed?.name || parsed?.slug || parsed?.id || "").trim();
+      if (savedActive) add(savedActive);
+    }
+  } catch { /* ignore */ }
+
+  const workspaces = order.map((slug) => bySlug.get(slug));
+  const findWs = (q) => {
+    if (!q) return null;
+    const ql = q.toLowerCase();
+    return workspaces.find((w) => w.name.toLowerCase() === ql || w.slug === ql || w.id.toLowerCase() === ql) || null;
+  };
+  const activeObj = findWs(savedActive) || findWs(detected) || workspaces[0] || { id: "aitherium", name: "Aitherium", slug: "aitherium", detected: false };
+
+  return {
+    ok: true,
+    active: activeObj.name,
+    activeId: activeObj.id,
+    activeSlug: activeObj.slug,
+    detected: detected || null,
+    workspaces,
+  };
+}
+
+function saveActiveWorkspace(nameOrId, { homeDir = os.homedir(), fsImpl = fs, detectedHint = "" } = {}) {
+  const clean = String(nameOrId || "").trim();
+  const current = loadAitherWorkspaces({ homeDir, fsImpl, detectedHint });
+  const match = current.workspaces.find(
+    (w) => w.name.toLowerCase() === clean.toLowerCase()
+      || w.slug === clean.toLowerCase()
+      || w.id.toLowerCase() === clean.toLowerCase(),
+  ) || (clean ? { id: slugifyWorkspace(clean), name: clean, slug: slugifyWorkspace(clean) } : null);
+  if (!match) return current;
+  const activeFile = path.join(homeDir, ".aither", "active-workspace.json");
+  try {
+    fsImpl.mkdirSync(path.dirname(activeFile), { recursive: true });
+    fsImpl.writeFileSync(activeFile, JSON.stringify({
+      id: match.id,
+      name: match.name,
+      slug: match.slug,
+      updatedAt: new Date().toISOString(),
+    }, null, 2) + "\n", "utf8");
+  } catch { /* ignore */ }
+  return loadAitherWorkspaces({ homeDir, fsImpl, detectedHint });
+}
+
+function readVirtualDesktopsWin32() {
+  if (process.platform !== "win32") {
+    return Promise.resolve(parseVirtualDesktopsRegistry(null));
+  }
+  const ps = [
+    "$p = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops'",
+    "try {",
+    "  $k = Get-ItemProperty -Path $p -ErrorAction Stop",
+    "  $ids = $k.VirtualDesktopIDs",
+    "  $cur = $k.CurrentVirtualDesktop",
+    "  $curGuid = if ($cur -and $cur.Length -eq 16) { ([guid][byte[]]$cur).ToString('B').ToUpper() } else { '' }",
+    "  $list = @()",
+    "  if ($ids -and $ids.Length -ge 16) {",
+    "    for ($i = 0; $i -le ($ids.Length - 16); $i += 16) {",
+    "      $g = ([guid][byte[]]$ids[$i..($i+15)]).ToString('B').ToUpper()",
+    "      $nm = ''",
+    "      try { $nm = (Get-ItemProperty -Path \"$p\\Desktops\\$g\" -Name Name -ErrorAction Stop).Name } catch {}",
+    "      $list += @{ guid = $g; name = [string]$nm }",
+    "    }",
+    "  }",
+    "  @{ desktops = $list; current = $curGuid } | ConvertTo-Json -Compress -Depth 4",
+    "} catch { '{\"desktops\":[]}' }",
+  ].join("\n");
+  return runCmdAsync("powershell.exe", ["-NoProfile", "-Command", ps], 2500)
+    .then((out) => parseVirtualDesktopsRegistry(out))
+    .catch(() => parseVirtualDesktopsRegistry(null));
+}
+
+function sendWinCtrlD() {
+  if (process.platform !== "win32") return Promise.resolve(false);
+  const ps = [
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class AwVdk { [DllImport(\"user32.dll\")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); }'",
+    "[AwVdk]::keybd_event(0x5B,0,0,[UIntPtr]::Zero); [AwVdk]::keybd_event(0xA2,0,0,[UIntPtr]::Zero); [AwVdk]::keybd_event(0x44,0,0,[UIntPtr]::Zero)",
+    "Start-Sleep -Milliseconds 30",
+    "[AwVdk]::keybd_event(0x44,0,2,[UIntPtr]::Zero); [AwVdk]::keybd_event(0xA2,0,2,[UIntPtr]::Zero); [AwVdk]::keybd_event(0x5B,0,2,[UIntPtr]::Zero)",
+  ].join("; ");
+  return runCmdAsync("powershell.exe", ["-NoProfile", "-Command", ps], 2500).then(() => true).catch(() => false);
+}
+
 const STRATAGEM_WIN_COMMANDS = Object.freeze({
   call_aitherchat: "spirit.aither",
   call_council: "app.cmdctr",
@@ -3277,6 +3543,10 @@ module.exports = {
   DEFAULT_THEME,
   SPIRIT_URLS,
   STRATAGEM_WIN_COMMANDS,
+  parseVirtualDesktopsRegistry,
+  detectWorkspaceFromText,
+  loadAitherWorkspaces,
+  saveActiveWorkspace,
   normalizeThemePayload,
   toAwnixLiveTheme,
   readThemeTimestampMs,
