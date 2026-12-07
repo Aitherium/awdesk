@@ -75,14 +75,15 @@ const SIMPLE_VOICE_KEYS = new Map([
 ]);
 
 const DEFAULT_LLM_ENDPOINTS = [
+  { url: "http://127.0.0.1:8126/v1/chat/completions", model: "aitherzeal-35b" },
   { url: "http://127.0.0.1:8098/v1/chat/completions", model: "bonsai2-27b" },
   { url: "http://127.0.0.1:10000/v1/chat/completions", model: "bonsai-selfhost" },
   { url: "http://127.0.0.1:8000/v1/chat/completions", model: "aither-orchestrator" },
 ];
 
 const DEFAULT_STT_ENDPOINTS = [
+  "http://127.0.0.1:8098/v1/audio/transcriptions",
   "http://127.0.0.1:10004/v1/audio/transcriptions",
-  "http://127.0.0.1:8084/v1/audio/transcriptions",
   "http://127.0.0.1:8195/v1/audio/transcriptions",
 ];
 
@@ -195,10 +196,13 @@ function postJsonHttp(url, payload, headers = {}, timeoutMs = 4500) {
   });
 }
 
-async function aiPolishText(raw, { endpoints = DEFAULT_LLM_ENDPOINTS, postJson = postJsonHttp, timeoutMs = 4200 } = {}) {
+async function aiPolishText(raw, { endpoints = DEFAULT_LLM_ENDPOINTS, postJson = postJsonHttp, timeoutMs = 3800 } = {}) {
   const pre = applyLexiconAndSpacing(raw);
   if (!pre) return "";
+  const deadline = Date.now() + Math.max(800, Number(timeoutMs) || 3800);
   for (const ep of endpoints) {
+    const remaining = deadline - Date.now();
+    if (remaining < 400) break;
     try {
       const data = await postJson(ep.url, {
         model: ep.model,
@@ -212,9 +216,10 @@ async function aiPolishText(raw, { endpoints = DEFAULT_LLM_ENDPOINTS, postJson =
         ],
         max_tokens: Math.min(360, Math.max(64, Math.ceil(pre.length * 0.6) + 48)),
         temperature: 0.1,
+        priority: "interactive",
         chat_template_kwargs: { enable_thinking: false },
         reasoning_budget: 0,
-      }, { "X-Priority": "critical", "X-Caller-Priority": "0" }, timeoutMs);
+      }, { "X-Priority": "critical", "X-Caller-Priority": "0" }, remaining);
       let out = String(data?.choices?.[0]?.message?.content || "").trim();
       out = out.replace(/^["'`]+|["'`]+$/g, "").trim();
       if (out && out.length <= Math.max(pre.length * 2.5, pre.length + 80)) {
@@ -271,15 +276,17 @@ function applyExactReplace(existing, oldText, newText) {
 }
 
 /**
- * Multipart WAV upload to sovereign local STT (:10004 / :8084 / :8195).
+ * Multipart WAV/WebM upload to sovereign local STT (:8098 awzeal CUDA Whisper -> :10004 -> :8195 -> :8084 AitherVoice -> cloud).
  */
-async function transcribeWavBuffer(wavBuf, { endpoints = DEFAULT_STT_ENDPOINTS, timeoutMs = 15000 } = {}) {
+async function transcribeWavBuffer(wavBuf, { endpoints = DEFAULT_STT_ENDPOINTS, timeoutMs = 25000, format = "wav" } = {}) {
   if (!Buffer.isBuffer(wavBuf) || wavBuf.length < 44) return "";
+  const fmt = String(format || "wav").toLowerCase() === "webm" ? "webm" : "wav";
+  const mime = fmt === "webm" ? "audio/webm" : "audio/wav";
   const boundary = "----AitherDictate" + Math.random().toString(16).slice(2);
   const head = Buffer.from(
     `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="file"; filename="dictate.wav"\r\n` +
-    `Content-Type: audio/wav\r\n\r\n`,
+    `Content-Disposition: form-data; name="file"; filename="dictate.${fmt}"\r\n` +
+    `Content-Type: ${mime}\r\n\r\n`,
     "utf8",
   );
   const mid = Buffer.from(
@@ -290,42 +297,94 @@ async function transcribeWavBuffer(wavBuf, { endpoints = DEFAULT_STT_ENDPOINTS, 
   );
   const payload = Buffer.concat([head, wavBuf, mid]);
 
-  for (const url of endpoints) {
-    try {
-      const text = await new Promise((resolve, reject) => {
-        const u = new URL(url);
-        const mod = u.protocol === "https:" ? https : http;
-        const req = mod.request({
-          hostname: u.hostname,
-          port: u.port || (u.protocol === "https:" ? 443 : 80),
-          path: u.pathname + u.search,
-          method: "POST",
-          timeout: timeoutMs,
-          headers: {
-            "Content-Type": `multipart/form-data; boundary=${boundary}`,
-            "Content-Length": payload.length,
-          },
-        }, (res) => {
-          let out = "";
-          res.on("data", (c) => { out += c; });
-          res.on("end", () => {
-            if (res.statusCode >= 400) return reject(new Error(`HTTP ${res.statusCode}`));
-            try {
-              const j = JSON.parse(out);
-              resolve(String(j.text || j.transcript || "").trim());
-            } catch {
-              resolve(String(out || "").trim());
-            }
+  // Direct multipart endpoints (only send wav to raw whisper endpoints; :8084 accepts both wav & webm)
+  if (fmt === "wav") {
+    for (const url of endpoints) {
+      try {
+        const text = await new Promise((resolve, reject) => {
+          const u = new URL(url);
+          const isHttps = u.protocol === "https:";
+          const mod = isHttps ? https : http;
+          const opts = {
+            hostname: u.hostname,
+            port: u.port || (isHttps ? 443 : 80),
+            path: u.pathname + u.search,
+            method: "POST",
+            timeout: Math.min(timeoutMs, 10000),
+            headers: {
+              "Content-Type": `multipart/form-data; boundary=${boundary}`,
+              "Content-Length": payload.length,
+            },
+          };
+          if (isHttps && (u.hostname === "127.0.0.1" || u.hostname === "localhost")) {
+            opts.rejectUnauthorized = false;
+          }
+          const req = mod.request(opts, (res) => {
+            let out = "";
+            res.on("data", (c) => { out += c; });
+            res.on("end", () => {
+              if (res.statusCode >= 400) return reject(new Error(`HTTP ${res.statusCode}`));
+              try {
+                const j = JSON.parse(out);
+                resolve(String(j.text || j.transcript || "").trim());
+              } catch {
+                resolve(String(out || "").trim());
+              }
+            });
           });
+          req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
+          req.on("error", reject);
+          req.write(payload);
+          req.end();
         });
-        req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
-        req.on("error", reject);
-        req.write(payload);
-        req.end();
-      });
-      if (text) return text;
-    } catch { /* try next STT endpoint */ }
+        if (text) return text;
+      } catch { /* try next STT endpoint */ }
+    }
   }
+  // Fallback to local AitherVoice base64 transcribe endpoint (parity with voice-client.cjs)
+  try {
+    const b64 = wavBuf.toString("base64");
+    const data = await new Promise((resolve, reject) => {
+      const body = Buffer.from(JSON.stringify({ audio_base64: b64, format: fmt }), "utf8");
+      const req = https.request({
+        hostname: "127.0.0.1",
+        port: 8084,
+        path: "/voice/transcribe/base64",
+        method: "POST",
+        rejectUnauthorized: false,
+        timeout: timeoutMs,
+        headers: { "Content-Type": "application/json", "Content-Length": body.length },
+      }, (res) => {
+        let out = "";
+        res.on("data", (c) => { out += c; });
+        res.on("end", () => {
+          if (res.statusCode >= 400) return reject(new Error(`HTTP ${res.statusCode}`));
+          try { resolve(JSON.parse(out)); } catch { resolve({ text: out }); }
+        });
+      });
+      req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
+      req.on("error", reject);
+      req.write(body);
+      req.end();
+    });
+    const txt = String(data?.text || data?.transcript || "").trim();
+    if (txt) return txt;
+  } catch { /* ignore */ }
+  // Final fallback: Desk's signed-in cloud recognizer (voice-client.cjs transcribeCloud)
+  try {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const { transcribeCloud } = require("./voice-client.cjs");
+    const tmp = path.join(os.tmpdir(), `desk-dictate-${Date.now()}.${fmt}`);
+    fs.writeFileSync(tmp, wavBuf);
+    try {
+      const cloudText = await transcribeCloud(tmp);
+      if (cloudText && cloudText.trim()) return cloudText.trim();
+    } finally {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
   return "";
 }
 
@@ -396,7 +455,7 @@ async function injectTextOs(text, { clipboard, pressEnter = false } = {}) {
     }
     setTimeout(() => {
       try { if (prev) clipboard.writeText(prev); } catch { /* ignore */ }
-    }, 260);
+    }, 650);
     return true;
   } catch {
     return false;
@@ -511,6 +570,8 @@ function createInputController({ clipboard, speakBubble } = {}) {
 
 module.exports = {
   LEXICON_FIXES,
+  DEFAULT_LLM_ENDPOINTS,
+  DEFAULT_STT_ENDPOINTS,
   applyLexiconAndSpacing,
   isHallucination,
   parseDictation,

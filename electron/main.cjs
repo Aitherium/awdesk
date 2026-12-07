@@ -86,6 +86,9 @@ console.log(`[desk] posture: ${deskPostureState.customer ? "customer" : "owner"}
 // On a CUSTOMER desk Chromium's throttling stays on: a hidden tab, a covered window and the
 // hidden avatar drop to 1 fps instead of burning a stranger's CPU (desk-posture.cjs).
 if (!deskPostureState.throttle) app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+// Allow floating focusable:false windows (voice dictation pill, live mic meter)
+// to start WebAudio AnalyserNode / AudioContext immediately without a click inside the pill.
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 // How frames reach the screen (software present + the integrated adapter on
 // Windows): the measurement and the knobs live in present-policy.cjs.
 const presentState = require("./present-policy.cjs").applyPresentPolicy(app, {

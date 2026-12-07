@@ -5,7 +5,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("aitherShell", {
   run: (cmd, arg) => ipcRenderer.send("aither-shell:run", { cmd: String(cmd || ""), arg }),
   ask: (prompt, speak) => ipcRenderer.invoke("aither-shell:ask", { prompt: String(prompt || ""), speak: Boolean(speak) }),
-  dictateSubmit: (wavB64, aiPolish = true) => ipcRenderer.invoke("aither-shell:dictate-submit", { wavB64: String(wavB64 || ""), aiPolish: Boolean(aiPolish) }),
+  dictateSubmit: (wavB64, aiPolish = true, format = "wav") => ipcRenderer.invoke("aither-shell:dictate-submit", { wavB64: String(wavB64 || ""), aiPolish: Boolean(aiPolish), format: String(format || "wav") }),
   getTelemetry: () => ipcRenderer.invoke("aither-shell:telemetry"),
   getVolume: (force = false) => ipcRenderer.invoke("aither-shell:volume", Boolean(force)),
   getPowerStatus: () => ipcRenderer.invoke("aither-shell:power-status"),
