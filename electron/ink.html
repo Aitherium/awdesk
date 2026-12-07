@@ -83,6 +83,22 @@
     border: 1px solid var(--line, #34343f); font-size: 12px; color: var(--muted, #c8c8d4);
     pointer-events: none; display: none; }
   #hint.on { display: block; }
+  #selpill {
+    position: fixed; z-index: 22; display: none; align-items: center; gap: 4px;
+    padding: 4px 6px; border-radius: 999px;
+    background: rgba(7, 8, 11, 0.96);
+    border: 1px solid rgba(0, 229, 255, 0.55);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+    pointer-events: auto;
+  }
+  #selpill.on { display: inline-flex; }
+  #selpill button {
+    border: 1px solid rgba(148, 163, 184, 0.25); background: rgba(255, 255, 255, 0.05);
+    color: #e8f0f8; font: 600 11px/1 var(--font-sans, system-ui);
+    padding: 4px 8px; border-radius: 999px; cursor: pointer;
+  }
+  #selpill button:hover { border-color: #00e5ff; color: #ffffff; background: rgba(0, 229, 255, 0.16); }
+  #selpill button.danger:hover { border-color: #fb7185; color: #fda4af; background: rgba(251, 113, 133, 0.18); }
 </style>
 </head>
 <body>
@@ -91,6 +107,11 @@
 <div id="spot"></div>
 <div id="glow"></div>
 <div id="hint"></div>
+<div id="selpill" role="toolbar" aria-label="Selected drawing actions">
+  <button type="button" class="danger" data-sel="delete" title="Delete selected drawing (Del / Right-Click)">✕ Delete</button>
+  <button type="button" class="danger" data-sel="clear" title="Clear all drawings">🗑 Clear All</button>
+  <button type="button" data-sel="done" title="Done / restore mouse click-through (Esc)">✓ Done</button>
+</div>
 
 <div id="toolbar" hidden>
   <div class="row">
@@ -307,15 +328,73 @@
     if (current) drawOne(inkCtx, current, 1);
   }
 
+  const selpill = document.getElementById("selpill");
+  let selectedId = null;
+
+  function activeStrokeId() {
+    const id = (drag && drag.id) || selectedId || (st.view && st.view.hoverId) || null;
+    if (!id) return null;
+    return doc.items.some((i) => i.id === id) ? id : null;
+  }
+
+  function syncSelectionPill(bounds) {
+    if (!selpill) return;
+    if (!chromeVisible || !bounds || drag) {
+      selpill.classList.remove("on");
+      return;
+    }
+    selpill.classList.add("on");
+    const pw = selpill.offsetWidth || 220;
+    const ph = selpill.offsetHeight || 30;
+    const left = clamp(Math.round(bounds.x + bounds.width / 2 - pw / 2), 6, Math.max(6, window.innerWidth - pw - 6));
+    const preferredTop = Math.round(bounds.y - ROTATE_HANDLE_OFFSET - ph - 12);
+    const top = preferredTop >= 6 ? preferredTop : clamp(Math.round(bounds.y + bounds.height + 10), 6, Math.max(6, window.innerHeight - ph - 6));
+    selpill.style.left = `${left}px`;
+    selpill.style.top = `${top}px`;
+  }
+
+  async function deleteStrokeById(id) {
+    const targetId = id || activeStrokeId();
+    drag = null;
+    selectedId = null;
+    if (selpill) selpill.classList.remove("on");
+    if (!targetId) return;
+    const state = await api.deleteSelected?.(targetId);
+    if (state) applyState(state);
+  }
+
+  selpill?.addEventListener("pointerdown", (e) => { e.stopPropagation(); });
+  selpill?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    const act = btn.dataset.sel;
+    if (act === "delete") {
+      void deleteStrokeById(activeStrokeId());
+    } else if (act === "clear") {
+      drag = null;
+      selectedId = null;
+      selpill.classList.remove("on");
+      void api.clear();
+    } else if (act === "done") {
+      drag = null;
+      selectedId = null;
+      selpill.classList.remove("on");
+      void api.mode({ type: "escape" });
+      void api.passThrough(true);
+    }
+  });
+
   /** The hover outline main asks for while interacting (something to grab / rotate). */
   function drawHover() {
-    const id = drag ? drag.id : (st.view && st.view.hoverId);
-    if (!id) return;
+    const id = activeStrokeId();
+    if (!id) { syncSelectionPill(null); return; }
     const item = doc.items.find((i) => i.id === id);
-    if (!item) return;
+    if (!item) { syncSelectionPill(null); return; }
     const shown = dragged(item);
     const b = core.itemBounds(shown);
-    if (!b) return;
+    if (!b) { syncSelectionPill(null); return; }
+    syncSelectionPill(b);
     fxCtx.save();
     fxCtx.setLineDash([5, 4]);
     fxCtx.lineWidth = 1.5;
@@ -548,6 +627,7 @@
       : window.AitherMiddleDrag.classify(e, true);
     if (!g || g === "pan") return false;
     capturePointer(e);
+    selectedId = hit.id;
     drag = { id: hit.id, gesture: g, start: p, now: p };
     void api.mode({ type: "middle-down", id: hit.id, shift: e.shiftKey, ctrl: e.ctrlKey, meta: e.metaKey });
     e.preventDefault();
@@ -572,23 +652,39 @@
   }
 
   function onDown(e) {
-    if (e.target.closest && e.target.closest("#toolbar, #textwrap")) return;
+    if (e.target.closest && e.target.closest("#toolbar, #textwrap, #selpill")) return;
     if (e.pointerType === "pen" && !st.active) { void api.mode({ type: "pen-enter" }); return; }
     if (e.button === 1) { middleDown(e); return; }
-    if (e.button === 2) { e.preventDefault(); void api.mode({ type: "right-click" }); return; }
+    if (e.button === 2) {
+      e.preventDefault();
+      const p = local(e);
+      const hit = core.topmostHit(doc.items, p, gesture.HIT_PX);
+      const targetId = (hit && hit.id) || activeStrokeId();
+      if (targetId && (!st.active || selectedId === targetId || (hit && hit.id === targetId))) {
+        void deleteStrokeById(targetId);
+        return;
+      }
+      void api.mode({ type: "right-click" });
+      return;
+    }
     if (!st.active) {
       if (e.button === 0) {
         const p = local(e);
-        const hoveredId = st.view && st.view.hoverId;
+        const hoveredId = activeStrokeId();
         const hovered = hoveredId ? doc.items.find((i) => i.id === hoveredId) : null;
         if (hovered) {
           const handle = rotateHandlePos(hovered);
           if (handle && Math.hypot(p.x - handle.x, p.y - handle.y) <= ROTATE_HANDLE_HIT) {
+            selectedId = hovered.id;
             startRotate(e, hovered);
             return;
           }
         }
-        middleDown(e, { allowLeft: true });
+        if (!middleDown(e, { allowLeft: true })) {
+          selectedId = null;
+          if (selpill) selpill.classList.remove("on");
+          void api.mode({ type: "escape" });
+        }
       }
       return;
     }
@@ -681,7 +777,7 @@
   }
 
   async function onUp(e) {
-    if (drag && e.button === 1) { void middleUp(e); return; }
+    if (drag) { void middleUp(e); return; }
     releasePointer(e);
     if (erasing) { erasing = false; return; }
     const done = current;
@@ -797,9 +893,26 @@
 
   // ── keyboard ───────────────────────────────────────────────────────────────
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      drag = null;
+      current = null;
+      selectedId = null;
+      if (selpill) selpill.classList.remove("on");
+      void api.mode({ type: "escape" });
+      void api.passThrough(true);
+      return;
+    }
+    if ((e.key === "Delete" || e.key === "Backspace") && !textwrap.classList.contains("on")) {
+      const targetId = activeStrokeId();
+      if (targetId) {
+        e.preventDefault();
+        void deleteStrokeById(targetId);
+        return;
+      }
+    }
     if (!st.active) return;
-    if (e.key === "Escape") { e.preventDefault(); void api.mode({ type: "escape" }); }
-    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) void api.redo(); else void api.undo();
     }

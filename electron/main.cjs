@@ -5508,23 +5508,23 @@ function trayTemplateNow() {
     ...(systemGroup.length ? [{ label: "System && Fleet", submenu: systemGroup }] : []),
     ...(otherGroup.length ? [{ type: "separator" }, ...otherGroup] : []),
   ];
+  const { isLinuxZenLayout, findLinuxBinary } = require("./encasing-shell.cjs");
   const linuxLayoutRow = (() => {
     if (process.platform !== "linux") return null;
     const cfgPath = path.join(os.homedir(), ".config", "awnix", "desktop.json");
-    let isMinimal = false;
+    let isZen = false;
     try {
       if (fs.existsSync(cfgPath)) {
-        const mods = (JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {}).modules || {};
-        isMinimal = !mods.left_rail && !mods.bottom_dock && !mods.mmo_hotbar;
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {};
+        isZen = (cfg.layout_mode === "minimal" || cfg.layout_mode === "zen") ? true : isLinuxZenLayout(cfg);
       }
     } catch { /* ignore */ }
     return {
-      label: isMinimal
-        ? "⇄ Exit Minimal Mode → Full Desktop (Super+Shift+A)"
-        : "⇄ Switch to Minimal Mode (Super+Shift+A)",
+      label: isZen
+        ? "⇄ Exit Zen Mode → Command Desktop (Super+Shift+A)"
+        : "⇄ Switch to Zen Mode (Super+Shift+A)",
       click: () => {
-        const localBin = path.join(os.homedir(), ".local", "bin", "aither-desktop");
-        const bin = fs.existsSync(localBin) ? localBin : "aither-desktop";
+        const bin = findLinuxBinary("aither-desktop") || "aither-desktop";
         try {
           const child = spawn(bin, ["toggle-layout"], { detached: true, stdio: "ignore" });
           child.unref();
@@ -5535,12 +5535,46 @@ function trayTemplateNow() {
       },
     };
   })();
+  const linuxQuickRows = (() => {
+    if (process.platform !== "linux") return [];
+    const rows = [];
+    const ccBin = findLinuxBinary("awnix-control-center");
+    if (ccBin) {
+      rows.push({
+        label: "⚙ Control Center",
+        click: () => {
+          try {
+            const child = spawn(ccBin, [], { detached: true, stdio: "ignore" });
+            child.unref();
+          } catch (err) {
+            debugLog("awnix-control-center failed", err && err.message);
+          }
+        },
+      });
+    }
+    const tsBin = findLinuxBinary("awnix-theme-studio");
+    if (tsBin) {
+      rows.push({
+        label: "🎨 Theme Studio",
+        click: () => {
+          try {
+            const child = spawn(tsBin, [], { detached: true, stdio: "ignore" });
+            child.unref();
+          } catch (err) {
+            debugLog("awnix-theme-studio failed", err && err.message);
+          }
+        },
+      });
+    }
+    return rows;
+  })();
   const compact = [
     {
       label: "✦ Radial Constellation (Ctrl+Alt+R)",
       click: () => void encasingShell.toggleRadial(),
     },
     ...(linuxLayoutRow ? [linuxLayoutRow] : []),
+    ...linuxQuickRows,
     {
       label: encasingShell.isActive()
         ? "◫ Switch to Standard Desktop (Ctrl+Alt+Shift+A)"
@@ -8649,11 +8683,22 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         }
       }
     }
-    // Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell), awconnect Sidecar & Multi-Ring Fairy Radial
+    // Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell), awconnect Sidecar, Multi-Ring Fairy Radial & MMO Hotbar
     const encasingShortcuts = [
       ["CommandOrControl+Alt+Shift+A", () => { void encasingShell.toggleShell().then(() => refreshTrayMenu()); }],
       ["CommandOrControl+Alt+Shift+C", () => { void encasingShell.toggleRight("connect"); }],
       ["CommandOrControl+Alt+R", () => { void encasingShell.toggleRadial(); }],
+      ["CommandOrControl+Alt+A", () => { encasingShell.dispatchAction?.("agent.do"); }],
+      ["CommandOrControl+Alt+Shift+D", () => { encasingShell.dispatchAction?.("input.dictate"); }],
+      ["CommandOrControl+Alt+Shift+R", () => { encasingShell.dispatchAction?.("read.aloud"); }],
+      ["CommandOrControl+Alt+V", () => { encasingShell.dispatchAction?.("read.aloud"); }],
+      ["CommandOrControl+Alt+Shift+1", () => { encasingShell.dispatchAction?.("spirit.demiurge"); }],
+      ["CommandOrControl+Alt+Shift+2", () => { encasingShell.dispatchAction?.("app.aitherone"); }],
+      ["CommandOrControl+Alt+Shift+3", () => { encasingShell.dispatchAction?.("spirit.lyra"); }],
+      ["CommandOrControl+Alt+Shift+4", () => { encasingShell.dispatchAction?.("spirit.aither"); }],
+      ["CommandOrControl+Alt+Shift+5", () => { encasingShell.dispatchAction?.("inbox.open"); }],
+      ["CommandOrControl+Alt+Shift+6", () => { encasingShell.dispatchAction?.("spirit.iris"); }],
+      ["CommandOrControl+Alt+Shift+7", () => { encasingShell.dispatchAction?.("app.pulse"); }],
     ];
     for (const [chord, handler] of encasingShortcuts) {
       globalShortcut.register(chord, handler);

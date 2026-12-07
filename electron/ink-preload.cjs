@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("aitherInk", {
     x: Number(point && point.x), y: Number(point && point.y), radius: Number(radius),
   }),
   prune: (ids) => ipcRenderer.invoke("ink:prune", Array.isArray(ids) ? ids : []),
+  deleteSelected: (id) => ipcRenderer.invoke("ink:delete-selected", id ? String(id) : ""),
   undo: () => ipcRenderer.invoke("ink:undo"),
   redo: () => ipcRenderer.invoke("ink:redo"),
   clear: () => ipcRenderer.invoke("ink:clear"),

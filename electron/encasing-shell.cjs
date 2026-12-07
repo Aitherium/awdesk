@@ -195,6 +195,185 @@ function findAvatarStageUrl(rootDir) {
   return url.href;
 }
 
+const DEFAULT_THEME = Object.freeze({
+  bg_deep: "#06070a",
+  bg_base: "#090b10",
+  bg_surface: "#0e1118",
+  bg_elevated: "#141925",
+  fg: "#e8edf5",
+  fg_dim: "#b8c6db",
+  muted: "#7c88a6",
+  border: "#1c2538",
+  accent_primary: "#00E5FF",
+  accent_secondary: "#8B5CF6",
+  accent: "#00E5FF",
+  accent_alt: "#8B5CF6",
+});
+
+const THEME_CORE_KEYS = Object.freeze([
+  "bg_deep",
+  "bg_base",
+  "bg_surface",
+  "bg_elevated",
+  "fg",
+  "fg_dim",
+  "muted",
+  "border",
+]);
+
+function normalizeThemePayload(raw, base = DEFAULT_THEME) {
+  const b = base && typeof base === "object" ? base : DEFAULT_THEME;
+  const r = raw && typeof raw === "object" ? raw : {};
+
+  const pickStr = (obj, keys) => {
+    for (const k of keys) {
+      if (typeof obj[k] === "string" && obj[k].trim()) return obj[k].trim();
+    }
+    return "";
+  };
+
+  const baseAccent = pickStr(b, ["accent_primary", "accent"]) || DEFAULT_THEME.accent_primary;
+  const baseAccentAlt = pickStr(b, ["accent_secondary", "accent_alt", "accentSecondary"]) || DEFAULT_THEME.accent_secondary;
+
+  const hasRawPrimary = typeof r.accent_primary === "string" && r.accent_primary.trim();
+  const hasRawAccent = typeof r.accent === "string" && r.accent.trim();
+  let primary = baseAccent;
+  if (hasRawPrimary && !hasRawAccent) {
+    primary = r.accent_primary.trim();
+  } else if (hasRawAccent && !hasRawPrimary) {
+    primary = r.accent.trim();
+  } else if (hasRawPrimary && hasRawAccent) {
+    primary = r.source === "desk" ? r.accent_primary.trim() : r.accent.trim();
+  }
+
+  const hasRawSecondary = typeof r.accent_secondary === "string" && r.accent_secondary.trim();
+  const hasRawAlt = typeof r.accent_alt === "string" && r.accent_alt.trim();
+  const hasRawCamelAlt = typeof r.accentSecondary === "string" && r.accentSecondary.trim();
+  let secondary = baseAccentAlt;
+  if (hasRawSecondary && !hasRawAlt) {
+    secondary = r.accent_secondary.trim();
+  } else if (hasRawAlt && !hasRawSecondary) {
+    secondary = r.accent_alt.trim();
+  } else if (hasRawSecondary && hasRawAlt) {
+    secondary = r.source === "desk" ? r.accent_secondary.trim() : r.accent_alt.trim();
+  } else if (hasRawCamelAlt) {
+    secondary = r.accentSecondary.trim();
+  }
+
+  const out = {};
+  for (const k of THEME_CORE_KEYS) {
+    const val = typeof b[k] === "string" && b[k].trim() ? b[k].trim() : DEFAULT_THEME[k];
+    out[k] = val;
+  }
+  const coreAliases = {
+    bg_base: ["bg_base", "bg", "background"],
+    bg_deep: ["bg_deep", "bgDeep"],
+    bg_surface: ["bg_surface", "surface"],
+    bg_elevated: ["bg_elevated", "elevated"],
+    fg: ["fg", "text", "text_primary"],
+    fg_dim: ["fg_dim", "text_secondary"],
+    muted: ["muted", "text_muted", "fg_muted"],
+    border: ["border", "border_default"],
+  };
+  for (const [canon, aliases] of Object.entries(coreAliases)) {
+    const v = pickStr(r, aliases);
+    if (v) out[canon] = v;
+  }
+
+  out.accent_primary = primary;
+  out.accent_secondary = secondary;
+  out.accent = primary;
+  out.accent_alt = secondary;
+
+  for (const metaKey of ["name", "preset", "id"]) {
+    const v = r[metaKey] !== undefined ? r[metaKey] : b[metaKey];
+    if (typeof v === "string" && v.trim()) out[metaKey] = v.trim();
+  }
+  for (const numKey of ["opacity", "radius"]) {
+    const v = r[numKey] !== undefined ? r[numKey] : b[numKey];
+    if (typeof v === "number" && Number.isFinite(v)) out[numKey] = v;
+  }
+  if (typeof r.is_light === "boolean") out.is_light = r.is_light;
+  else if (typeof b.is_light === "boolean") out.is_light = b.is_light;
+
+  return out;
+}
+
+function toAwnixLiveTheme(theme, { source = "desk", updatedAt } = {}) {
+  const norm = normalizeThemePayload(theme);
+  const ts = typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : Date.now() / 1000;
+  const payload = {
+    updated_at: ts,
+    source,
+    accent: norm.accent,
+    accent_alt: norm.accent_alt,
+    accent_primary: norm.accent_primary,
+    accent_secondary: norm.accent_secondary,
+  };
+  for (const k of THEME_CORE_KEYS) {
+    payload[k] = norm[k];
+  }
+  if (norm.preset) payload.preset = norm.preset;
+  if (norm.name) payload.name = norm.name;
+  if (typeof norm.opacity === "number") payload.opacity = norm.opacity;
+  if (typeof norm.radius === "number") payload.radius = norm.radius;
+  return payload;
+}
+
+function readThemeTimestampMs(parsed, filePath) {
+  if (parsed && typeof parsed === "object") {
+    if (typeof parsed.updated_at === "number" && Number.isFinite(parsed.updated_at)) {
+      return parsed.updated_at > 1e12 ? parsed.updated_at : parsed.updated_at * 1000;
+    }
+    if (typeof parsed.updated_at === "string" && parsed.updated_at.trim()) {
+      const ms = Date.parse(parsed.updated_at);
+      if (!Number.isNaN(ms)) return ms;
+    }
+  }
+  try {
+    return fs.statSync(filePath).mtimeMs || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeJsonAtomic(filePath, data) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}`);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n", "utf8");
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function isLinuxZenLayout(cfg) {
+  if (!cfg || typeof cfg !== "object") return false;
+  const mode = typeof cfg.layout_mode === "string" ? cfg.layout_mode.trim().toLowerCase() : "";
+  if (mode === "minimal" || mode === "zen") return true;
+  if (mode === "desktop" || mode === "command") return false;
+  const mods = cfg.modules && typeof cfg.modules === "object" ? cfg.modules : {};
+  return !mods.left_rail && !mods.bottom_dock && !mods.mmo_hotbar;
+}
+
+function findLinuxBinary(binName, { homeDir = os.homedir(), pathEnv = process.env.PATH || "", fsImpl = fs } = {}) {
+  const name = String(binName || "").trim();
+  if (!name) return "";
+  const candidates = [path.join(homeDir, ".local", "bin", name)];
+  for (const dir of String(pathEnv || "").split(path.delimiter)) {
+    if (dir) candidates.push(path.join(dir, name));
+  }
+  for (const p of candidates) {
+    try {
+      if (fsImpl.existsSync(p) && fsImpl.statSync(p).isFile()) return p;
+    } catch { /* ignore */ }
+  }
+  return "";
+}
+
 function createEncasingShell({
   electron,
   rootDir = path.join(__dirname, ".."),
@@ -207,8 +386,13 @@ function createEncasingShell({
   speakAloud = () => {},
   openUrl = () => {},
   onStateChange = () => {},
+  onThemeChange = null,
   readTelemetry = readHostTelemetry,
+  platform = process.platform,
   statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
+  themePath = path.join(os.homedir(), ".aither", "darkglass-theme.json"),
+  liveThemePath = path.join(os.homedir(), ".config", "awnix", "theme", "darkglass-live.json"),
+  watchDebounceMs = 50,
 } = {}) {
   const { BrowserWindow, ipcMain, screen, shell, clipboard, Menu, globalShortcut } = electron || {};
   const appBar = createWinAppBar();
@@ -460,16 +644,153 @@ function createEncasingShell({
       req.end();
     });
   }
-  const themePath = path.join(os.homedir(), ".aither", "darkglass-theme.json");
+  let currentTheme = null;
+  let themeWatcher = null;
+  let themeWatchDir = "";
+  let themeWatchTimer = null;
+
+  function readThemeJsonSafe(filePath) {
+    try {
+      if (!filePath || !fs.existsSync(filePath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
 
   function loadSavedTheme() {
-    try {
-      if (fs.existsSync(themePath)) {
-        const parsed = JSON.parse(fs.readFileSync(themePath, "utf8"));
-        if (parsed && typeof parsed === "object") return parsed;
+    const deskRaw = readThemeJsonSafe(themePath);
+    const liveRaw = platform === "linux" ? readThemeJsonSafe(liveThemePath) : null;
+    const externalLive = liveRaw && liveRaw.source !== "desk" ? liveRaw : null;
+
+    if (deskRaw && externalLive) {
+      const deskTs = readThemeTimestampMs(deskRaw, themePath);
+      const liveTs = readThemeTimestampMs(externalLive, liveThemePath);
+      if (liveTs > deskTs || liveTs === deskTs) {
+        currentTheme = normalizeThemePayload(externalLive, normalizeThemePayload(deskRaw));
+        return currentTheme;
       }
+      currentTheme = normalizeThemePayload(deskRaw);
+      return currentTheme;
+    }
+    if (externalLive) {
+      currentTheme = normalizeThemePayload(externalLive, currentTheme || DEFAULT_THEME);
+      return currentTheme;
+    }
+    if (deskRaw) {
+      currentTheme = normalizeThemePayload(deskRaw);
+      return currentTheme;
+    }
+    if (currentTheme) return currentTheme;
+    currentTheme = normalizeThemePayload(DEFAULT_THEME);
+    return currentTheme;
+  }
+
+  function setTheme(partial = {}, { mirrorLive = true, source = "desk" } = {}) {
+    const base = currentTheme || loadSavedTheme();
+    const merged = normalizeThemePayload(partial && typeof partial === "object" ? partial : {}, base);
+    currentTheme = merged;
+    try {
+      writeJsonAtomic(themePath, merged);
     } catch { /* ignore */ }
-    return { bg_base: "#090b10", bg_surface: "#0e1118", accent_primary: "#00E5FF", accent_secondary: "#8B5CF6" };
+    if (mirrorLive && platform === "linux" && liveThemePath) {
+      try {
+        writeJsonAtomic(liveThemePath, toAwnixLiveTheme(merged, { source }));
+      } catch { /* ignore */ }
+    }
+    broadcastTheme(merged);
+    return merged;
+  }
+
+  function applyLiveThemeUpdate() {
+    if (platform !== "linux" || !liveThemePath) return false;
+    const liveRaw = readThemeJsonSafe(liveThemePath);
+    if (!liveRaw || liveRaw.source === "desk") return false;
+    const base = currentTheme || readThemeJsonSafe(themePath) || DEFAULT_THEME;
+    const next = normalizeThemePayload(liveRaw, base);
+    currentTheme = next;
+    try {
+      writeJsonAtomic(themePath, next);
+    } catch { /* ignore */ }
+    broadcastTheme(next);
+    return true;
+  }
+
+  function stopThemeWatcher() {
+    if (themeWatchTimer) {
+      clearTimeout(themeWatchTimer);
+      themeWatchTimer = null;
+    }
+    if (themeWatcher) {
+      try { themeWatcher.close(); } catch { /* ignore */ }
+      themeWatcher = null;
+    }
+    themeWatchDir = "";
+  }
+
+  function findExistingWatchTarget(targetDir) {
+    let cur = path.resolve(targetDir);
+    while (cur) {
+      try {
+        if (fs.existsSync(cur) && fs.statSync(cur).isDirectory()) return cur;
+      } catch { /* ignore */ }
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) break;
+      cur = parent;
+    }
+    return "";
+  }
+
+  function attachThemeWatcher() {
+    if (platform !== "linux" || !liveThemePath) return false;
+    const targetDir = path.dirname(liveThemePath);
+    const targetBase = path.basename(liveThemePath);
+    const watchDir = findExistingWatchTarget(targetDir);
+    if (!watchDir) return false;
+    if (themeWatcher && themeWatchDir === watchDir) return true;
+
+    if (themeWatcher) {
+      try { themeWatcher.close(); } catch { /* ignore */ }
+      themeWatcher = null;
+    }
+    themeWatchDir = watchDir;
+    const watchingParentDir = path.resolve(watchDir) === path.resolve(targetDir);
+
+    const scheduleCheck = () => {
+      if (themeWatchTimer) clearTimeout(themeWatchTimer);
+      themeWatchTimer = setTimeout(() => {
+        themeWatchTimer = null;
+        if (!watchingParentDir && fs.existsSync(targetDir)) {
+          attachThemeWatcher();
+        }
+        applyLiveThemeUpdate();
+      }, Math.max(0, Number(watchDebounceMs) || 0));
+      if (themeWatchTimer.unref) themeWatchTimer.unref();
+    };
+
+    try {
+      themeWatcher = fs.watch(watchDir, { persistent: false }, (_eventType, filename) => {
+        if (watchingParentDir) {
+          if (filename && String(filename) !== targetBase) return;
+        }
+        scheduleCheck();
+      });
+      themeWatcher.on?.("error", () => {
+        stopThemeWatcher();
+      });
+      if (themeWatcher.unref) themeWatcher.unref();
+      return true;
+    } catch {
+      themeWatcher = null;
+      themeWatchDir = "";
+      return false;
+    }
+  }
+
+  function startThemeWatcher() {
+    if (platform !== "linux") return false;
+    return attachThemeWatcher();
   }
 
   function loadHotbarManifest() {
@@ -597,8 +918,11 @@ function createEncasingShell({
   }
 
   function broadcastTheme(palette) {
-    for (const w of [topWin, winStripWin, leftWin, rightWin, hotbarWin, gargbotWin, calendarWin]) {
+    for (const w of [topWin, winStripWin, leftWin, rightWin, hotbarWin, gargbotWin, calendarWin, launcherWin, stratagemWin, expeditionWin, bubbleWin]) {
       try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:theme", palette); } catch { /* ignore */ }
+    }
+    if (typeof onThemeChange === "function") {
+      try { onThemeChange(palette); } catch { /* ignore */ }
     }
   }
 
@@ -1134,6 +1458,7 @@ function createEncasingShell({
   }
 
   function wireIpc() {
+    startThemeWatcher();
     if (ipcWired || !ipcMain) return;
     ipcWired = true;
 
@@ -1356,15 +1681,7 @@ function createEncasingShell({
       }
     });
     ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());
-    ipcMain.handle("aither-shell:theme-set", (_e, partial = {}) => {
-      const merged = { ...loadSavedTheme(), ...(partial && typeof partial === "object" ? partial : {}) };
-      try {
-        fs.mkdirSync(path.dirname(themePath), { recursive: true });
-        fs.writeFileSync(themePath, JSON.stringify(merged, null, 2), "utf8");
-      } catch { /* ignore */ }
-      broadcastTheme(merged);
-      return merged;
-    });
+    ipcMain.handle("aither-shell:theme-set", (_e, partial = {}) => setTheme(partial));
     ipcMain.handle("aither-shell:notes-load", () => {
       try { return fs.existsSync(notesPath) ? fs.readFileSync(notesPath, "utf8") : ""; } catch { return ""; }
     });
@@ -1734,8 +2051,8 @@ function createEncasingShell({
     return getState();
   }
 
-  async function closeShell() {
-    if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; notifyState(); return getState(); }
+  async function closeShell({ persist = true } = {}) {
+    if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; if (persist) notifyState(); return getState(); }
     active = false;
     await closeTopBars();
     if (leftWin && !leftWin.isDestroyed()) {
@@ -1748,7 +2065,7 @@ function createEncasingShell({
     if (appBar.isSupported()) {
       try { await appBar.setTaskbarAutoHide(false); } catch { /* ignore */ }
     }
-    notifyState();
+    if (persist) notifyState();
     return getState();
   }
 
@@ -1954,6 +2271,7 @@ function createEncasingShell({
   }
 
   async function restoreSavedState() {
+    if (platform === "linux") startThemeWatcher();
     if (process.platform !== "win32") return getState();
     const saved = loadSavedShellState();
     autoHideLeft = Boolean(saved.autoHideLeft);
@@ -1972,7 +2290,17 @@ function createEncasingShell({
 
   async function toggleShell() {
     if (linuxDelegate("awnix-shell-mode", ["toggle"])) { active = !active; notifyState(); return getState(); }
-    if (active || (leftWin && !leftWin.isDestroyed())) return closeShell();
+    if (active || (leftWin && !leftWin.isDestroyed())) {
+      const st = await closeShell();
+      try {
+        showBubble("AitherOS Shell hidden — press Ctrl+Alt+Shift+A to restore", 4000, {
+          title: "AitherOS Shell",
+          source: "encasing-shell",
+          persistent: false,
+        });
+      } catch { /* ignore */ }
+      return st;
+    }
     return openShell();
   }
 
@@ -2614,7 +2942,8 @@ function createEncasingShell({
   }
 
   async function shutdown() {
-    await closeShell();
+    // Preserve active=true in encasing-shell-state.json across graceful quit / relaunch.
+    await closeShell({ persist: false });
     if (hotbarWin && !hotbarWin.isDestroyed()) {
       hotbarWin.close();
       hotbarWin = null;
@@ -2631,6 +2960,7 @@ function createEncasingShell({
     closeBubble();
     closeCalendar();
     stopReadAloud();
+    stopThemeWatcher();
     unregisterStratagemShortcuts();
     if (stratagemWin && !stratagemWin.isDestroyed()) {
       stratagemWin.close();
@@ -2643,10 +2973,15 @@ function createEncasingShell({
     await appBar.unregisterAll();
   }
 
+  if (platform === "linux" && ipcMain) {
+    startThemeWatcher();
+  }
+
   return {
     openShell,
     closeShell,
     toggleShell,
+    dispatchAction,
     restoreSavedState,
     getState,
     toggleMinimizeLeft,
@@ -2680,6 +3015,11 @@ function createEncasingShell({
     toggleCalendar,
     closeCalendar,
     shutdown,
+    getTheme: loadSavedTheme,
+    setTheme,
+    startThemeWatcher,
+    stopThemeWatcher,
+    applyLiveThemeUpdate,
     isActive: () => active || Boolean(leftWin && !leftWin.isDestroyed()),
   };
 }
@@ -2801,8 +3141,14 @@ module.exports = {
   LEFT_WIDTH,
   LEFT_MINI_WIDTH,
   RIGHT_WIDTH,
+  DEFAULT_THEME,
   SPIRIT_URLS,
   STRATAGEM_WIN_COMMANDS,
+  normalizeThemePayload,
+  toAwnixLiveTheme,
+  readThemeTimestampMs,
+  isLinuxZenLayout,
+  findLinuxBinary,
   loadStratagems,
   shapeGenesisExpeditions,
   readHostTelemetry,
