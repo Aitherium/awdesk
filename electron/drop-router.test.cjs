@@ -28,6 +28,9 @@ const http = require("node:http");
 
 const {
   routeDrop,
+  analyzeImage,
+  analyzeImageLocalBonsai,
+  transcribeAudio,
   kindOf,
   LIBRARY_HOST,
   synthesizeVerdict,
@@ -467,6 +470,127 @@ async function okAsync(name, fn) {
         "the engine id must reach AitherVoice exactly as the canonical map spells it");
     } finally {
       await server.close();
+    }
+  });
+
+  await okAsync("transcribeAudio calls transcribeHostFile(hostPath) before MCP, and returns '' silence without hitting MCP", async () => {
+    const { dir, p } = tmpfile("ptt.wav", Buffer.from("RIFFxxxxWAVE"));
+    let mcpCalled = false;
+    let seenHost = null;
+    const silentOut = await transcribeAudio("/app/AitherOS/Library/tmp/desk-uploads/ptt.wav", async () => {
+      mcpCalled = true;
+      return "should not hit mcp";
+    }, p, {
+      transcribeHostFile: async (hostPath) => {
+        seenHost = hostPath;
+        return "";
+      },
+    });
+    assert.strictEqual(seenHost, p);
+    assert.strictEqual(silentOut, "");
+    assert.strictEqual(mcpCalled, false, "valid empty-string silence must not fall through to MCP transcribe_audio");
+
+    const spokenOut = await transcribeAudio("/app/AitherOS/Library/tmp/desk-uploads/ptt.wav", async () => {
+      mcpCalled = true;
+      return "should not hit mcp";
+    }, p, {
+      transcribeHostFile: async () => "  open mission control  ",
+    });
+    assert.strictEqual(spokenOut, "open mission control");
+    assert.strictEqual(mcpCalled, false);
+
+    let mcpPath = null;
+    const fallbackOut = await transcribeAudio("/app/AitherOS/Library/tmp/desk-uploads/ptt.wav", async (name, args) => {
+      assert.strictEqual(name, "transcribe_audio");
+      mcpPath = args.audio_path;
+      return "Transcription: fallback words";
+    }, p, {
+      transcribeHostFile: async () => null,
+    });
+    assert.strictEqual(mcpPath, "/app/AitherOS/Library/tmp/desk-uploads/ptt.wav");
+    assert.strictEqual(fallbackOut, "fallback words");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await okAsync("video routeDrop passes frameHost into analyzeImage and analyzeImageLocalBonsai", async () => {
+    const { dir, p } = tmpfile("clip.mp4", Buffer.alloc(128));
+    const fakeFfmpeg = (args) => {
+      const frame = args[args.length - 1];
+      fs.writeFileSync(frame, IMAGE_PNG);
+    };
+    let seenHostPath = null;
+    let seenContainerPath = null;
+    let frameExistedDuringCall = false;
+    const verdict = await routeDrop({ filePath: p, mime: "video/mp4" }, {
+      ffmpeg: fakeFfmpeg,
+      call: async () => { throw new Error("MCP analyze_image_content must not run when localBonsai answers"); },
+      analyzeImage: async (containerPath, call, prompt, hostPath) => {
+        seenContainerPath = containerPath;
+        seenHostPath = hostPath;
+        frameExistedDuringCall = Boolean(hostPath && fs.existsSync(hostPath));
+        return analyzeImage(containerPath, call, prompt, hostPath, {
+          analyzeImageLocalBonsai: async (hp) => {
+            assert.strictEqual(hp, hostPath);
+            return "A frame analyzed locally.";
+          },
+        });
+      },
+    });
+    assert.ok(verdict.ok, verdict.reason);
+    assert.ok(seenContainerPath.startsWith("/app/AitherOS/Library/tmp/desk-uploads/frame-"), seenContainerPath);
+    assert.ok(!seenContainerPath.includes("\\"), `expected POSIX slashes in frameContainer, got ${seenContainerPath}`);
+    assert.ok(seenHostPath && path.basename(seenHostPath).startsWith("frame-"), seenHostPath);
+    assert.ok(!seenHostPath.startsWith("/app/AitherOS/Library"), `expected host path, got ${seenHostPath}`);
+    assert.strictEqual(frameExistedDuringCall, true, "frameHost must exist on disk during analyzeImage");
+    assert.strictEqual(fs.existsSync(seenHostPath), false, "frameHost must be cleaned up after analyzeImage");
+    assert.strictEqual(verdict.summary, "First frame of the video: A frame analyzed locally.");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await okAsync("analyzeImageLocalBonsai posts bounded 1024px base64 data:image payload to :8098 (bonsai2.5-27b-5090) without container paths", async () => {
+    const { dir, p } = tmpfile("4k-shot.png", IMAGE_PNG);
+    let seenUrl = null;
+    let seenBody = null;
+    const server = await withFakeVoiceServer((req, res, raw) => {
+      seenUrl = req.url;
+      seenBody = JSON.parse(raw);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: "A crisp 4K window." } }] }));
+    });
+    const prevUrl = process.env.AWDESK_VISION_URL;
+    const prevModel = process.env.AWDESK_VISION_MODEL;
+    process.env.AWDESK_VISION_URL = `http://127.0.0.1:${server.port}/v1/chat/completions`;
+    delete process.env.AWDESK_VISION_MODEL;
+    let resizedToWidth = null;
+    try {
+      const fakeNative4k = {
+        createFromPath: () => ({
+          isEmpty: () => false,
+          getSize: () => ({ width: 3840, height: 2160 }),
+          resize: (o) => {
+            resizedToWidth = o.width;
+            return { toJPEG: () => Buffer.from("BOUNDED_JPEG_1024") };
+          },
+        }),
+      };
+      const out = await analyzeImageLocalBonsai(p, "Describe this screen.", { nativeImage: fakeNative4k });
+      assert.strictEqual(out, "A crisp 4K window.");
+      assert.strictEqual(seenUrl, "/v1/chat/completions");
+      assert.strictEqual(resizedToWidth, 1024);
+      assert.strictEqual(seenBody.model, "bonsai2.5-27b-5090");
+      assert.strictEqual(seenBody.messages[0].content[0].type, "image_url");
+      assert.strictEqual(
+        seenBody.messages[0].content[0].image_url.url,
+        `data:image/jpeg;base64,${Buffer.from("BOUNDED_JPEG_1024").toString("base64")}`,
+      );
+      assert.ok(!JSON.stringify(seenBody).includes("/app/AitherOS/Library"), "must never send container paths to :8098");
+    } finally {
+      if (prevUrl === undefined) delete process.env.AWDESK_VISION_URL;
+      else process.env.AWDESK_VISION_URL = prevUrl;
+      if (prevModel === undefined) delete process.env.AWDESK_VISION_MODEL;
+      else process.env.AWDESK_VISION_MODEL = prevModel;
+      await server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

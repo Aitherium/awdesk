@@ -392,9 +392,26 @@ function cycle(mode) {
   return order[(i + 1) % order.length];
 }
 
+/** True only when the active display mode explicitly enables the multi-fairy swarm. */
+function isSwarmMode(mode) {
+  return normalize({ mode }).mode === "swarm";
+}
+
+/**
+ * Singular-fairy defaults per display mode: only `swarm` enables multi-fairy swarm/cluster
+ * by default; `avatar`, `fairy`, and `both` stay singular (`swarm: false, cluster: false`).
+ */
+function singularDefaults(mode) {
+  const m = normalize({ mode }).mode;
+  return m === "swarm"
+    ? { mode: m, swarm: true, cluster: true, clearPins: false }
+    : { mode: m, swarm: false, cluster: false, clearPins: true };
+}
+
 module.exports = {
   MODES, DEFAULT_MODE, SWARM_MAX, DEFAULT_SWARM, ORB_SIZE, MODE_TEXT, MODE_SHORT,
   normalize, readStore, writeStore, resolveStore,
   layers, capacity, clusterAnchor, clusterRect, clusterCenter, swarmOrbs,
   releaseTarget, settle, modeItems, applyModePick, cycle,
+  isSwarmMode, singularDefaults,
 };

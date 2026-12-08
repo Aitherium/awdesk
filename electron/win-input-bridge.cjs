@@ -276,10 +276,22 @@ function applyExactReplace(existing, oldText, newText) {
 }
 
 /**
- * Multipart WAV/WebM upload to sovereign local STT (:8098 awzeal CUDA Whisper -> :10004 -> :8195 -> :8084 AitherVoice -> cloud).
+ * Multipart WAV/WebM upload to sovereign local STT (:8098 awzeal CUDA Whisper -> :10004 -> :8195 -> :8084 AitherVoice -> cloud -> Windows SpeechRecognition).
  */
-async function transcribeWavBuffer(wavBuf, { endpoints = DEFAULT_STT_ENDPOINTS, timeoutMs = 25000, format = "wav" } = {}) {
-  if (!Buffer.isBuffer(wavBuf) || wavBuf.length < 44) return "";
+async function transcribeWavBufferWithStatus(wavBuf, {
+  endpoints = DEFAULT_STT_ENDPOINTS,
+  timeoutMs = 25000,
+  format = "wav",
+  skip8084 = false,
+  skipCloud = false,
+  winSpeechFallback = true,
+  speechFallback = null,
+  httpsImpl = https,
+  cloudFn = null,
+} = {}) {
+  if (!Buffer.isBuffer(wavBuf) || wavBuf.length < 44) {
+    return { ok: false, offline: false, text: "", error: "empty audio buffer" };
+  }
   const fmt = String(format || "wav").toLowerCase() === "webm" ? "webm" : "wav";
   const mime = fmt === "webm" ? "audio/webm" : "audio/wav";
   const boundary = "----AitherDictate" + Math.random().toString(16).slice(2);
@@ -337,55 +349,80 @@ async function transcribeWavBuffer(wavBuf, { endpoints = DEFAULT_STT_ENDPOINTS, 
           req.write(payload);
           req.end();
         });
-        if (text) return text;
+        if (text) return { ok: true, offline: false, text, backend: url };
       } catch { /* try next STT endpoint */ }
     }
   }
-  // Fallback to local AitherVoice base64 transcribe endpoint (parity with voice-client.cjs)
-  try {
-    const b64 = wavBuf.toString("base64");
-    const data = await new Promise((resolve, reject) => {
-      const body = Buffer.from(JSON.stringify({ audio_base64: b64, format: fmt }), "utf8");
-      const req = https.request({
-        hostname: "127.0.0.1",
-        port: 8084,
-        path: "/voice/transcribe/base64",
-        method: "POST",
-        rejectUnauthorized: false,
-        timeout: timeoutMs,
-        headers: { "Content-Type": "application/json", "Content-Length": body.length },
-      }, (res) => {
-        let out = "";
-        res.on("data", (c) => { out += c; });
-        res.on("end", () => {
-          if (res.statusCode >= 400) return reject(new Error(`HTTP ${res.statusCode}`));
-          try { resolve(JSON.parse(out)); } catch { resolve({ text: out }); }
-        });
-      });
-      req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
-      req.on("error", reject);
-      req.write(body);
-      req.end();
-    });
-    const txt = String(data?.text || data?.transcript || "").trim();
-    if (txt) return txt;
-  } catch { /* ignore */ }
-  // Final fallback: Desk's signed-in cloud recognizer (voice-client.cjs transcribeCloud)
-  try {
-    const fs = require("node:fs");
-    const os = require("node:os");
-    const path = require("node:path");
-    const { transcribeCloud } = require("./voice-client.cjs");
-    const tmp = path.join(os.tmpdir(), `desk-dictate-${Date.now()}.${fmt}`);
-    fs.writeFileSync(tmp, wavBuf);
+  // Fallback to local AitherVoice base64 transcribe endpoint (parity with voice-client.cjs, >= 50s for cold whisper load)
+  if (!skip8084) {
     try {
-      const cloudText = await transcribeCloud(tmp);
-      if (cloudText && cloudText.trim()) return cloudText.trim();
-    } finally {
-      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      const b64 = wavBuf.toString("base64");
+      const data = await new Promise((resolve, reject) => {
+        const body = Buffer.from(JSON.stringify({ audio_base64: b64, format: fmt }), "utf8");
+        const req = httpsImpl.request({
+          hostname: "127.0.0.1",
+          port: 8084,
+          path: "/voice/transcribe/base64",
+          method: "POST",
+          rejectUnauthorized: false,
+          timeout: Math.max(Number(timeoutMs) || 0, 50000),
+          headers: { "Content-Type": "application/json", "Content-Length": body.length },
+        }, (res) => {
+          let out = "";
+          res.on("data", (c) => { out += c; });
+          res.on("end", () => {
+            if (res.statusCode >= 400) return reject(new Error(`HTTP ${res.statusCode}`));
+            try { resolve(JSON.parse(out)); } catch { resolve({ text: out }); }
+          });
+        });
+        req.on("timeout", () => { req.destroy(); reject(new Error("timeout")); });
+        req.on("error", reject);
+        req.write(body);
+        req.end();
+      });
+      const rawText = typeof data?.text === "string"
+        ? data.text
+        : (typeof data?.transcript === "string" ? data.transcript : null);
+      if (rawText !== null && data?.success !== false) {
+        return { ok: true, offline: false, text: rawText.trim(), backend: "aithervoice:8084" };
+      }
+    } catch { /* ignore */ }
+  }
+  // Cloud & Windows System.Speech.Recognition fallbacks
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { transcribeCloud, recognizeWavWinSpeech } = require("./voice-client.cjs");
+  const tmp = path.join(os.tmpdir(), `desk-dictate-${Date.now()}-${Math.random().toString(16).slice(2)}.${fmt}`);
+  try {
+    fs.writeFileSync(tmp, wavBuf);
+    if (!skipCloud) {
+      try {
+        const cloudText = await (typeof cloudFn === "function" ? cloudFn(tmp) : transcribeCloud(tmp));
+        if (cloudText && cloudText.trim()) {
+          return { ok: true, offline: false, text: cloudText.trim(), backend: "cloud" };
+        }
+      } catch { /* ignore */ }
     }
-  } catch { /* ignore */ }
-  return "";
+    if (winSpeechFallback && fmt === "wav") {
+      try {
+        const winText = typeof speechFallback === "function"
+          ? await speechFallback(tmp, { format: fmt, timeoutMs })
+          : await recognizeWavWinSpeech(tmp, { timeoutMs: Math.min(timeoutMs, 12000) });
+        if (winText && String(winText).trim()) {
+          return { ok: true, offline: false, text: String(winText).trim(), backend: "win-speech" };
+        }
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ } finally {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+  }
+  return { ok: false, offline: true, text: "", error: "STT endpoints unreachable and offline speech unavailable" };
+}
+
+async function transcribeWavBuffer(wavBuf, opts = {}) {
+  const res = await transcribeWavBufferWithStatus(wavBuf, opts);
+  return res.text || "";
 }
 
 const WIN_SENDKEYS_MAP = {
@@ -580,6 +617,7 @@ module.exports = {
   deleteLastSentenceFrom,
   applyExactReplace,
   transcribeWavBuffer,
+  transcribeWavBufferWithStatus,
   sendKeyOs,
   injectTextOs,
   createInputController,

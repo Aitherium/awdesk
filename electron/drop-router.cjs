@@ -131,19 +131,30 @@ function cleanupStage(host) {
   }
 }
 
-/** Local multimodal vision via bonsai2.5-27b-5090 (:8098) with base64 image — zero container path mounts needed. */
-async function analyzeImageLocalBonsai(hostPath, prompt = IMAGE_PROMPT) {
+/** Local multimodal vision via bonsai2.5-27b-5090 (:8098) with bounded base64 image — zero container path mounts needed. */
+async function analyzeImageLocalBonsai(hostPath, prompt = IMAGE_PROMPT, opts = {}) {
   if (!hostPath || !fs.existsSync(hostPath)) return "";
   try {
-    const ext = (path.extname(hostPath).toLowerCase().replace(".", "") || "png");
-    const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : (ext === "webp" ? "image/webp" : "image/png");
-    const b64 = fs.readFileSync(hostPath).toString("base64");
+    let dataUrl = "";
+    try {
+      const orbVision = require("./orb-vision.cjs");
+      if (orbVision && typeof orbVision.imageDataUrl === "function") {
+        dataUrl = orbVision.imageDataUrl(hostPath, 1024, opts);
+      }
+    } catch { /* fall back to raw fs read in plain Node */ }
+    if (!dataUrl) {
+      const ext = (path.extname(hostPath).toLowerCase().replace(".", "") || "png");
+      const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : (ext === "webp" ? "image/webp" : (ext === "gif" ? "image/gif" : "image/png"));
+      dataUrl = `data:${mime};base64,${fs.readFileSync(hostPath).toString("base64")}`;
+    }
+    const model = (process.env.AWDESK_VISION_MODEL ? String(process.env.AWDESK_VISION_MODEL).split(",")[0].trim() : "")
+      || "bonsai2.5-27b-5090";
     const payload = JSON.stringify({
-      model: process.env.AWDESK_VISION_MODEL || "bonsai2.5-27b-5090",
+      model,
       messages: [{
         role: "user",
         content: [
-          { type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } },
+          { type: "image_url", image_url: { url: dataUrl } },
           { type: "text", text: prompt || IMAGE_PROMPT },
         ],
       }],
@@ -193,9 +204,10 @@ async function analyzeImageLocalBonsai(hostPath, prompt = IMAGE_PROMPT) {
 }
 
 /** The image lane: local bonsai2.5-27b-5090 base64 vision first (zero mount drift), then MCP gateway fallback. */
-async function analyzeImage(containerPath, call, prompt = IMAGE_PROMPT, hostPath = null) {
-  if (hostPath && call === callTool) {
-    const local = await analyzeImageLocalBonsai(hostPath, prompt);
+async function analyzeImage(containerPath, call, prompt = IMAGE_PROMPT, hostPath = null, opts = {}) {
+  const localFn = typeof opts.analyzeImageLocalBonsai === "function" ? opts.analyzeImageLocalBonsai : null;
+  if (hostPath && (call === callTool || localFn)) {
+    const local = await (localFn || analyzeImageLocalBonsai)(hostPath, prompt, opts);
     if (local) return local;
   }
   const text = await call("analyze_image_content", {
@@ -210,8 +222,16 @@ async function analyzeImage(containerPath, call, prompt = IMAGE_PROMPT, hostPath
   return String(summary || "").trim();
 }
 
-/** The audio lane: whisper small transcribes the staged file. */
-async function transcribeAudio(containerPath, call) {
+/** The audio lane: local host base64 STT (:10004 -> :8195 -> https://127.0.0.1:8084) first (zero mount drift), then MCP gateway fallback. */
+async function transcribeAudio(containerPath, call, hostPath = null, opts = {}) {
+  const localFn = typeof opts.transcribeHostFile === "function" ? opts.transcribeHostFile : null;
+  if (hostPath && (call === callTool || localFn)) {
+    try {
+      const transcribeHost = localFn || require("./voice-client.cjs").transcribeHostFile;
+      const local = await transcribeHost(hostPath);
+      if (local !== null) return String(local).trim();
+    } catch { /* fall through to MCP gateway */ }
+  }
   const text = await call("transcribe_audio", { audio_path: containerPath });
   return String(text || "")
     .replace(/^Transcription:\s*/i, "")
@@ -407,17 +427,27 @@ async function routeDrop({ filePath, mime = "", prompt = "" }, deps = {}) {
     }
     // `deps.libraryHost`: a test's own stage, so parallel test files (and a live desk
     // staging real drops) never see each other's files.
+    const analyzeImg = typeof deps.analyzeImage === "function" ? deps.analyzeImage : analyzeImage;
+    const transcribeAud = typeof deps.transcribeAudio === "function" ? deps.transcribeAudio : transcribeAudio;
     const staged = stagePath(filePath, deps.libraryHost || LIBRARY_HOST);
     try {
       if (kind === "image") {
-        const summary = await analyzeImage(staged.container, call, (typeof prompt === "string" && prompt.trim()) ? prompt.trim().slice(0, 2000) : vision.imagePrompt, filePath);
+        const summary = await analyzeImg(
+          staged.container,
+          call,
+          (typeof prompt === "string" && prompt.trim()) ? prompt.trim().slice(0, 2000) : vision.imagePrompt,
+          filePath,
+          { analyzeImageLocalBonsai: deps.analyzeImageLocalBonsai },
+        );
         if (!summary || /^error/i.test(summary)) {
           return { ok: false, reason: `vision could not read it: ${summary.slice(0, 200) || "no answer"}` };
         }
         return { ok: true, kind, name: staged.name.replace(/^drop-\d+-\d+-/, ""), summary };
       }
       if (kind === "audio") {
-        const summary = await transcribeAudio(staged.container, call);
+        const summary = await transcribeAud(staged.container, call, filePath, {
+          transcribeHostFile: deps.transcribeHostFile,
+        });
         if (!summary || /^error/i.test(summary)) {
           return { ok: false, reason: `transcription failed: ${summary.slice(0, 200) || "no answer"}` };
         }
@@ -425,11 +455,16 @@ async function routeDrop({ filePath, mime = "", prompt = "" }, deps = {}) {
       }
       if (kind === "video") {
         const frameHost = firstFrame(filePath, path.dirname(staged.host), deps.ffmpeg);
-        const frameContainer = path.join(
-          LIBRARY_CONTAINER, DROP_REL.replace(/\\/g, "/"), path.basename(frameHost));
+        const frameContainer = `${LIBRARY_CONTAINER}/${DROP_REL.replace(/\\/g, "/")}/${path.basename(frameHost)}`;
         let summary;
         try {
-          summary = await analyzeImage(frameContainer, call, vision.imagePrompt);
+          summary = await analyzeImg(
+            frameContainer,
+            call,
+            vision.imagePrompt,
+            frameHost,
+            { analyzeImageLocalBonsai: deps.analyzeImageLocalBonsai },
+          );
         } finally {
           cleanupStage(frameHost);
         }
@@ -834,7 +869,7 @@ function attemptSynthesis(attempt, endpoint, body) {
     let responded = false;
     const firstByte = setTimeout(() => {
       if (!responded) req.destroy(new Error("first-byte timeout"));
-    }, 25000);
+    }, 40000);
     req.on("response", () => { responded = true; clearTimeout(firstByte); });
     req.on("close", () => clearTimeout(firstByte));
     req.on("timeout", () => { req.destroy(new Error("synthesis timeout")); });
@@ -853,6 +888,9 @@ function attemptSynthesis(attempt, endpoint, body) {
 
 module.exports = {
   routeDrop,
+  analyzeImage,
+  analyzeImageLocalBonsai,
+  transcribeAudio,
   wslHost,
   _resetWslHost: () => { WSL_HOST = undefined; },
   routeShare,

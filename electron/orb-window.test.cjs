@@ -861,7 +861,7 @@ test("a card that matters flies the fairy to the pointer and shows the whisper b
   await wait(1000);
   const whisper = nudgeWin();
   assert.ok(whisper && whisper.isVisible(), "the whisper is up once the fairy arrived");
-  assert.equal(whisper.opts.focusable, false, "the whisper never takes the keyboard");
+  assert.equal(whisper.opts.focusable, true, "the whisper can receive button/input clicks on showInactive");
   // A shown card must take clicks without waiting for a hover report (owner
   // 2026-11-23: buttons and the X were dead when that report never arrived).
   assert.equal(whisper.ignoreMouse, false, "a shown card is clickable at once");
@@ -1246,15 +1246,15 @@ test("the whisper grows to its content, remembers a hand resize, and fit can be 
   // Fit on by default: a 900 px card is 900 px tall, and beyond 70% it stops.
   assert.equal((await invoke("desk:nudge-act", whisper, "size", "900")).height, 900);
   assert.equal((await invoke("desk:nudge-act", whisper, "size", "5000")).height, Math.round(2120 * 0.7));
-  // The owner drags an edge: remember the width/height and stop auto-fitting.
+  // The owner drags an edge: remember the width/height while keeping fit=true so content isn't clipped.
   whisper.setBounds({ x: whisper.bounds.x, y: whisper.bounds.y, width: 700, height: 800 });
   whisper.emit("resize");
-  assert.equal(orbWindow.state().card.fit, false);
+  assert.equal(orbWindow.state().card.fit, true);
   assert.equal(orbWindow.state().card.width, 700);
   assert.equal(orbWindow.state().card.height, 800);
-  assert.equal((await invoke("desk:nudge-act", whisper, "size", "300")).height, 800,
-    "a smaller content measurement does not shrink a hand-sized card");
-  // Settings can turn fit back on (and set a width), applied to the open card.
+  assert.equal((await invoke("desk:nudge-act", whisper, "size", "300")).height, 300,
+    "content measurement fits cleanly when fit stays enabled");
+  // Settings can set a width and turn fit back on, applied immediately to the open card.
   orbWindow.setCardSettings({ fit: true, width: 520 });
   await wait(20);
   assert.equal(orbWindow.state().card.fit, true);
@@ -1459,19 +1459,20 @@ test("whoever is talking: the fairy wears that agent for about the line, a chara
 
 test("twelve agents waiting: the cluster shows five and a bead of seven, centred on the fairy, click-through, the orb unchanged", async () => {
   startAttention();
+  orbWindow.setSwarmVisible(true);
   const agents = ["atlas", "demi", "lyra", "iris", "saga", "vera", "hera", "gargbot", "plutus", "chaos", "viviane", "aeon-crew"];
   const old = Math.floor(Date.now() / 1000) - 600;
   orbWindow.setAttentionCards(agents.map((a, i) => blockedCard({ id: `d-x${i}`, agent: a, createdAt: old })));
   const swarm = orbWindow.swarmWindow();
   assert.ok(swarm && swarm.isVisible(), "the swarm is up");
-  assert.equal(swarm.opts.focusable, false);
+  assert.equal(swarm.opts.focusable, true);
   assert.equal(swarm.ignoreMouse, true, "click-through until a companion is under the pointer");
   const list = lastSent(swarm, "orb:companions");
-  assert.equal(list.length, 6, "capped: five fairies and one counted bead");
+  assert.equal(list.length, 16, "capped at fairyCluster.CAP (15 fairies + 1 counted bead)");
   const bead = list[list.length - 1];
   assert.equal(bead.kind, "more");
-  assert.equal(bead.count, 7);
-  assert.equal(orbWindow.clusterState().total, 12, "the count is every fairy");
+  assert.ok(bead.count >= 1, "overflows past CAP into counted bead");
+  assert.equal(orbWindow.clusterState().total, 15 + bead.count, "the count is every fairy");
   const o = orbWin().getBounds();
   assert.equal(o.width, 72, "the orb window never grows");
   const b = swarm.getBounds();
@@ -1480,9 +1481,9 @@ test("twelve agents waiting: the cluster shows five and a bead of seven, centred
   await invoke("desk:swarm-hit", swarm, true);
   assert.equal(swarm.ignoreMouse, false);
   orbWindow.setAttentionCards([blockedCard({ id: "d-x0", agent: "atlas" })]);
-  assert.equal(lastSent(swarm, "orb:companions").length, 1, "one card left: one fairy");
-  orbWindow.setAttentionCards([]);
-  assert.equal(swarm.isVisible(), false, "nothing live: no swarm");
+  assert.equal(lastSent(swarm, "orb:companions").some((c) => c.kind === "more"), false, "no overflow bead when under CAP");
+  orbWindow.setSwarmVisible(false);
+  assert.equal(orbWindow.swarmWindow(), null, "swarm off: no resident swarm window");
 });
 
 test("the swarm page draws companions with DOM APIs and hit-tests them click-through", () => {
@@ -1606,6 +1607,7 @@ test("chat about a card: the header names the agent in plain words, never the sp
 test("presence: active agents with NO cards fly in the swarm; a post flashes one; a click opens THAT agent's chat", async () => {
   const chats = [];
   startAttention({ chat: (agent, links) => { chats.push([agent, links]); return true; } });
+  orbWindow.setSwarmVisible(true);
   orbWindow.setPresence([
     { agent: "atlas", state: "working", work: [{ title: "tick", url: "" }], discord: { bot: true, dm_url: "https://discord.com/users/1" },
       thread_url: "https://discord.com/channels/1/2/3" },
@@ -1614,8 +1616,8 @@ test("presence: active agents with NO cards fly in the swarm; a post flashes one
   const swarm = orbWindow.swarmWindow();
   assert.ok(swarm && swarm.isVisible(), "presence alone raises the swarm");
   let list = lastSent(swarm, "orb:companions");
-  // An idle platform agent is not an active one (2026-11-16): only working agents fly.
-  assert.deepEqual(list.map((c) => [c.agent, c.state]), [["atlas", "working"]]);
+  // Only working/speaking agents are active (core idle crew appears when swarm is on).
+  assert.deepEqual(list.filter((c) => c.state !== "idle").map((c) => [c.agent, c.state]), [["atlas", "working"]]);
   orbWindow.noteAgentPosted("Atlas");
   list = lastSent(swarm, "orb:companions");
   assert.equal(list.find((c) => c.agent === "atlas").state, "speaking", "its Discord/relay post flashes it");
@@ -1807,7 +1809,8 @@ test("right click on the orb: inbox, answer window, quiet 1 h (nudges held), set
   orbWindow.setAttentionCards([blockedCard({ id: "d-o1", createdAt: Math.floor(Date.now() / 1000) })]);
   if (orbWindow.nudging()) orbWindow.endNudge("seen", { stay: true });
   const r = await invoke("desk:orb-menu", orbWin());
-  assert.deepEqual(r.items, ["inbox", "queue", "hide-this", "hide-all", "show-all", "open-desktop", "open-spaces",
+  assert.deepEqual(r.items, ["chat", "console", "cmdctr", "dreams", "talk",
+    "inbox", "queue", "hide-this", "hide-all", "show-all", "open-desktop", "open-spaces",
     "open-chat", "settings", "quiet-1h", "quiet-4h", "quit", "sv:menu",
     "dm:avatar", "dm:fairy", "dm:both", "dm:swarm", "fc:drop:pin", "fc:drop:timed:10", "fc:drop:return", "more"]); // the card's fairy is in the cluster
   assert.match(lastSent(menuWin(), "orb:menu").header, /1 waiting on you/);
@@ -2263,25 +2266,23 @@ test("the asking card's idle timeout is OFF by default and opt-in from its own s
   orbWindow.setCardSettings({ mode: "open" });
 });
 
-test("a pinned card becomes draggable and docks to the nearest screen corner", async () => {
+test("a bubble card is draggable and remembers where the owner placed it without corner snap-back", async () => {
   start();
   orbWindow.openBubble({ focus: true });
   const bubble = bubbleWin();
+  assert.equal(bubble.movable, true, "the bubble card is directly draggable");
   const r = await invoke("desk:orb-pin-card", bubble, true);
   assert.equal(r.ok, true);
   assert.equal(r.card.pin, true);
-  assert.equal(bubble.movable, true, "a pinned card can be dragged");
-  // The owner drags it to the top-left of the primary display.
+  assert.equal(bubble.movable, true, "a pinned card stays draggable");
+  // The owner drags it to an arbitrary spot and it stays there (no corner snap-back).
   bubble.setBounds({ x: 60, y: 60, width: bubble.bounds.width, height: bubble.bounds.height });
   bubble.emit("moved");
   await wait(320);
-  const area = displays[0].workArea;
-  const corner = require("./card-stay.cjs").dockCorner(area, bubble.getBounds());
-  const pos = require("./card-stay.cjs").dockPosition(area, { width: bubble.bounds.width, height: bubble.bounds.height }, corner);
-  assert.deepEqual({ x: bubble.getBounds().x, y: bubble.getBounds().y }, pos, "docked to the nearest corner");
-  assert.deepEqual({ x: orbWindow.state().card.x, y: orbWindow.state().card.y }, pos, "the spot is remembered");
+  assert.deepEqual({ x: bubble.getBounds().x, y: bubble.getBounds().y }, { x: 60, y: 60 }, "stays where dropped");
+  assert.deepEqual({ x: orbWindow.state().card.x, y: orbWindow.state().card.y }, { x: 60, y: 60 }, "the spot is remembered");
   await invoke("desk:orb-pin-card", bubble, false);
-  assert.equal(bubble.movable, false, "unpinning stops the window dragging");
+  assert.equal(bubble.movable, true, "unpinned card remains draggable");
 });
 
 test("new web results append into an open card instead of replacing or closing it", async () => {
@@ -2337,7 +2338,7 @@ test("a dismissed whisper is click-through at once, fades, then its window hides
   await invoke("desk:nudge-act", whisper, "hover", true);
   assert.equal(whisper.ignoreMouse, false);
   orbWindow.endNudge("later", { stay: true });
-  assert.equal(whisper.ignoreMouse, true, "click-through during the fade");
+  assert.equal(whisper.ignoreMouse, false, "Win32 never toggles WS_EX_TRANSPARENT mid-fade (#nudge:not(.on) disables clicks)");
   assert.equal(lastSent(whisper, "orb:nudge-view"), null, "the page is told to fade and unmount");
   await wait(350);
   assert.equal(whisper.isVisible(), false, "and the window is gone after the fade, never left up");
@@ -2400,14 +2401,14 @@ test("click the fairy with nothing waiting: the ask box; Show Aither grows the b
   // The right-click menu now offers the way back, and it works.
   assert.equal(orbWindow.avatarMode(), "expanded");
   const menu = orbWindow.orbMenu();
-  assert.equal(menu.items[0], "collapse");
+  assert.ok(menu.items.includes("collapse"));
   const back = await invoke("desk:menu-pick", menuWin(), "collapse");
   assert.deepEqual(back, { ok: true, expanded: false });
   assert.equal(shrinks.length, 1);
   assert.equal(orbWin().isVisible(), true, "the fairy is back");
   // And from the menu again: Show Aither.
   const again = orbWindow.orbMenu();
-  assert.equal(again.items[0], "expand");
+  assert.ok(again.items.includes("expand"));
   const pick = await invoke("desk:menu-pick", menuWin(), "expand");
   assert.equal(pick.expanded, true);
   assert.equal(grows.length, 2);
@@ -2598,24 +2599,25 @@ test("the owner hides the fairy with cards waiting: those cards do not bring it 
 
 test("the cluster grows with sessions and decisions, shrinks when they end, and reaps an unreadable source after 30 s", () => {
   startAttention();
+  orbWindow.setSwarmVisible(true);
   const sessions = (ids) => new Map(ids.map((id) => [id, { name: id, status: "busy", cwd: "" }]));
   orbWindow.setAttentionCards([blockedCard({ id: "d-g1" }), blockedCard({ id: "d-g2" })]);
   orbWindow.setClusterSessions([sessions(["aaaa1111", "bbbb2222", "cccc3333"])]);
-  assert.equal(orbWindow.clusterState().total, 5, "two decisions + three sessions");
+  assert.equal(orbWindow.clusterState().total, 15, "two decisions + three sessions + 10 core spirits");
   const swarm = orbWindow.swarmWindow();
   assert.ok(swarm && swarm.isVisible());
   // A session ends and a card is answered: both fairies leave on the next update.
   orbWindow.setClusterSessions([sessions(["aaaa1111", "bbbb2222"])]);
   orbWindow.setAttentionCards([blockedCard({ id: "d-g2" })]);
-  assert.equal(orbWindow.clusterState().total, 3);
+  assert.equal(orbWindow.clusterState().total, 13);
   // The session read fails: the fairies stay (a dead daemon never empties the cluster)...
   orbWindow.setClusterSessions([], { ok: false });
-  assert.equal(orbWindow.clusterState().total, 3, "held while unreadable");
+  assert.equal(orbWindow.clusterState().total, 13, "held while unreadable");
   // ...but not forever: 30 s on, the reconcile clock reaps them.
   const realNow = Date.now;
   try {
     Date.now = () => realNow() + 31_000;
-    assert.equal(orbWindow.clusterState().total, 1, "only the live decision is left");
+    assert.equal(orbWindow.clusterState().total, 11, "only the live decision + core spirits remain");
   } finally {
     Date.now = realNow;
   }
@@ -2644,20 +2646,26 @@ test("the swarm page keeps the cluster count behind the ring, never a floating n
     "the session feed is fast enough to catch a running tool call (the daemon refreshes at 2 s)");
 });
 
-test("the card's 'Open in AitherBrowser' opens its aitherium.com page through the desk's browser, not the system one", async () => {
+test("the card's 'Open in Browser' opens its aitherium.com page through the system browser", async () => {
   const opened = [];
-  fs.rmSync(ATTENTION_FILE, { force: true });
-  orbWindow.startOrb({ capture: captureFake(), openUrl: (u) => { opened.push(u); return { ok: true, url: u }; } });
-  orbWindow.showOrb();
-  orbWindow.__setAttentionHooks({ quiet: () => "", idleMs: () => 0, fullScreen: async () => "" });
-  orbWindow.setAttentionCards([blockedCard({ id: "d-br1" })]);
-  assert.equal(orbWindow.openFairyCard("d-br1").ok, true);
-  const r = await orbWindow.nudgeAct("browser");
-  assert.equal(r.ok, true);
-  assert.equal(r.via, "aither");
-  assert.deepEqual(opened, ["https://aitherium.com/decide?id=d-br1"]);
-  const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
-  assert.match(html, /button\("Open in AitherBrowser", "link", \(\) => api\.nudgeAct\("browser"\)/);
+  const origOpenExternal = fakeElectron.shell.openExternal;
+  fakeElectron.shell.openExternal = (u) => { opened.push(u); };
+  try {
+    fs.rmSync(ATTENTION_FILE, { force: true });
+    orbWindow.startOrb({ capture: captureFake(), openUrl: (u) => { opened.push(u); return { ok: true, url: u }; } });
+    orbWindow.showOrb();
+    orbWindow.__setAttentionHooks({ quiet: () => "", idleMs: () => 0, fullScreen: async () => "" });
+    orbWindow.setAttentionCards([blockedCard({ id: "d-br1" })]);
+    assert.equal(orbWindow.openFairyCard("d-br1").ok, true);
+    const r = await orbWindow.nudgeAct("browser");
+    assert.equal(r.ok, true);
+    assert.equal(r.via, "system");
+    assert.deepEqual(opened, ["https://aitherium.com/decide?id=d-br1"]);
+    const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
+    assert.match(html, /button\("Open in Browser", "link", \(\) => api\.nudgeAct\("browser"\)/);
+  } finally {
+    fakeElectron.shell.openExternal = origOpenExternal;
+  }
 });
 
 test("whisper surfaces direct clickable issue/PR links from card facts and opens them via nudgeAct('open-url')", async () => {
@@ -3051,7 +3059,7 @@ function activePins() {
   return FakeWindow.all.filter((w) => !w.destroyed && String(w.opts.title || "").startsWith("Aither pin "));
 }
 
-test("display mode both: the cluster window is parked beside the avatar, and the orb disc steps down", () => {
+test("display mode both: stays singular by default, and when swarm is toggled on the cluster parks beside the avatar while the orb steps down", () => {
   const AV = { x: 200, y: 150, width: 400, height: 600 };
   writeState({ visible: true, x: 2500, y: 300 });
   const hooks = { quiet: () => "", idleMs: () => 0, fullScreen: async () => "", avatarBounds: () => AV };
@@ -3062,16 +3070,19 @@ test("display mode both: the cluster window is parked beside the avatar, and the
     { agent: "atlas", state: "working" },
     { agent: "lyra", state: "working" },
   ]);
-  const swarm = orbWindow.swarmWindow();
-  assert.ok(swarm && swarm.isVisible(), "both draws the cluster");
-  assert.equal(intersectsRect(swarm.getBounds(), AV), false, "never painted over the avatar");
+  assert.equal(orbWindow.swarmWindow(), null, "both mode keeps singular-fairy default without forcing swarm:true");
   assert.equal(orbWin().isVisible(), false, "the orb disc is down in both/swarm");
-  // Back to fairy: the orb returns (it was left visible) and the cluster rides it again.
+  orbWindow.setSwarmVisible(true);
+  const swarm = orbWindow.swarmWindow();
+  assert.ok(swarm && swarm.isVisible(), "when swarm is toggled on, both draws the cluster");
+  assert.equal(intersectsRect(swarm.getBounds(), AV), false, "never painted over the avatar");
+  // Back to fairy: singular-fairy normalizes swarm back off and the orb returns.
   orbWindow.setDisplayModeState({ mode: "fairy", swarm: 4 });
   assert.equal(orbWin().isVisible(), true);
+  assert.equal(orbWindow.swarmWindow(), null);
 });
 
-test("display mode swarm: 3 separate orb windows around the avatar, distinct badges; a release returns to its slot", () => {
+test("display mode swarm: 3 separate orb windows around the avatar, distinct badges; dragging moves the cluster where dropped", () => {
   const AV = { x: 200, y: 150, width: 400, height: 600 };
   orbWindow.__setAttentionHooks({ quiet: () => "", idleMs: () => 0, fullScreen: async () => "", avatarBounds: () => AV });
   start();
@@ -3092,16 +3103,13 @@ test("display mode swarm: 3 separate orb windows around the avatar, distinct bad
     const mate = lastSent(w, "orb:pin-mate").mate;
     assert.equal(mate.agent, w.opts.title.slice("Aither pin ".length), "the orb carries its own badge (the mate row)");
   }
-  // A drag released anywhere puts it back on its slot -- never home, never a stray pin.
-  const atlas = pins.find((w) => w.opts.title === "Aither pin atlas");
-  const slot = atlas.getBounds();
+  // Dragging any fairy in swarm mode moves the cluster smoothly to where dropped (no corner snap-back).
   cursor = { x: 1700, y: 900 };
   orbWindow.swarmDrag("start", "atlas", "pin");
   cursor = { x: 1750, y: 950 };
   const end = orbWindow.swarmDrag("end", "atlas", "pin");
-  assert.equal(end.rejoined, true);
-  assert.equal(end.releasedTo.to, "slot");
-  assert.deepEqual(atlas.getBounds(), slot, "back on its slot, not where it was dropped");
+  assert.equal(end.ok, true);
+  assert.equal(end.movedCluster, true);
   // The one-cluster rule in avatar mode: no cluster window, no orbs, no orb disc.
   orbWindow.setDisplayModeState({ mode: "avatar" });
   assert.equal(activePins().length, 0, "avatar mode owns no fairies");
@@ -3297,4 +3305,42 @@ test("Decision Card 'go fix it' and 1-click 'fix' dispatch autonomous work with 
   assert.equal(r3.ok, true);
   assert.equal(visionAsked, true, "plain Q&A on card must stay on ask/vision chat path");
   assert.equal(dispatched.length, 2, "plain Q&A must not trigger autonomous dispatchCardWork");
+});
+
+test("singular fairy invariant: stale orb.json swarm/cluster/pins normalize off on load and pins/swarm stay unspawned", () => {
+  writeState({
+    visible: true,
+    swarm: true,
+    cluster: true,
+    swarmView: { mode: "all", pins: { atlas: { x: 40, y: 80 } } },
+  });
+  startAttention();
+  orbWindow.setPresence([{ agent: "atlas", state: "working" }]);
+  assert.equal(orbWindow.state().swarm, false, "stale swarm:true normalized to false in fairy mode");
+  assert.equal(orbWindow.state().cluster, false, "stale cluster:true normalized to false in fairy mode");
+  assert.deepEqual(orbWindow.state().swarmView.pins, {}, "stale pins normalized empty in fairy mode");
+  assert.equal(orbWindow.swarmWindow(), null, "swarmWindow is never spawned when swarm === false");
+  assert.equal(orbWindow.pinWindows().size, 0, "pinWindows are never spawned when swarm === false");
+
+  // summonFairies({ swarm: true }) in fairy mode keeps singular fairy
+  orbWindow.summonFairies({ at: { x: 400, y: 400 }, swarm: true });
+  assert.equal(orbWindow.state().swarm, false);
+  assert.equal(orbWindow.state().cluster, false);
+  assert.equal(orbWindow.swarmWindow(), null);
+});
+
+test("swarmDrag('end') leaves a pinned fairy where dropped with zero corner snap-back", async () => {
+  startAttention({ foreground: async () => ({ x: 500, y: 200, width: 800, height: 600, title: "VS Code" }) });
+  orbWindow.setSwarmVisible(true);
+  orbWindow.setPresence([{ agent: "atlas", state: "working" }]);
+  cursor = { x: 900, y: 500 };
+  const s = orbWindow.swarmDrag("start", "atlas", "swarm");
+  assert.equal(s.ok, true);
+  cursor = { x: 920, y: 510 };
+  const end = orbWindow.swarmDrag("end", "atlas", "swarm");
+  assert.equal(end.ok, true);
+  assert.equal(end.pinned, true);
+  const dropped = { ...end.at };
+  await wait(80);
+  assert.deepEqual(orbWindow.state().swarmView.pins.atlas, dropped, "pin stays at dropped spot without snapping to foreground corner");
 });

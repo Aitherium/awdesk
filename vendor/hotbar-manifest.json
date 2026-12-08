@@ -166,13 +166,13 @@
       },
       {
         "key": "F4",
-        "id": "slot_pulse",
-        "label": "Pulse",
-        "icon": "\uf21e",
-        "color": "#FB7185",
-        "match": "",
-        "linux_cmd": "~/.local/bin/awnix-open-app 'https://pulse.aitherium.com/?embed=1&host=os'",
-        "win_cmd": "https://pulse.aitherium.com/"
+        "id": "slot_aitherone",
+        "label": "AitherOne",
+        "icon": "\uf5fd",
+        "color": "#34D399",
+        "match": "aitherone",
+        "linux_cmd": "~/.local/bin/awnix-aitherone",
+        "win_cmd": "awdesk://app/aitherone"
       },
       {
         "key": "F5",
@@ -226,13 +226,13 @@
       },
       {
         "key": "F10",
-        "id": "slot_clip",
-        "label": "Clip",
-        "icon": "\uf328",
-        "color": "#A3E635",
-        "match": "",
-        "linux_cmd": "~/.local/bin/awnix-palette --clipboard",
-        "win_cmd": "awdesk://clipboard/open"
+        "id": "slot_dreams",
+        "label": "Dreams",
+        "icon": "\uf5dc",
+        "color": "#A78BFA",
+        "match": "dreams",
+        "linux_cmd": "~/.local/bin/awnix-open-app http://127.0.0.1:9446/dreams",
+        "win_cmd": "awdesk://app/dreams"
       }
     ]
   },

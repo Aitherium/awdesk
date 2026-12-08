@@ -851,3 +851,38 @@ test("Back to the fairy reaches POST /commands/run (palette) only while Aither i
   assert.ok(rows({ grownFromFairy: true }).has("avatar.to-fairy"), "the bridge can send her back");
   assert.ok(!rows({}).has("avatar.to-fairy"), "never a dead row");
 });
+
+test("Wave 2 router, hotkey, singular-fairy, hand-gesture, and voice-transcribe preservation contracts hold", () => {
+  const main = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
+  const reg = require("./command-registry.cjs");
+  for (const id of [
+    "app.flamegraph", "app.neurons", "app.tasks", "app.calendar.web",
+    "app.skills", "app.fusion", "app.pillars", "app.aitherone", "app.strata",
+    "app.mediaforge", "app.iris", "app.eusyra", "app.artcraft",
+    "brain.warm_kv", "brain.compact", "brain.prune_stale",
+    "explorer.open", "terminal.pwsh", "shell.user-hub", "record.stop",
+  ]) {
+    assert.ok(reg.byId(id), `${id} missing from command-registry.cjs`);
+    assert.ok(main.includes(`"${id}"`), `${id} missing from main.cjs`);
+  }
+  // Tray uses canonical voice.talk, and hotkeys bind C+A+S+2 -> app.pillars and C+A+S+4 -> app.cmdctr
+  assert.match(main, /runCommand\("voice\.talk",\s*undefined,\s*\{\s*surface:\s*"tray"\s*\}/);
+  assert.match(main, /\["CommandOrControl\+Alt\+Shift\+2",\s*\(\)\s*=>\s*\{\s*encasingShell\.dispatchAction\?\.\("app\.pillars"\);/);
+  assert.match(main, /\["CommandOrControl\+Alt\+Shift\+4",\s*\(\)\s*=>\s*\{\s*encasingShell\.dispatchAction\?\.\("app\.cmdctr"\);/);
+  // applyDisplayMode delegates swarm state to displayMode.isSwarmMode / singularDefaults (never hardcoding swarm: true)
+  const applyStart = main.indexOf("async function applyDisplayMode(");
+  const applySlice = main.slice(applyStart, applyStart + 2600);
+  assert.match(applySlice, /displayMode\.isSwarmMode\(next\.mode\)/);
+  assert.match(applySlice, /displayMode\.singularDefaults\(next\.mode\)/);
+  assert.doesNotMatch(applySlice, /summonFairies\(\s*\{[^}]*swarm:\s*true/);
+  // Hand gestures 4f_dl, 4f_dr, 4f_ul/ur, 4f_up -> app.cmdctr, 4f_left/right, 3f_wheel
+  assert.match(main, /g === "4f_dl"[\s\S]*?toggleAutoHideLeft/);
+  assert.match(main, /g === "4f_dr"[\s\S]*?toggleRight\("connect"\)/);
+  assert.match(main, /g === "4f_ul" \|\| g === "4f_ur"[\s\S]*?!ev \|\| !ev\.handled[\s\S]*?snapWindow/);
+  assert.match(main, /g === "4f_up"[\s\S]*?dispatchAction\("app\.cmdctr"\)/);
+  assert.match(main, /g === "4f_left" \|\| g === "4f_right"[\s\S]*?switchVirtualDesktop/);
+  // Caller's desk:voice-transcribe hotfix preserved intact
+  assert.match(main, /if\s*\(\s*shimText\s*!==\s*null\s*\)/);
+  assert.match(main, /hostSttFailed/);
+  assert.match(main, /\/app\/AitherOS\/Library[\s\S]*?local speech recognizer timed out \(https:\/\/127\.0\.0\.1:8084\)/);
+});

@@ -13,10 +13,17 @@ const ROOT = path.join(__dirname, "..");
 // snapshots — the two test files run as parallel child processes and raced
 // on this directory (measured 2026-08-25: "open roster lost a PG character:
 // zz-gate-fixture-plain"). Production never sets the var.
+const IS_ASAR = ROOT.includes(".asar");
+const WRITABLE_USER_ROOT = path.join(os.homedir(), ".aither");
 const ROSTER_DIR =
-  process.env.DESK_ROSTER_DIR || path.join(ROOT, "characters");
-const ACTIVE_FILE = path.join(ROOT, ".active-character");
-const RECENT_FILE = path.join(ROOT, ".recent-characters");
+  process.env.DESK_ROSTER_DIR ||
+  (IS_ASAR ? path.join(WRITABLE_USER_ROOT, "characters") : path.join(ROOT, "characters"));
+const ACTIVE_FILE = IS_ASAR
+  ? path.join(WRITABLE_USER_ROOT, ".active-character")
+  : path.join(ROOT, ".active-character");
+const RECENT_FILE = IS_ASAR
+  ? path.join(WRITABLE_USER_ROOT, ".recent-characters")
+  : path.join(ROOT, ".recent-characters");
 const RECENT_LIMIT = 6;
 const ASSET_DIRS = [
   path.join(ROOT, "public", "assets"),

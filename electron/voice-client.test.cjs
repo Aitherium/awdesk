@@ -177,3 +177,41 @@ test("a long transcript is not cut at 300 characters", () => {
   assert.ok(words.length > 300);
   assert.equal(transcriptFromTool(`Transcription: ${words}`), words);
 });
+
+test("postBase64Stt preserves >= 50000 ms timeout for :8084 local AitherVoice fallback", async () => {
+  const { EventEmitter } = require("node:events");
+  const {
+    DEFAULT_BASE64_STT_TIMEOUT_MS,
+    LOCAL_AITHERVOICE_STT_URL,
+    postBase64Stt,
+  } = require("./voice-client.cjs");
+
+  assert.equal(DEFAULT_BASE64_STT_TIMEOUT_MS >= 50000, true);
+  assert.match(LOCAL_AITHERVOICE_STT_URL, /^https:\/\/127\.0\.0\.1:8084\/voice\/transcribe\/base64/);
+
+  const seenOpts = [];
+  const fakeHttps = {
+    request(opts, cb) {
+      seenOpts.push(opts);
+      const req = new EventEmitter();
+      req.write = () => {};
+      req.destroy = () => {};
+      req.end = () => {
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.setEncoding = () => {};
+        cb(res);
+        process.nextTick(() => {
+          res.emit("data", JSON.stringify({ success: true, text: "hello from 8084" }));
+          res.emit("end");
+        });
+      };
+      return req;
+    },
+  };
+  const got = await postBase64Stt(LOCAL_AITHERVOICE_STT_URL, "UklGRg==", "wav", { httpsImpl: fakeHttps });
+  assert.equal(got, "hello from 8084");
+  assert.equal(seenOpts.length, 1);
+  assert.equal(seenOpts[0].timeout >= 50000, true, "postBase64Stt timeout must remain >= 50000ms");
+  assert.equal(seenOpts[0].rejectUnauthorized, false, "self-signed loopback cert allowed for 127.0.0.1:8084");
+});

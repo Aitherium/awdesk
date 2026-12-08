@@ -37,8 +37,8 @@ const WAKE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MUTATE_VERBS = new Set(["enable", "disable", "run"]);
 
 /** Read timeout for the list poll, and for a mutation. `run` gets its own. */
-const READ_TIMEOUT_MS = 3000;
-const MUTATE_TIMEOUT_MS = 8000;
+const READ_TIMEOUT_MS = 8000;
+const MUTATE_TIMEOUT_MS = 10000;
 /** `run` asks the daemon to wait this long, then answers 202 with the pid. The
  *  client timeout must OUTLIVE that wait or a healthy run reads as a timeout. */
 const RUN_WAIT_S = 15;

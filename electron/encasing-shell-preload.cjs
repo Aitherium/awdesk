@@ -4,12 +4,30 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("aitherShell", {
   run: (cmd, arg) => ipcRenderer.send("aither-shell:run", { cmd: String(cmd || ""), arg }),
-  ask: (prompt, speak) => ipcRenderer.invoke("aither-shell:ask", { prompt: String(prompt || ""), speak: Boolean(speak) }),
+  ask: (prompt, speak, opts) => ipcRenderer.invoke("aither-shell:ask", {
+    prompt: String(prompt || ""),
+    speak: Boolean(speak),
+    ...(opts && typeof opts === "object" ? opts : {}),
+  }),
   dictateSubmit: (wavB64, aiPolish = true, format = "wav") => ipcRenderer.invoke("aither-shell:dictate-submit", { wavB64: String(wavB64 || ""), aiPolish: Boolean(aiPolish), format: String(format || "wav") }),
   getTelemetry: () => ipcRenderer.invoke("aither-shell:telemetry"),
+  onTelemetry: (cb) => {
+    const fn = (_e, data) => cb(data);
+    ipcRenderer.on("aither-shell:telemetry-update", fn);
+    return () => ipcRenderer.removeListener("aither-shell:telemetry-update", fn);
+  },
   getVolume: (force = false) => ipcRenderer.invoke("aither-shell:volume", Boolean(force)),
   getPowerStatus: () => ipcRenderer.invoke("aither-shell:power-status"),
   wakeHost: (target) => ipcRenderer.invoke("aither-shell:wol-wake", target),
+  getRecordingState: () => ipcRenderer.invoke("aither-shell:recording-state"),
+  stopRecording: () => ipcRenderer.invoke("aither-shell:recording-stop"),
+  onRecordingState: (cb) => {
+    const fn = (_e, st) => cb(st);
+    ipcRenderer.on("aither-shell:recording-state", fn);
+    return () => ipcRenderer.removeListener("aither-shell:recording-state", fn);
+  },
+  openUserHub: () => ipcRenderer.invoke("aither-shell:user-hub"),
+  toggleVisionWatch: () => ipcRenderer.invoke("aither-shell:vision-watch"),
   getShellState: () => ipcRenderer.invoke("aither-shell:get-state"),
   toggleLeftOverlay: () => ipcRenderer.invoke("aither-shell:toggle-left-overlay"),
   setLeftOverlay: (enabled) => ipcRenderer.invoke("aither-shell:set-left-overlay", Boolean(enabled)),
@@ -39,6 +57,14 @@ contextBridge.exposeInMainWorld("aitherShell", {
   listWindows: () => ipcRenderer.invoke("aither-shell:list-windows"),
   focusWindow: (hwnd) => ipcRenderer.invoke("aither-shell:focus-window", String(hwnd || "")),
   closeWindow: (hwnd) => ipcRenderer.invoke("aither-shell:close-window", String(hwnd || "")),
+  minimizeWindow: (hwnd) => ipcRenderer.invoke("aither-shell:minimize-window", String(hwnd || "")),
+  maximizeWindow: (hwnd) => ipcRenderer.invoke("aither-shell:maximize-window", String(hwnd || "")),
+  controlActiveWindow: (action, hwnd = "") => ipcRenderer.invoke("aither-shell:control-active-window", { action: String(action || ""), hwnd: String(hwnd || "") }),
+  onWindowsChanged: (cb) => {
+    const fn = (_e, wins) => cb(wins);
+    ipcRenderer.on("aither-shell:windows-changed", fn);
+    return () => ipcRenderer.removeListener("aither-shell:windows-changed", fn);
+  },
   loadNotes: () => ipcRenderer.invoke("aither-shell:notes-load"),
   saveNotes: (text) => ipcRenderer.invoke("aither-shell:notes-save", String(text || "")),
   getRolodex: () => ipcRenderer.invoke("aither-shell:rolodex-get"),

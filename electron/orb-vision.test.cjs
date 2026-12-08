@@ -210,10 +210,11 @@ test("door 0: MicroScheduler Bonsai at user priority answers first", async () =>
   fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   const sent = [];
   const r = await vision.askVision(file, "what is on my screen?", {
+    skipLocalBonsai: true,
     skipGateway: true,
     postJson: async (url, payload) => {
       sent.push({ url, payload });
-      return { status: 200, body: JSON.stringify({ model: "bonsai2-27b-5090", choices: [{ message: { content: "A code editor." } }] }) };
+      return { status: 200, body: JSON.stringify({ model: "bonsai2.5-27b-5090", choices: [{ message: { content: "A code editor." } }] }) };
     },
   });
   assert.equal(r.ok, true);
@@ -221,7 +222,7 @@ test("door 0: MicroScheduler Bonsai at user priority answers first", async () =>
   assert.equal(r.text, "A code editor.");
   assert.match(sent[0].url, /\/v1\/chat\/completions$/);
   assert.equal(sent[0].payload.priority, "user", "a desk ask must not queue behind background work");
-  assert.deepEqual(sent.map((x) => x.payload.model), ["bonsai2-27b-5090"],
+  assert.deepEqual(sent.map((x) => x.payload.model), ["bonsai2.5-27b-5090"],
     "only the lane the platform actually serves is dialled by default -- racing the retired DGX lane hung every ask");
   assert.match(sent[0].payload.messages[0].content[1].image_url.url, /^data:image\//);
 });
@@ -235,21 +236,130 @@ test("door 0 failing falls through to the other doors, and says why", async () =
   assert.match(m.error, /502/);
 });
 
-test("door 0: a 502/503 on bonsai2-27b-5090 falls back once to bonsai-4b-5090", async () => {
+test("door 0: a 502/503 on bonsai2.5-27b-5090 avoids dead bonsai-4b-5090 by default, and uses AWDESK_VISION_FALLBACK_MODEL when configured", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbvis-fb-"));
   const file = path.join(dir, "s.png");
   fs.writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-  const tried = [];
-  const r = await vision.askViaScheduler(file, "what is on my screen?", {
-    postJson: async (_url, payload) => {
-      tried.push(payload.model);
-      if (payload.model === "bonsai2-27b-5090") return { status: 503, body: "" };
-      return { status: 200, body: JSON.stringify({ model: payload.model, choices: [{ message: { content: "Fallback 4B answer." } }] }) };
+  const prev = process.env.AWDESK_VISION_FALLBACK_MODEL;
+  delete process.env.AWDESK_VISION_FALLBACK_MODEL;
+  try {
+    const triedDefault = [];
+    const rDefault = await vision.askViaScheduler(file, "what is on my screen?", {
+      postJson: async (_url, payload) => {
+        triedDefault.push(payload.model);
+        return { status: 503, body: "" };
+      },
+    });
+    assert.equal(rDefault.ok, false);
+    assert.deepEqual(triedDefault, ["bonsai2.5-27b-5090"], "must not dial unavailable bonsai-4b-5090 by default");
+
+    process.env.AWDESK_VISION_FALLBACK_MODEL = "bonsai-4b-5090";
+    const triedConfigured = [];
+    const rConfigured = await vision.askViaScheduler(file, "what is on my screen?", {
+      postJson: async (_url, payload) => {
+        triedConfigured.push(payload.model);
+        if (payload.model === "bonsai2.5-27b-5090") return { status: 503, body: "" };
+        return { status: 200, body: JSON.stringify({ model: payload.model, choices: [{ message: { content: "Fallback 4B answer." } }] }) };
+      },
+    });
+    assert.equal(rConfigured.ok, true);
+    assert.equal(rConfigured.text, "Fallback 4B answer.");
+    assert.deepEqual(triedConfigured, ["bonsai2.5-27b-5090", "bonsai-4b-5090"]);
+  } finally {
+    if (prev === undefined) delete process.env.AWDESK_VISION_FALLBACK_MODEL;
+    else process.env.AWDESK_VISION_FALLBACK_MODEL = prev;
+  }
+});
+
+test("imageDataUrl downscales 4K captures to <=1024px JPEG @ 82% and preserves <=1024px bytes", () => {
+  const file = tmpPng("downscale");
+  let resizeOpts = null;
+  let jpegQuality = null;
+  const fakeNative4k = {
+    createFromPath: () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 3840, height: 2160 }),
+      resize: (opts) => {
+        resizeOpts = opts;
+        return {
+          toJPEG: (q) => {
+            jpegQuality = q;
+            return Buffer.from("JPEG1024");
+          },
+        };
+      },
+    }),
+  };
+  const scaled = vision.imageDataUrl(file, 1024, { nativeImage: fakeNative4k });
+  assert.deepEqual(resizeOpts, { width: 1024, quality: "good" });
+  assert.equal(jpegQuality, 82);
+  assert.equal(scaled, `data:image/jpeg;base64,${Buffer.from("JPEG1024").toString("base64")}`);
+
+  let resizedSmall = false;
+  const fakeNativeSmall = {
+    createFromPath: () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 800, height: 600 }),
+      resize: () => { resizedSmall = true; return { toJPEG: () => Buffer.alloc(0) }; },
+    }),
+  };
+  const kept = vision.imageDataUrl(file, 1024, { nativeImage: fakeNativeSmall });
+  assert.equal(resizedSmall, false);
+  assert.match(kept, /^data:image\/png;base64,/);
+});
+
+test("door 0 localBonsai posts 1024px JPEG multimodal payload directly to :8098 and falls back cleanly", async () => {
+  const file = tmpPng("local-bonsai");
+  const sent = [];
+  const fakeNative4k = {
+    createFromPath: () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 3840, height: 2160 }),
+      resize: () => ({ toJPEG: () => Buffer.from("SCALED_JPEG_BYTES") }),
+    }),
+  };
+  const r = await vision.askViaLocalBonsai(file, "What is on screen?", {
+    nativeImage: fakeNative4k,
+    postJson: async (url, payload) => {
+      sent.push({ url, payload });
+      return {
+        status: 200,
+        body: JSON.stringify({ model: "bonsai2.5-27b-5090", choices: [{ message: { content: "A live desktop." } }] }),
+      };
     },
   });
   assert.equal(r.ok, true);
-  assert.equal(r.text, "Fallback 4B answer.");
-  assert.deepEqual(tried, ["bonsai2-27b-5090", "bonsai-4b-5090"]);
+  assert.equal(r.via, "localBonsai");
+  assert.equal(r.text, "A live desktop.");
+  assert.equal(sent[0].url, "http://127.0.0.1:8098/v1/chat/completions");
+  assert.equal(sent[0].payload.model, "bonsai2.5-27b-5090");
+  assert.equal(sent[0].payload.messages[0].content[0].type, "text");
+  assert.equal(sent[0].payload.messages[0].content[1].type, "image_url");
+  assert.equal(
+    sent[0].payload.messages[0].content[1].image_url.url,
+    `data:image/jpeg;base64,${Buffer.from("SCALED_JPEG_BYTES").toString("base64")}`,
+  );
+
+  // Fallback ladder: when localBonsai (:8098) returns 503, askVision falls through to scheduler (:8150)
+  const calls = [];
+  const ladder = await vision.askVision(file, "What is on screen?", {
+    skipGateway: true,
+    nativeImage: fakeNative4k,
+    postJson: async (url, payload) => {
+      calls.push({ url, model: payload.model });
+      if (url.includes(":8098")) return { status: 503, body: "" };
+      return {
+        status: 200,
+        body: JSON.stringify({ model: "bonsai2.5-27b-5090", choices: [{ message: { content: "Scheduler fallback." } }] }),
+      };
+    },
+  });
+  assert.equal(ladder.ok, true);
+  assert.equal(ladder.via, "scheduler");
+  assert.equal(ladder.text, "Scheduler fallback.");
+  assert.deepEqual(ladder.attempts.map((a) => [a.via, a.ok]), [["localBonsai", false], ["scheduler", true]]);
+  assert.match(calls[0].url, /:8098\/v1\/chat\/completions$/);
+  assert.match(calls[1].url, /:8150\/v1\/chat\/completions$/);
 });
 
 test("the first Bonsai lane to answer wins the race, and the loser is aborted", async () => {

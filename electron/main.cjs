@@ -285,6 +285,7 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   runCommand: (id) => runCommand(id, undefined, { surface: "shortcut" }),
   getNeedsYou: () => (Array.isArray(openDecisions) && openDecisions.length ? openDecisions : (Array.isArray(needsYou) ? needsYou : [])),
   answerCard: (id, key) => answerDeckCard(id, key, null),
+  snoozeCard: (id) => { try { if (id) snoozeNeedsYou(String(id)); } catch { /* ignore */ } },
   dispatchCardWork: (card, directive, opts) => dispatchCardWork(card, directive, opts),
   getInputState: () => ensureDesktopRightHook().getInputBindings(),
   cycleMouseMode: () => { ensureDesktopRightHook().cycleHandMode(); if (tray) refreshTrayMenu(); },
@@ -292,6 +293,18 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   newVirtualDesktop: () => ensureDesktopRightHook().newVirtualDesktop(),
   onReadContext: (opts) => orbWindow.readActiveContext(opts),
   speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
+  getRecordingState: () => {
+    try {
+      if (recorder && typeof recorder.status === "function") return recorder.status();
+      if (recorder && typeof recorder.isRecording === "function") {
+        return { recording: Boolean(recorder.isRecording()), paused: false, elapsedMs: 0 };
+      }
+    } catch { /* ignore */ }
+    return { recording: false, paused: false, elapsedMs: 0 };
+  },
+  stopRecording: () => (recorder && typeof recorder.stopRecording === "function" ? recorder.stopRecording() : Promise.resolve()),
+  pauseRecording: () => (recorder && typeof recorder.togglePause === "function" ? recorder.togglePause() : Promise.resolve()),
+  shouldAutoSpeak: () => (typeof voiceAllMuted === "function" ? !voiceAllMuted() : true),
   openUrl: (url) => {
     // Pure Chromium + awcopilot first (owner 2026-12-04: retire Electron AitherBrowser).
     try { void shell.openExternal(String(url || "")); } catch { /* ignore */ }
@@ -341,18 +354,39 @@ function ensureDesktopRightHook() {
       } else if (g === "3f_wheel" || g === "super_4f_left" || g === "super_4f_right") {
         const dir = g === "super_4f_left" ? -1 : (g === "super_4f_right" ? 1 : Number(ev.delta || 1));
         void encasingShell.openHotbarOnLayer(dir > 0 ? "__cat_next" : "__cat_prev");
-      } else if (g === "4f_up" || g === "super_4f_up") {
+      } else if (g === "4f_up") {
+        void encasingShell.dispatchAction("app.cmdctr");
+      } else if (g === "super_4f_up") {
         void encasingShell.toggleRadial();
       } else if (g === "4f_down") {
         void encasingShell.toggleHotbar();
       } else if (g === "super_4f_down") {
         void encasingShell.toggleShell().then(() => refreshTrayMenu());
-      } else if (g === "4f_left") {
+      } else if (g === "4f_dl") {
         void encasingShell.toggleAutoHideLeft().then(() => refreshTrayMenu());
+      } else if (g === "4f_dr") {
+        void encasingShell.toggleRight("connect");
+      } else if (g === "4f_ul" || g === "4f_ur") {
+        const side = g === "4f_ul" ? "left" : "right";
+        if (!ev || !ev.handled) {
+          try { void ensureDesktopRightHook().snapWindow?.(side); } catch { /* ignore */ }
+        }
+        encasingShell.showBubble(side === "left" ? "◧ Window snapped Left" : "◨ Window snapped Right", 1400, {
+          source: "input-gesture",
+          persistent: false,
+        });
+      } else if (g === "4f_left" || g === "4f_right") {
+        const delta = g === "4f_left" ? -1 : 1;
+        if (!ev || !ev.handled) {
+          try { void ensureDesktopRightHook().switchVirtualDesktop?.(delta); } catch { /* ignore */ }
+        }
+        try { encasingShell.notifyVirtualDesktopsChanged?.(); } catch { /* ignore */ }
+        encasingShell.showBubble(delta < 0 ? "◂ Previous Desktop" : "▸ Next Desktop", 1300, {
+          source: "input-gesture",
+          persistent: false,
+        });
       } else if (g === "desktop_switched") {
         try { encasingShell.notifyVirtualDesktopsChanged?.(); } catch { /* ignore */ }
-      } else if (g === "4f_right") {
-        void encasingShell.toggleRight("connect");
       }
     },
     onKeyCombo: (ev) => {
@@ -5651,7 +5685,7 @@ function trayTemplateNow() {
     },
     {
       label: "◉ Talk to Aither (Voice)",
-      click: () => runCommand("talk.toggle", undefined, { surface: "tray" }),
+      click: () => runCommand("voice.talk", undefined, { surface: "tray" }),
     },
     {
       label: waitingCount > 0 ? `Inbox — ${waitingCount} waiting` : "Inbox && Decisions",
@@ -5905,10 +5939,32 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
   }
   switch (id) {
     case "console.open": return void openConsole();
-    case "app.cmdctr": return void (encasingShell && typeof encasingShell.toggleMissionControl === "function" ? encasingShell.toggleMissionControl("") : openConsole("cmdctr"));
+    case "app.cmdctr": return void (encasingShell && typeof encasingShell.dispatchAction === "function" ? encasingShell.dispatchAction("app.cmdctr") : openConsole("cmdctr"));
     case "dreams.open":
-    case "app.dreams": return void openConsole("dreams");
-    case "strata.open": return void openConsole("strata");
+    case "app.dreams": return void (encasingShell && typeof encasingShell.dispatchAction === "function" ? encasingShell.dispatchAction(id, arg) : openConsole("dreams"));
+    case "app.strata":
+      return void (encasingShell && typeof encasingShell.dispatchAction === "function" ? encasingShell.dispatchAction(id, arg) : openConsole("strata"));
+    case "strata.open":
+      return void (encasingShell && typeof encasingShell.dispatchAction === "function" ? encasingShell.dispatchAction("app.strata", arg) : openConsole("strata"));
+    case "app.pillars":
+    case "app.flamegraph":
+    case "app.neurons":
+    case "app.tasks":
+    case "app.calendar.web":
+    case "app.skills":
+    case "app.fusion":
+    case "app.aitherone":
+    case "app.mediaforge":
+    case "app.iris":
+    case "app.eusyra":
+    case "app.artcraft":
+    case "app.draw":
+    case "brain.warm_kv":
+    case "brain.compact":
+    case "brain.prune_stale":
+    case "shell.user-hub":
+    case "terminal.pwsh":
+      return void (encasingShell && typeof encasingShell.dispatchAction === "function" && encasingShell.dispatchAction(id, arg));
     case "device.connect": return void (deviceConnect && deviceConnect.open());
     case "device.nearby": return void (nearbyDevices && nearbyDevices.open());
     case "local.install": return void (localStack && localStack.open());
@@ -6018,6 +6074,7 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
       finishDockMove();
       return;
     }
+    case "talk.toggle":
     case "voice.talk": return void toggleListening();
     case "window.size.bigger": return void growWindow();
     case "window.size.smaller": return void shrinkWindow();
@@ -6037,7 +6094,9 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     // arg: {tab, q, node, page, source, session} from Alt+Space; exploreUrl keeps only those.
     case "explore.open": return void browserWindow.openInternalUrl(
       require("./explore-verbs.cjs").exploreUrl(arg && typeof arg === "object" ? arg : {}), { askAgent: browserAskAgent });
-    case "files.open": return void createFilesWindow();
+    case "explorer.open": return void createFilesWindow();
+    case "files.open":
+      return void (encasingShell && typeof encasingShell.dispatchAction === "function" ? encasingShell.dispatchAction("files.open", arg) : createFilesWindow());
     // The fairy's Search / Research / Media Forge doors: aither://search in that mode.
     case "search.web.open": return void browserWindow.openInternalUrl("aither://search/?mode=q", { askAgent: browserAskAgent });
     case "research.open": return void browserWindow.openInternalUrl("aither://search/?mode=research", { askAgent: browserAskAgent });
@@ -6090,7 +6149,10 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     // case). The chat pane's "Bodies on stage" picker (U20/U21) is where the
     // session actually gets chosen.
     case "room.steer": return void createChatWindow();
-    case "chat.open": return void openTalkWindow();
+    case "chat.open":
+      return void (encasingShell && typeof encasingShell.dispatchAction === "function"
+        ? encasingShell.dispatchAction("chat.open", arg)
+        : openTalkWindow());
     // AitherOS Online. `desktop.shell.*` is data on the record (default branch).
     case "desktop.overlay.toggle": return void toggleLivingDesktop();
     case "desktop.app.open": return void showDesktopApp();
@@ -6142,6 +6204,10 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
       return void recorder.startRecording({ mode: "region", format: "mp4", systemAudio: true, mic: true });
     case "record.region.gif": return void recorder.startRecording({ mode: "region", format: "gif" });
     case "record.pause": return void recorder.togglePause();
+    case "record.stop":
+      return void (encasingShell && typeof encasingShell.dispatchAction === "function"
+        ? encasingShell.dispatchAction("record.stop")
+        : (recorder.isRecording() && recorder.stopRecording()));
     case "desk.overlays.clear":
       return void require("./overlay-guardian.cjs").clearStuckOverlays({ BrowserWindow, probeDom: true }).catch(() => {});
     // Radial menu at the cursor: Ctrl+Alt+Q and the HOLD half of Alt+Space (the
@@ -6321,6 +6387,20 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
         // Aither at the caret (assist-main.cjs): "open" = the pop-up at the focused app's
         // caret; a verb id = the pop-up with that verb on the selection.
         return assistMain().run(command.assist, { surface, arg });
+      }
+      if (encasingShell && typeof encasingShell.dispatchAction === "function" && (
+        id.startsWith("app.")
+        || id.startsWith("spirit.")
+        || id.startsWith("brain.")
+        || id.startsWith("shell.")
+        || id.startsWith("bubble.")
+        || id.startsWith("window.active.")
+        || id === "winstrip.compact"
+        || id === "voice.speak"
+        || id === "open.url"
+        || id === "avatar.both"
+      )) {
+        return encasingShell.dispatchAction(id, arg);
       }
       console.warn(`[desk] command ${id} has no handler`);
     }
@@ -6944,10 +7024,12 @@ function saveDisplaySettings(settings) {
 async function applyDisplayMode(mode) {
   await waitForAvatarGrow();
   const next = displayMode.normalize({ ...displaySettingsNow(), mode });
+  const swarmWanted = displayMode.isSwarmMode(next.mode);
+  const singular = displayMode.singularDefaults(next.mode);
   const bodyVisible = () => Boolean(avatarWindow && !avatarWindow.isDestroyed() && avatarWindow.isVisible());
   if (next.mode === "fairy") {
     if (companionMode() !== "fairy") await setCompanionMode("fairy");
-    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), swarm: true }); } catch { /* not started */ }
+    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), ...singular, swarm: false }); } catch { /* not started */ }
   } else if (next.mode === "avatar") {
     // An explicit `avatar` mode outranks the legacy sticky hide: `avatarHidden` was
     // set by an older "Hide avatar" click, and leaving it in force is what made the
@@ -6957,10 +7039,9 @@ async function applyDisplayMode(mode) {
     else if (!bodyVisible()) await showOverlay({ focus: false });
     else ensureAvatarOnScreen(avatarWindow);
   } else {
-    // both/swarm: the body is its own surface and the ONE cluster stays. Do NOT go
-    // through showOverlay/setCompanionMode -- both run the one-surface stand-down,
-    // which is exactly what this declared mode suspends. Write the preference so the
-    // rest of the desk (tray labels, automatic callers) agrees the body is wanted.
+    // both/swarm: the body is its own surface. Singular `both` keeps one fairy;
+    // only `swarm` enables multi-fairy swarm mode. Do NOT go through showOverlay/setCompanionMode --
+    // both run the one-surface stand-down, which is exactly what this declared mode suspends.
     try {
       fs.mkdirSync(path.dirname(COMPANION_FILE), { recursive: true });
       fs.writeFileSync(COMPANION_FILE, JSON.stringify({ ...readCompanionFile(), companion: "avatar" }));
@@ -6969,8 +7050,8 @@ async function applyDisplayMode(mode) {
     try { if (orbWindow.expanded()) await orbWindow.collapseToFairy(); } catch { /* cosmetic */ }
     setAvatarHiddenByOwner(false);
     showBodyDirect();
-    try { getSwarmHost().showSwarm(true); } catch { /* swarm optional */ }
-    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), swarm: true }); } catch { /* not started */ }
+    try { getSwarmHost().showSwarm(swarmWanted); } catch { /* swarm optional */ }
+    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), ...singular, swarm: swarmWanted }); } catch { /* not started */ }
   }
   // The tick is ALWAYS the mode in force (owner 2026-11-20). A body that could not
   // be raised is not "avatar" -- the screen shows the fairy, so the applied state says
@@ -6980,7 +7061,7 @@ async function applyDisplayMode(mode) {
   saveDisplaySettings(next);
   try { orbWindow.setDisplayModeState(applied); } catch { /* orb not started yet (boot path) */ }
   if (next.mode === "fairy" || next.mode === "both" || next.mode === "swarm") {
-    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), swarm: true }); } catch { /* not started */ }
+    try { orbWindow.summonFairies({ at: screen.getCursorScreenPoint(), ...singular, swarm: swarmWanted }); } catch { /* not started */ }
   }
   if (tray) refreshTrayMenu();
   pushDeskState();
@@ -8758,9 +8839,9 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       ["CommandOrControl+Alt+Shift+R", () => { encasingShell.dispatchAction?.("read.aloud"); }],
       ["CommandOrControl+Alt+V", () => { encasingShell.dispatchAction?.("read.aloud"); }],
       ["CommandOrControl+Alt+Shift+1", () => { encasingShell.dispatchAction?.("spirit.demiurge"); }],
-      ["CommandOrControl+Alt+Shift+2", () => { encasingShell.dispatchAction?.("app.aitherone"); }],
+      ["CommandOrControl+Alt+Shift+2", () => { encasingShell.dispatchAction?.("app.pillars"); }],
       ["CommandOrControl+Alt+Shift+3", () => { encasingShell.dispatchAction?.("spirit.lyra"); }],
-      ["CommandOrControl+Alt+Shift+4", () => { encasingShell.dispatchAction?.("spirit.aither"); }],
+      ["CommandOrControl+Alt+Shift+4", () => { encasingShell.dispatchAction?.("app.cmdctr"); }],
       ["CommandOrControl+Alt+Shift+5", () => { encasingShell.dispatchAction?.("inbox.open"); }],
       ["CommandOrControl+Alt+Shift+6", () => { encasingShell.dispatchAction?.("spirit.iris"); }],
       ["CommandOrControl+Alt+Shift+7", () => { encasingShell.dispatchAction?.("app.pulse"); }],
@@ -9586,11 +9667,15 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         // Host STT shim first: reads the HOST wav directly (no Library-bind hop)
         // and answers the perception /voice/transcribe/base64 contract even when
         // the gateway/perception voice service is down.
+        // Note: "" is a valid "nobody spoke" answer from :8084/:10004/:8195 —
+        // only null means the local lane failed and should fall through.
+        let hostSttFailed = false;
         try {
           const { transcribeHostFile } = require("./voice-client.cjs");
           const shimText = await transcribeHostFile(wav);
-          if (shimText && shimText.trim()) { fs.unlink(wav, () => {}); return shimText.trim(); }
-        } catch { /* fall through to the cloud lane */ }
+          if (shimText !== null) { fs.unlink(wav, () => {}); return shimText.trim(); }
+          hostSttFailed = true;
+        } catch { hostSttFailed = true; /* fall through to the cloud lane */ }
         // Aither's recognizer in the cloud (POST /api/voice/hear with the user's own
         // login): the lane a desk has when no fleet runs beside it. "" is an honest
         // "nobody spoke"; null means try the gateway lane.
@@ -9599,6 +9684,16 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           const cloudText = await transcribeCloud(wav);
           if (cloudText !== null) { fs.unlink(wav, () => {}); return cloudText.trim(); }
         } catch { /* fall through to the gateway lane */ }
+        // One quick base64 retry against local AitherVoice (:8084) before touching
+        // the gateway container-path lane (aitheros-mcpgateway does not mount
+        // /app/AitherOS/Library, so container-path transcribe_audio throws Errno 2).
+        if (hostSttFailed) {
+          try {
+            const { transcribeHostFile } = require("./voice-client.cjs");
+            const retryText = await transcribeHostFile(wav);
+            if (retryText !== null) { fs.unlink(wav, () => {}); return retryText.trim(); }
+          } catch { /* fall through */ }
+        }
         const staged = stagePath(wav);
         let out;
         try {
@@ -9608,6 +9703,9 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           fs.unlink(wav, () => {});
         }
         const text = typeof out === "string" ? out : JSON.stringify(out);
+        if (/(\[Errno 2\]|No such file or directory|File not found)/i.test(text) && /\/app\/AitherOS\/Library/i.test(text)) {
+          return "ERROR: local speech recognizer timed out (https://127.0.0.1:8084)";
+        }
         return text;
       } catch (error) {
         return `ERROR: ${error && error.message ? error.message : String(error)}`;

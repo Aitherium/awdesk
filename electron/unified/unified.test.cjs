@@ -289,16 +289,22 @@ test("agent-bridge: persists conversations, handles offline LLM/swarms honestly,
   }
 });
 
-test("voice-bridge: synthesizes local Kokoro WAV, transcribes base64 STT, and degrades honestly when offline", async () => {
+test("voice-bridge: synthesizes Chatterbox-Turbo (chatterbox:aither) via :8084 /voice/synthesize, transcribes base64 STT, and degrades honestly when offline", async () => {
+  const { DEFAULT_VOICE, DEFAULT_TTS_URL } = require("./voice-bridge.cjs");
+  assert.equal(DEFAULT_VOICE, "chatterbox:aither");
+  assert.match(DEFAULT_TTS_URL, /^https:\/\/127\.0\.0\.1:8084\/voice\/synthesize/);
+
   const wavBytes = Buffer.from("RIFFfakewav");
+  const seen = [];
   const okVoice = createVoiceBridge({
-    fetchImpl: async (url) => {
-      if (String(url).includes("/audio/speech")) {
+    fetchImpl: async (url, init) => {
+      seen.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
+      if (String(url).includes("/voice/synthesize")) {
         return {
           ok: true,
           status: 200,
-          headers: { get: () => "audio/wav" },
-          arrayBuffer: async () => wavBytes.buffer.slice(wavBytes.byteOffset, wavBytes.byteOffset + wavBytes.byteLength),
+          headers: { get: () => "application/json" },
+          json: async () => ({ audio_base64: wavBytes.toString("base64"), format: "wav" }),
         };
       }
       if (String(url).includes("/transcribe/base64")) {
@@ -312,7 +318,13 @@ test("voice-bridge: synthesizes local Kokoro WAV, transcribes base64 STT, and de
   assert.equal(st.ok, true);
   const sp = await okVoice.speak("Hello Aither");
   assert.equal(sp.ok, true);
+  assert.equal(sp.voice, "chatterbox:aither");
   assert.match(sp.audioDataUrl, /^data:audio\/wav;base64,/);
+  const synthReq = seen.find((s) => s.url.includes("/voice/synthesize"));
+  assert.ok(synthReq, "calls /voice/synthesize");
+  assert.equal(synthReq.body.voice, "chatterbox:aither");
+  assert.equal(synthReq.body.return_base64, true);
+
   const tr = await okVoice.transcribeBase64("ZmFrZQ==", "wav");
   assert.equal(tr.ok, true);
   assert.equal(tr.text, "approve rush");

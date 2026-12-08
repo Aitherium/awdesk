@@ -25,6 +25,9 @@ const { createWinAppBar, ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM } = require(".
 const { createInputController } = require("./win-input-bridge.cjs");
 const fleetPower = require("./fleet-power.cjs");
 const winFx = require("./window-fx-win.cjs");
+const orbVision = require("./orb-vision.cjs");
+const voiceSynth = require("./voice-synth.cjs");
+const shellTelemetry = require("./shell-telemetry.cjs");
 
 const TOPBAR_HEIGHT = 30;
 const WINSTRIP_HEIGHT = 30;
@@ -93,66 +96,38 @@ function postJson(url, payload, headers = {}, timeoutMs = 18000) {
   });
 }
 
-async function readHostTelemetry() {
-  const tot = os.totalmem();
-  const free = os.freemem();
-  const used = Math.max(0, tot - free);
-  const snap = {
-    platform: process.platform,
-    hostname: os.hostname(),
-    cpus: os.cpus().length,
-    ramTotGb: (tot / (1024 ** 3)).toFixed(1),
-    ramUsedGb: (used / (1024 ** 3)).toFixed(1),
-    ramPct: tot ? Math.round((used / tot) * 100) : 0,
-    gpuName: "",
-    vramUsed: 0,
-    vramTot: 0,
-    gpuUtil: 0,
-    gpuTemp: 0,
-    awshOk: false,
-    procs: [],
-  };
+function readHostTelemetry(opts) {
+  return shellTelemetry.readHostTelemetry(opts);
+}
 
-  const nv = await runCmdAsync("nvidia-smi", [
-    "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
-    "--format=csv,noheader,nounits",
-  ], 1500);
-  if (nv) {
-    const cols = nv.split(/\r?\n/)[0].split(",").map((s) => s.trim());
-    if (cols.length >= 5) {
-      snap.gpuName = cols[0].replace(/^NVIDIA GeForce\s+/i, "");
-      snap.vramUsed = Math.round(Number(cols[1]) || 0);
-      snap.vramTot = Math.round(Number(cols[2]) || 0);
-      snap.gpuUtil = Math.round(Number(cols[3]) || 0);
-      snap.gpuTemp = Math.round(Number(cols[4]) || 0);
-    }
-  }
+const avatarPortraitDataCache = new Map();
 
-  // Check awsh daemon (:8362 on desktop or :10001 on awnix)
-  for (const url of ["http://127.0.0.1:8362/health", "http://127.0.0.1:10001/health"]) {
-    const r = await fetchJson(url, 500);
-    if (r && !r.error) { snap.awshOk = true; break; }
-  }
-
-  if (process.platform === "win32") {
-    const psOut = await runCmdAsync("powershell.exe", [
-      "-NoProfile", "-Command",
-      "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 12 Id,@{n='MB';e={[int]($_.WorkingSet64/1MB)}},ProcessName | ConvertTo-Json -Compress",
-    ], 2500);
+function findAvatarPortraitDataUrl(rootDir) {
+  const key = String(rootDir || "");
+  if (avatarPortraitDataCache.has(key)) return avatarPortraitDataCache.get(key);
+  const candidates = [
+    path.join(key, "characters", "aither-v2", "preview.png"),
+    path.join(os.homedir(), ".aither", "characters", "aither-v2", "preview.png"),
+    path.join(os.homedir(), ".aither", "characters", "aither", "preview.png"),
+    path.join(key, "characters", "aither", "preview.png"),
+    path.join(key, "build", "icon.png"),
+  ];
+  for (const c of candidates) {
     try {
-      const arr = JSON.parse(psOut);
-      snap.procs = (Array.isArray(arr) ? arr : [arr]).filter(Boolean).map((p) => ({
-        pid: p.Id, mb: p.MB, name: p.ProcessName,
-      }));
+      if (c && fs.existsSync(c)) {
+        const buf = fs.readFileSync(c);
+        if (buf && buf.length > 0) {
+          const ext = path.extname(c).toLowerCase();
+          const mime = (ext === ".jpg" || ext === ".jpeg") ? "image/jpeg" : (ext === ".webp" ? "image/webp" : "image/png");
+          const dataUrl = `data:${mime};base64,${buf.toString("base64")}`;
+          avatarPortraitDataCache.set(key, dataUrl);
+          return dataUrl;
+        }
+      }
     } catch { /* ignore */ }
-  } else {
-    const psOut = await runCmdAsync("ps", ["-eo", "pid,rss,comm", "--sort=-rss"], 1500);
-    snap.procs = psOut.split("\n").slice(1, 13).map((l) => {
-      const m = l.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
-      return m ? { pid: Number(m[1]), mb: Math.round(Number(m[2]) / 1024), name: m[3].slice(0, 22) } : null;
-    }).filter(Boolean);
   }
-  return snap;
+  avatarPortraitDataCache.set(key, "");
+  return "";
 }
 
 function findAvatarPortrait(rootDir) {
@@ -351,6 +326,17 @@ function writeJsonAtomic(filePath, data) {
   }
 }
 
+function detectAudioFormat(buf, declaredFormat = "") {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.alloc(0);
+  if (b.length >= 4 && b.subarray(0, 4).toString("ascii") === "RIFF") return "wav";
+  if (b.length >= 3 && b.subarray(0, 3).toString("ascii") === "ID3") return "mp3";
+  if (b.length >= 2 && b[0] === 0xff && (b[1] === 0xfb || b[1] === 0xf3 || b[1] === 0xf2 || (b[1] & 0xe0) === 0xe0)) return "mp3";
+  const fmt = String(declaredFormat || "").trim().toLowerCase();
+  if (fmt === "mp3" || fmt === "mpeg") return "mp3";
+  if (fmt === "wav" || fmt === "wave") return "wav";
+  return "wav";
+}
+
 function isLinuxZenLayout(cfg) {
   if (!cfg || typeof cfg !== "object") return false;
   const mode = typeof cfg.layout_mode === "string" ? cfg.layout_mode.trim().toLowerCase() : "";
@@ -391,7 +377,17 @@ function createEncasingShell({
   onReadContext = null,
   switchVirtualDesktop = null,
   newVirtualDesktop = null,
-  readTelemetry = readHostTelemetry,
+  getRecordingState = () => ({ recording: false, active: false, state: "idle" }),
+  stopRecording = () => ({ ok: false }),
+  pauseRecording = () => ({ ok: false }),
+  snoozeCard = null,
+  shouldAutoSpeak = () => true,
+  visionWatchToggle = null,
+  narrate = null,
+  readTelemetry = null,
+  spawnAudio = null,
+  resolveAwcopilotExtId = null,
+  winAppBar = null,
   platform = process.platform,
   statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
   themePath = path.join(os.homedir(), ".aither", "darkglass-theme.json"),
@@ -399,12 +395,23 @@ function createEncasingShell({
   watchDebounceMs = 50,
 } = {}) {
   const { BrowserWindow, WebContentsView, ipcMain, screen, shell, clipboard, Menu, globalShortcut } = electron || {};
-  const appBar = createWinAppBar();
+  const appBar = winAppBar || createWinAppBar({ platform });
+  const telemetryReader = typeof readTelemetry === "function" ? readTelemetry : () => shellTelemetry.readHostTelemetry();
+  const audioSpawner = typeof spawnAudio === "function" ? spawnAudio : spawn;
+  const listWindowsCached = (opts) => shellTelemetry.readWindowList(() => appBar.listWindows(), opts);
+  const activeDispatchCmds = new Set();
+  const snoozedCards = new Map();
+  const pruneSnoozedCards = (now = Date.now()) => {
+    for (const [k, exp] of snoozedCards.entries()) {
+      if (!Number.isFinite(exp) || exp <= now) snoozedCards.delete(k);
+    }
+  };
 
   let topWin = null;
   let winStripWin = null;
   let leftWin = null;
   let rightWin = null;
+  let rightWinMode = "";
   let rightDocked = true;
   let missionCtrlWin = null;
   const appWindows = new Map();
@@ -856,38 +863,92 @@ function createEncasingShell({
     }
   }
 
-  function fetchVoiceWav(text, timeoutMs = 3500) {
+  function playSynthWav(synth) {
     return new Promise((resolve) => {
-      try {
-        const body = Buffer.from(JSON.stringify({
-          model: "chatterbox",
-          voice: "aither",
-          input: text,
-          response_format: "wav",
-        }), "utf8");
-        const req = http.request({
-          hostname: "127.0.0.1",
-          port: 8084,
-          path: "/v1/audio/speech",
-          method: "POST",
-          timeout: timeoutMs,
-          headers: { "Content-Type": "application/json", "Content-Length": body.length },
-        }, (res) => {
-          if (res.statusCode !== 200) { res.resume(); resolve(null); return; }
-          const chunks = [];
-          res.on("data", (c) => chunks.push(c));
-          res.on("end", () => {
-            const buf = Buffer.concat(chunks);
-            resolve(buf.length > 44 ? buf : null);
-          });
-        });
-        req.on("timeout", () => { req.destroy(); resolve(null); });
-        req.on("error", () => resolve(null));
-        req.write(body);
-        req.end();
-      } catch {
-        resolve(null);
+      if (!synth || !synth.ok || !synth.audioBase64 || platform !== "win32") {
+        resolve(false);
+        return;
       }
+      try {
+        const buf = Buffer.from(synth.audioBase64, "base64");
+        if (!buf.length) {
+          resolve(false);
+          return;
+        }
+        const fmt = detectAudioFormat(buf, synth.format);
+        const audioPath = path.join(os.tmpdir(), `aither-read-${process.pid}-${Date.now()}.${fmt}`);
+        fs.writeFileSync(audioPath, buf);
+        const psCommand = fmt === "mp3"
+          ? [
+            "$ErrorActionPreference = 'Stop'",
+            "Add-Type -AssemblyName PresentationCore",
+            "$p = New-Object System.Windows.Media.MediaPlayer",
+            "try {",
+            "  $p.Open([uri]$env:AITHER_AUDIO)",
+            "  $deadline = (Get-Date).AddSeconds(6)",
+            "  while (-not $p.NaturalDuration.HasTimeSpan -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 30 }",
+            "  if (-not $p.NaturalDuration.HasTimeSpan) { throw 'Audio duration unavailable' }",
+            "  $dur = $p.NaturalDuration.TimeSpan",
+            "  $p.Play()",
+            "  $playDeadline = (Get-Date).AddSeconds([Math]::Min(180, [Math]::Ceiling($dur.TotalSeconds) + 4))",
+            "  while ($p.Position -lt $dur -and (Get-Date) -lt $playDeadline) { Start-Sleep -Milliseconds 60 }",
+            "} finally {",
+            "  try { $p.Close() } catch {}",
+            "  Remove-Item -LiteralPath $env:AITHER_AUDIO -ErrorAction SilentlyContinue",
+            "}",
+          ].join("; ")
+          : [
+            "$ErrorActionPreference = 'Stop'",
+            "$p = New-Object System.Media.SoundPlayer $env:AITHER_AUDIO",
+            "try { $p.PlaySync() } finally { Remove-Item -LiteralPath $env:AITHER_AUDIO -ErrorAction SilentlyContinue }",
+          ].join("; ");
+        const child = audioSpawner(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psCommand],
+          {
+            stdio: "ignore",
+            windowsHide: true,
+            env: { ...process.env, AITHER_AUDIO: audioPath },
+          },
+        );
+        readAloudProc = child;
+        let settled = false;
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          if (readAloudProc === child) readAloudProc = null;
+          try { if (fs.existsSync(audioPath)) fs.unlinkSync(audioPath); } catch { /* ignore */ }
+          resolve(Boolean(ok));
+        };
+        child.on("exit", (code) => finish(code === 0));
+        child.on("error", () => finish(false));
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  const narrationQueue = voiceSynth.createNarrationQueue({
+    synthesize: (text, opts = {}) => voiceSynth.synthesizeVoice(text, {
+      voice: opts.voice || voiceSynth.DEFAULT_VOICE,
+      timeoutMs: Math.max(voiceSynth.MIN_PRIMARY_TIMEOUT_MS, Number(opts.timeoutMs) || 35_000),
+      sapiFallback: opts.sapiFallback !== false,
+      ...opts,
+    }),
+    play: playSynthWav,
+  });
+
+  function enqueueBubbleNarration(text, opts = {}) {
+    if (typeof narrate === "function") {
+      try { return Promise.resolve(narrate(text, opts)); } catch { return Promise.resolve({ ok: false }); }
+    }
+    // In lightweight test mocks without an Electron app lifecycle, avoid live :8084 network calls.
+    if (!electron?.app || typeof electron.app.whenReady !== "function" || process.env.AWDESK_DISABLE_VOICE_SYNTH === "1") {
+      return Promise.resolve({ ok: false, skipped: true });
+    }
+    return narrationQueue.enqueue(text, {
+      voice: opts.voice || "chatterbox:aither",
+      sapiFallback: opts.sapiFallback !== false,
     });
   }
 
@@ -903,29 +964,15 @@ function createEncasingShell({
       return;
     }
     const clean = text.replace(/\s+/g, " ").slice(0, 2400);
-    showBubble("Reading aloud… (click Read again to stop)", 2400);
-    const wav = await fetchVoiceWav(clean, 3500);
-    if (wav && process.platform === "win32") {
-      try {
-        const wavPath = path.join(os.tmpdir(), `aither-read-${process.pid}-${Date.now()}.wav`);
-        fs.writeFileSync(wavPath, wav);
-        const child = spawn(
-          "powershell.exe",
-          [
-            "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
-            "$p = New-Object System.Media.SoundPlayer $env:AITHER_WAV; try { $p.PlaySync() } finally { Remove-Item -LiteralPath $env:AITHER_WAV -ErrorAction SilentlyContinue }",
-          ],
-          {
-            stdio: "ignore",
-            windowsHide: true,
-            env: { ...process.env, AITHER_WAV: wavPath },
-          },
-        );
-        readAloudProc = child;
-        child.on("exit", () => { if (readAloudProc === child) readAloudProc = null; });
-        child.on("error", () => { if (readAloudProc === child) readAloudProc = null; });
-        return;
-      } catch { /* fall through to SAPI */ }
+    showBubble("Reading aloud via Chatterbox… (click Read again to stop)", 2400);
+    const synth = await voiceSynth.synthesizeVoice(clean, {
+      voice: "chatterbox:aither",
+      timeoutMs: 35_000,
+      sapiFallback: false,
+    });
+    if (synth && synth.ok && synth.audioBase64 && platform === "win32") {
+      const played = await playSynthWav(synth);
+      if (played) return;
     }
     if (!speakViaSapi(clean)) {
       try { speakAloud(clean.slice(0, 320)); } catch { /* ignore */ }
@@ -1275,7 +1322,7 @@ function createEncasingShell({
       openExternalUrl(targetUrl);
     };
     if (process.platform === "win32" && appBar.isSupported()) {
-      void appBar.listWindows().then((wins) => {
+      void listWindowsCached().then((wins) => {
         const hit = matchRe && Array.isArray(wins) ? wins.find((w) => w && matchRe.test(String(w.title || ""))) : null;
         if (hit && hit.hwnd) void appBar.focusWindow(hit.hwnd);
         else launch(wins);
@@ -1584,7 +1631,7 @@ function createEncasingShell({
           path.join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe"),
         ].filter((p) => { try { return Boolean(p) && fs.existsSync(p); } catch { return false; } });
         if (appBar.isSupported()) {
-          void appBar.listWindows().then((wins) => {
+          void listWindowsCached().then((wins) => {
             const existing = Array.isArray(wins) ? wins.find((w) => w && /google chrome|chromium|brave/i.test(String(w.title || ""))) : null;
             if (existing && existing.hwnd) {
               void appBar.focusWindow(existing.hwnd);
@@ -1607,8 +1654,10 @@ function createEncasingShell({
       return;
     }
     if (cmd === "chat.open" || cmd === "spirit.aither" || cmd === "app.chat") {
-      // Owner 2026-12-07: consolidate Chat directly into awcopilot Chat tab — never spawn duplicate /embed/chat window.
-      void openRight("connect", { focusTab: "chat" });
+      // Owner 2026-12-07: consolidate Chat directly into awcopilot Chat tab — never spawn duplicate embed-chat window.
+      const focusTab = (arg && typeof arg === "object" && arg.focusTab) ? String(arg.focusTab) : "chat";
+      const prefill = (arg && typeof arg === "object" && arg.prefill) ? String(arg.prefill) : "";
+      void openRight("connect", { focusTab, prefill });
       return;
     }
     if (cmd === "app.messenger" || cmd === "messenger.open") {
@@ -1630,16 +1679,113 @@ function createEncasingShell({
       }
       return;
     }
+    if (cmd === "app.flamegraph") {
+      const launcher = loadUiLauncher("mission-control-desktop.cjs");
+      const fallbackUrl = "http://127.0.0.1:9446/brain#flame";
+      const opts = { width: 1420, height: 900, title: "Six Pillars · FlameGraph", key: "flamegraph" };
+      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
+        launcher.ensureMissionControlUrl({ route: "/brain#flame", fallbackUrl }).then((url) => {
+          openNativeAppWindow(url || fallbackUrl, /flame|brain|127\.0\.0\.1:9446/i, opts);
+        }).catch(() => {
+          openNativeAppWindow(fallbackUrl, /flame|brain/i, opts);
+        });
+      } else {
+        openNativeAppWindow(fallbackUrl, /flame|brain/i, opts);
+      }
+      return;
+    }
+    if (cmd === "app.neurons") {
+      const launcher = loadUiLauncher("mission-control-desktop.cjs");
+      const fallbackUrl = "http://127.0.0.1:9446/brain#neurons";
+      const opts = { width: 1400, height: 900, title: "Six Pillars · Neurons", key: "neurons" };
+      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
+        launcher.ensureMissionControlUrl({ route: "/brain#neurons", fallbackUrl }).then((url) => {
+          openNativeAppWindow(url || fallbackUrl, /neurons|brain|127\.0\.0\.1:9446/i, opts);
+        }).catch(() => {
+          openNativeAppWindow(fallbackUrl, /neurons|brain/i, opts);
+        });
+      } else {
+        openNativeAppWindow(fallbackUrl, /neurons|brain/i, opts);
+      }
+      return;
+    }
+    if (cmd === "app.tasks") {
+      const launcher = loadUiLauncher("mission-control-desktop.cjs");
+      const fallbackUrl = "http://127.0.0.1:9446/tasks";
+      const opts = { width: 1360, height: 880, title: "Mission Control · Tasks", key: "mc-tasks" };
+      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
+        launcher.ensureMissionControlUrl({ route: "/tasks", fallbackUrl }).then((url) => {
+          openNativeAppWindow(url || fallbackUrl, /tasks|127\.0\.0\.1:9446/i, opts);
+        }).catch(() => {
+          openNativeAppWindow(fallbackUrl, /tasks/i, opts);
+        });
+      } else {
+        openNativeAppWindow(fallbackUrl, /tasks/i, opts);
+      }
+      return;
+    }
+    if (cmd === "app.calendar.web") {
+      const launcher = loadUiLauncher("mission-control-desktop.cjs");
+      const fallbackUrl = "http://127.0.0.1:9446/calendar";
+      const opts = { width: 1320, height: 860, title: "Mission Control · Calendar", key: "mc-calendar" };
+      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
+        launcher.ensureMissionControlUrl({ route: "/calendar", fallbackUrl }).then((url) => {
+          openNativeAppWindow(url || fallbackUrl, /calendar|127\.0\.0\.1:9446/i, opts);
+        }).catch(() => {
+          openNativeAppWindow(fallbackUrl, /calendar/i, opts);
+        });
+      } else {
+        openNativeAppWindow(fallbackUrl, /calendar/i, opts);
+      }
+      return;
+    }
+    if (cmd === "brain.warm_kv" || cmd === "brain.compact" || cmd === "brain.prune_stale") {
+      const actionMap = {
+        "brain.warm_kv": "warm_kv",
+        "brain.compact": "compact_history",
+        "brain.prune_stale": "prune_stale",
+      };
+      const curateAction = actionMap[cmd];
+      const mcPort = Number(process.env.AWNIX_MC_PORT || 9446);
+      void postJson(`http://127.0.0.1:${mcPort}/api/cognitive/curate`, { action: curateAction }, {}, 6000)
+        .then((res) => {
+          const ok = res && res.ok !== false && !res.error;
+          const msg = String(res?.message || res?.summary || res?.status || (ok ? `Brain curate (${curateAction}) completed.` : `Brain curate (${curateAction}) failed.`));
+          showBubble(msg, 3500, { title: "Six Pillars Brain", source: "mission-control", category: "brain", persistent: false });
+        })
+        .catch((err) => {
+          showBubble(`Brain curate (${curateAction}) unavailable: ${String(err?.message || err || "offline")}`, 4000, {
+            title: "Six Pillars Brain",
+            source: "mission-control",
+            category: "brain",
+            persistent: false,
+          });
+        });
+      return;
+    }
+    if (cmd === "app.skills") {
+      openNativeAppWindow("https://app.aitherium.com/skills?embed=1&host=os", /skills/i, { width: 1360, height: 880, title: "AitherOS · Skills", key: "skills" });
+      return;
+    }
     if (cmd === "inbox.open" || cmd === "app.decisions") { openStandaloneApp("https://app.aitherium.com/decisions", /decisions|inbox.*aither/i, { width: 1120, height: 780 }); return; }
     if (cmd === "settings.open" || cmd === "app.profile") { openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 }); return; }
+    if (cmd === "shell.user-hub") {
+      openNativeAppWindow("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither|hub/i, { width: 1200, height: 820, title: "AitherOS · User Hub", key: "user-hub" });
+      return;
+    }
     if (cmd === "app.awsettings" && process.platform === "win32") {
       try {
         spawn("wt.exe", ["powershell.exe", "-NoExit", "-Command", "awsettings status; Write-Host ''; awsettings domains"], { detached: true, stdio: "ignore" }).unref();
         return;
       } catch { /* fall through */ }
     }
-    if ((cmd === "files.open" || cmd === "strata.open") && process.platform === "win32") {
+    if (cmd === "explorer.open" && process.platform === "win32") {
       try { require("./files-window.cjs").createFilesWindow(); return; } catch { /* fall through */ }
+    }
+    if (cmd === "terminal.pwsh" && process.platform === "win32") {
+      try { spawn("wt.exe", ["powershell.exe"], { detached: true, stdio: "ignore" }).unref(); return; } catch {
+        try { spawn("powershell.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+      }
     }
     if (cmd === "terminal.open" && process.platform === "win32") {
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
@@ -1674,11 +1820,11 @@ function createEncasingShell({
       }
       return;
     }
-    if (cmd === "app.strata") {
+    if (cmd === "app.strata" || cmd === "files.open" || cmd === "strata.open") {
       const launcher = loadUiLauncher("strata-desktop.cjs");
       const fallbackUrl = "https://app.aitherium.com/workspace/storage";
       const re = /strata|127\.0\.0\.1:9445|workspace\/storage/i;
-      const opts = { width: 1360, height: 880 };
+      const opts = { width: 1360, height: 880, title: "AitherStrata Files", key: "strata" };
       if (launcher && typeof launcher.ensureStrataUrl === "function") {
         launcher.ensureStrataUrl().then((url) => {
           openStandaloneApp(url || fallbackUrl, re, opts);
@@ -1692,7 +1838,7 @@ function createEncasingShell({
     }
     if (cmd === "app.agy") {
       if (process.platform === "win32" && appBar.isSupported()) {
-        void appBar.listWindows().then((wins) => {
+        void listWindowsCached().then((wins) => {
           const hit = Array.isArray(wins) ? wins.find((w) => w && /antigravity/i.test(String(w.title || ""))) : null;
           if (hit && hit.hwnd) void appBar.focusWindow(hit.hwnd);
           else toggleLauncher();
@@ -1755,6 +1901,10 @@ function createEncasingShell({
       openNativeAppWindow("https://app.aitherium.com/solo?app=eusyra", /eusyra/i, { width: 1360, height: 880, title: "Eusyra Studio", key: "eusyra" });
       return;
     }
+    if (cmd === "app.iris") {
+      openNativeAppWindow("https://app.aitherium.com/iris", /iris/i, { width: 1380, height: 880, title: "Iris Studio", key: "iris" });
+      return;
+    }
     if (cmd === "app.fusion") {
       openNativeAppWindow("https://app.aitherium.com/settings/fusion", /fusion|router/i, { width: 1320, height: 860, title: "Aither Fusion Center", key: "fusion" });
       return;
@@ -1798,6 +1948,79 @@ function createEncasingShell({
     if (cmd === "input.dictate-close") { closeDictate(); return; }
     if (cmd === "input.qwerty") { void toggleQwerty(); return; }
     if (cmd === "bubble.close") { closeBubble(); return; }
+    if (cmd === "bubble.snooze") {
+      const cid = (arg && typeof arg === "object" && arg.cardId) ? String(arg.cardId).trim() : "";
+      const mins = Math.max(1, Number(arg && typeof arg === "object" ? arg.minutes : 15) || 15);
+      const now = Date.now();
+      pruneSnoozedCards(now);
+      if (cid) {
+        snoozedCards.set(cid, now + mins * 60_000);
+        if (typeof snoozeCard === "function") {
+          try { void Promise.resolve(snoozeCard(cid, mins)).catch(() => {}); } catch { /* ignore */ }
+        }
+      }
+      closeBubble();
+      return;
+    }
+    if (cmd === "voice.speak") {
+      const text = typeof arg === "string" ? arg.trim() : String((arg && arg.text) || "").trim();
+      const voice = (arg && typeof arg === "object" && arg.voice) ? String(arg.voice) : "chatterbox:aither";
+      if (text) void enqueueBubbleNarration(text, { voice, sapiFallback: true });
+      return;
+    }
+    if (cmd === "open.url") {
+      const target = typeof arg === "string" ? arg.trim() : String((arg && arg.url) || "").trim();
+      if (/^https?:\/\//i.test(target)) openExternalUrl(target);
+      return;
+    }
+    if (cmd === "talk.toggle" || cmd === "voice.talk") {
+      if (!activeDispatchCmds.has("voice.talk")) {
+        activeDispatchCmds.add("voice.talk");
+        try { runCommand("voice.talk"); } catch { /* ignore */ }
+        finally { activeDispatchCmds.delete("voice.talk"); }
+      }
+      return;
+    }
+    if (cmd === "orb.ask-screen") {
+      if (!activeDispatchCmds.has("orb.ask-screen")) {
+        activeDispatchCmds.add("orb.ask-screen");
+        try { runCommand("orb.ask-screen"); } catch { /* ignore */ }
+        finally { activeDispatchCmds.delete("orb.ask-screen"); }
+      }
+      return;
+    }
+    if (cmd === "avatar.both") {
+      if (!activeDispatchCmds.has("display.mode.both")) {
+        activeDispatchCmds.add("display.mode.both");
+        try { runCommand("display.mode.both"); } catch { /* ignore */ }
+        finally { activeDispatchCmds.delete("display.mode.both"); }
+      }
+      return;
+    }
+    if (cmd === "record.stop") {
+      void Promise.resolve(stopRecording()).then(() => broadcastRecordingState()).catch(() => {});
+      return;
+    }
+    if (cmd === "record.pause") {
+      void Promise.resolve(pauseRecording()).then(() => broadcastRecordingState()).catch(() => {});
+      return;
+    }
+    if (cmd === "winstrip.compact") { return; }
+    if (cmd === "window.active.minimize") {
+      shellTelemetry.invalidateWindowList();
+      void (arg ? appBar.minimizeWindow(arg) : appBar.controlActiveWindow("minimize"));
+      return;
+    }
+    if (cmd === "window.active.maximize") {
+      shellTelemetry.invalidateWindowList();
+      void (arg ? appBar.maximizeWindow(arg) : appBar.controlActiveWindow("maximize"));
+      return;
+    }
+    if (cmd === "window.active.close") {
+      shellTelemetry.invalidateWindowList();
+      void (arg ? appBar.closeWindow(arg) : appBar.controlActiveWindow("close"));
+      return;
+    }
     if (cmd === "input.type" && typeof arg === "string") { void inputCtrl.injectText(arg); return; }
     if (cmd.startsWith("input.key.")) { void inputCtrl.sendKey(cmd.slice("input.key.".length)); return; }
     if (cmd.startsWith("input.layer.")) { void openHotbarOnLayer(cmd.slice("input.layer.".length)); return; }
@@ -1807,7 +2030,17 @@ function createEncasingShell({
       openNativeAppWindow(spiritMap[cmd], new RegExp(label, "i"), { width: 1340, height: 860, title: `AitherOS · ${label}`, key: cmd });
       return;
     }
+    if (activeDispatchCmds.has(cmd)) return;
+    activeDispatchCmds.add(cmd);
     try { runCommand(cmd); } catch { /* ignore */ }
+    finally { activeDispatchCmds.delete(cmd); }
+  }
+
+  function broadcastRecordingState() {
+    try {
+      const st = getRecordingState();
+      if (topWin && !topWin.isDestroyed()) topWin.webContents.send("aither-shell:recording-state", st);
+    } catch { /* ignore */ }
   }
 
   function wireIpc() {
@@ -1857,18 +2090,36 @@ function createEncasingShell({
       }
     });
 
-    ipcMain.handle("aither-shell:telemetry", () => readHostTelemetry());
+    ipcMain.handle("aither-shell:telemetry", () => telemetryReader());
     ipcMain.handle("aither-shell:volume", (_e, force) => readMasterVolume(Boolean(force)));
     ipcMain.handle("aither-shell:get-state", () => getState());
     ipcMain.handle("aither-shell:toggle-left-overlay", () => toggleLeftOverlay());
     ipcMain.handle("aither-shell:set-left-overlay", (_e, enabled) => setLeftOverlay(Boolean(enabled)));
-    let vdeskCache = { ts: 0, data: null };
-    const getVirtualDesktopsCached = async (force = false) => {
-      if (!force && vdeskCache.data && Date.now() - vdeskCache.ts < 1500) return vdeskCache.data;
-      const data = await readVirtualDesktopsWin32();
-      vdeskCache = { ts: Date.now(), data };
-      return data;
-    };
+    ipcMain.handle("aither-shell:recording-state", () => {
+      try { return getRecordingState(); } catch { return { recording: false, active: false, state: "idle" }; }
+    });
+    ipcMain.handle("aither-shell:recording-stop", async () => {
+      try {
+        const res = await Promise.resolve(stopRecording());
+        broadcastRecordingState();
+        return res;
+      } catch {
+        return { ok: false };
+      }
+    });
+    ipcMain.handle("aither-shell:user-hub", () => {
+      dispatchAction("shell.user-hub");
+      return { ok: true };
+    });
+    ipcMain.handle("aither-shell:vision-watch", () => {
+      if (typeof visionWatchToggle === "function") {
+        try { return visionWatchToggle(); } catch { /* fallback */ }
+      }
+      dispatchAction("orb.ask-screen");
+      return { ok: true };
+    });
+    const getVirtualDesktopsCached = (force = false) =>
+      shellTelemetry.readVirtualDesktops(readVirtualDesktopsWin32, { force });
     ipcMain.handle("aither-shell:virtual-desktops", (_e, force) => getVirtualDesktopsCached(Boolean(force)));
     ipcMain.handle("aither-shell:switch-desktop", async (_e, targetIdx) => {
       const target = Math.max(1, Number(targetIdx) || 1);
@@ -1885,6 +2136,7 @@ function createEncasingShell({
         await sendWinCtrlArrowWin32(delta > 0 ? "right" : "left", steps);
       }
       await new Promise((r) => setTimeout(r, Math.max(220, steps * 165 + 140)));
+      shellTelemetry.invalidateVirtualDesktops();
       return getVirtualDesktopsCached(true);
     });
     ipcMain.handle("aither-shell:new-desktop", async () => {
@@ -1894,6 +2146,7 @@ function createEncasingShell({
       } catch { sent = false; }
       if (!sent) await sendWinCtrlD();
       await new Promise((r) => setTimeout(r, 260));
+      shellTelemetry.invalidateVirtualDesktops();
       return getVirtualDesktopsCached(true);
     });
     const getDetectedWorkspaceHint = async () => {
@@ -1905,7 +2158,7 @@ function createEncasingShell({
         }
       } catch { /* ignore */ }
       try {
-        const wins = await appBar.listWindows();
+        const wins = await listWindowsCached();
         if (Array.isArray(wins) && wins.length) {
           return wins.slice(0, 6).map((w) => `${w.process || ""} ${w.title || ""}`).join(" ");
         }
@@ -2072,8 +2325,9 @@ function createEncasingShell({
     });
     ipcMain.handle("aither-shell:pulse", () => fetchJson("https://pulse.aitherium.com/status", 3500));
     ipcMain.handle("aither-shell:input-state", () => { try { return getInputState(); } catch { return { mouse_mode: "browse" }; } });
-    ipcMain.handle("aither-shell:list-windows", () => appBar.listWindows());
+    ipcMain.handle("aither-shell:list-windows", () => listWindowsCached());
     ipcMain.handle("aither-shell:focus-window", async (_e, hwnd) => {
+      shellTelemetry.invalidateWindowList();
       const clean = String(hwnd || "").replace(/[^0-9]/g, "");
       if (clean && BrowserWindow && typeof BrowserWindow.getAllWindows === "function") {
         for (const w of BrowserWindow.getAllWindows()) {
@@ -2091,7 +2345,28 @@ function createEncasingShell({
       }
       return appBar.focusWindow(hwnd);
     });
-    ipcMain.handle("aither-shell:close-window", (_e, hwnd) => appBar.closeWindow(hwnd));
+    ipcMain.handle("aither-shell:close-window", (_e, hwnd) => {
+      shellTelemetry.invalidateWindowList();
+      return appBar.closeWindow(hwnd);
+    });
+    ipcMain.handle("aither-shell:minimize-window", (_e, hwnd) => {
+      shellTelemetry.invalidateWindowList();
+      return appBar.minimizeWindow(hwnd);
+    });
+    ipcMain.handle("aither-shell:maximize-window", (_e, hwnd) => {
+      shellTelemetry.invalidateWindowList();
+      return appBar.maximizeWindow(hwnd);
+    });
+    ipcMain.handle("aither-shell:control-active-window", (_e, { action, hwnd } = {}) => {
+      shellTelemetry.invalidateWindowList();
+      const act = String(action || "").trim().toLowerCase();
+      if (hwnd) {
+        if (act === "minimize") return appBar.minimizeWindow(hwnd);
+        if (act === "maximize") return appBar.maximizeWindow(hwnd);
+        if (act === "close") return appBar.closeWindow(hwnd);
+      }
+      return appBar.controlActiveWindow(act);
+    });
     ipcMain.handle("aither-shell:app-window-ctl", (_e, { key, action } = {}) => {
       const entry = appWindows.get(String(key || ""));
       if (!entry || !entry.win || entry.win.isDestroyed()) return { ok: false };
@@ -2122,7 +2397,7 @@ function createEncasingShell({
     });
     ipcMain.handle("aither-shell:mc-snapshot", async () => {
       const [telem, pulse, exps] = await Promise.all([
-        Promise.resolve(readTelemetry()).catch(() => ({})),
+        Promise.resolve().then(() => telemetryReader()).catch(() => ({})),
         fetchJson("https://pulse.aitherium.com/status", 2800).catch(() => ({})),
         fetchLiveGenesisExpeditions(8).catch(() => []),
       ]);
@@ -2405,7 +2680,58 @@ function createEncasingShell({
         return true;
       } catch { return false; }
     });
-    ipcMain.handle("aither-shell:ask", async (_e, { prompt, speak } = {}) => {
+    ipcMain.handle("aither-shell:ask", async (_e, payload = {}) => {
+      const {
+        prompt = "",
+        speak = false,
+        imagePath = "",
+        screenshotPath = "",
+        image = "",
+        imageDataUrl: rawImageDataUrl = "",
+      } = (payload && typeof payload === "object" ? payload : {});
+      const imgFile = String(imagePath || screenshotPath || image || "").trim();
+      const inlineDataUrl = String(rawImageDataUrl || "").trim();
+      if (imgFile || /^data:image\//i.test(inlineDataUrl)) {
+        let reply = "";
+        try {
+          if (imgFile) {
+            const vis = await orbVision.askViaLocalBonsai(imgFile, String(prompt || "What is on this screen?"), { timeoutMs: 45_000 });
+            if (vis && vis.ok && vis.text) reply = String(vis.text).trim();
+            else {
+              const ladder = await orbVision.askVision(imgFile, String(prompt || "What is on this screen?"), { skipLocalBonsai: true });
+              if (ladder && ladder.ok && ladder.text) reply = String(ladder.text).trim();
+              else if (vis && vis.error) reply = `Vision unavailable: ${vis.error}`;
+            }
+          } else {
+            const data = await postJson(orbVision.localBonsaiUrl(), {
+              model: orbVision.visionModel() || "bonsai2.5-27b-5090",
+              max_tokens: 400,
+              temperature: 0.2,
+              chat_template_kwargs: { enable_thinking: false },
+              reasoning_budget: 0,
+              messages: [{
+                role: "user",
+                content: [
+                  { type: "text", text: String(prompt || "What is on this screen?") },
+                  { type: "image_url", image_url: { url: inlineDataUrl } },
+                ],
+              }],
+            }, { "X-Priority": "critical", "X-Caller-Priority": "0" }, 45_000);
+            const msg = data?.choices?.[0]?.message?.content;
+            if (msg) reply = String(msg).trim();
+          }
+        } catch (err) {
+          reply = `Vision unavailable: ${String(err?.message || err || "offline")}`;
+        }
+        if (!reply) reply = "Local vision endpoint offline (:8098 bonsai2.5-27b-5090).";
+        if (speak && reply && !reply.startsWith("Vision unavailable") && !reply.startsWith("Local vision")) {
+          const spoken = reply.slice(0, 320);
+          try { speakAloud(spoken); } catch { /* ignore */ }
+          try { showBubble(spoken); } catch { /* ignore */ }
+        }
+        return reply;
+      }
+
       let expContext = "";
       try {
         const live = await fetchLiveGenesisExpeditions(10);
@@ -2671,18 +2997,32 @@ function createEncasingShell({
     return "";
   }
 
-  function focusAwcopilotTab(wc, tabName) {
-    if (!wc || wc.isDestroyed() || !tabName) return;
-    const want = String(tabName).trim().toLowerCase();
+  function focusAwcopilotTab(wc, tabName, prefill = "") {
+    if (!wc || wc.isDestroyed() || (!tabName && !prefill)) return;
+    const want = String(tabName || "").trim().toLowerCase();
+    const prefillText = prefill ? String(prefill) : "";
     const js = `(function(){
       try {
         var want = ${JSON.stringify(want)};
-        var tabs = Array.from(document.querySelectorAll('[role="tab"], button.awc-tab, nav button'));
-        var hit = tabs.find(function(el){ return (el.textContent || '').trim().toLowerCase() === want; });
-        if (hit) hit.click();
+        var prefill = ${JSON.stringify(prefillText)};
+        if (want) {
+          var tabs = Array.from(document.querySelectorAll('[role="tab"], button.awc-tab, nav button'));
+          var hit = tabs.find(function(el){ return (el.textContent || '').trim().toLowerCase() === want; });
+          if (hit) hit.click();
+        }
         setTimeout(function(){
           var inp = document.querySelector('textarea, input[type="text"], [contenteditable="true"]');
-          if (inp && typeof inp.focus === 'function') inp.focus();
+          if (inp) {
+            if (prefill) {
+              if ('value' in inp) {
+                inp.value = prefill;
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+              } else {
+                inp.textContent = prefill;
+              }
+            }
+            if (typeof inp.focus === 'function') inp.focus();
+          }
         }, 80);
       } catch (e) {}
     })();`;
@@ -2692,26 +3032,63 @@ function createEncasingShell({
   async function openRight(tab = "connect", opts = {}) {
     if (linuxDelegate("awnix-shell-mode", [tab === "connect" ? "copilot" : tab])) return;
     const focusTab = opts && opts.focusTab ? String(opts.focusTab) : (tab === "chat" ? "chat" : "");
+    const prefill = opts && opts.prefill ? String(opts.prefill) : "";
     const useRealCopilot = (tab === "connect" || tab === "chat");
-    const extId = useRealCopilot ? await ensureAwcopilotExtension() : "";
+    const extId = useRealCopilot
+      ? (typeof resolveAwcopilotExtId === "function" ? String(await resolveAwcopilotExtId() || "") : await ensureAwcopilotExtension())
+      : "";
+    const desiredMode = (useRealCopilot && extId) ? "copilot" : "fallback";
+    const deliverFallbackTab = () => {
+      if (!rightWin || rightWin.isDestroyed()) return;
+      try { rightWin.webContents.send("aither-shell:tab", tab); } catch { /* ignore */ }
+      if (typeof rightWin.webContents.executeJavaScript === "function") {
+        const wantTab = JSON.stringify(String(tab || "system"));
+        const prefillJs = prefill
+          ? `var inp = document.querySelector('textarea, input[type="text"]'); if (inp) { inp.value = ${JSON.stringify(prefill)}; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.focus(); }`
+          : "";
+        const js = `(function(){try{var b=document.querySelector('.tab[data-tab='+${wantTab}+']');if(b)b.click();${prefillJs}}catch(e){}})();`;
+        try { void rightWin.webContents.executeJavaScript(js, true).catch(() => {}); } catch { /* ignore */ }
+      }
+    };
+    if (rightWin && !rightWin.isDestroyed() && rightWinMode && rightWinMode !== desiredMode) {
+      // Switching between extension sidepanel (awcopilot-preload) and local fallback drawer (encasing-shell-preload)
+      // requires recreating the BrowserWindow so the right preload bridge matches the loaded HTML.
+      if (appBar.isSupported()) {
+        try { await appBar.unregisterWindow(rightWin); } catch { /* ignore */ }
+      }
+      try { rightWin.destroy(); } catch { try { rightWin.close(); } catch { /* ignore */ } }
+      rightWin = null;
+      rightWinMode = "";
+    }
     if (rightWin && !rightWin.isDestroyed()) {
       rightWin.show();
       rightWin.focus();
-      if (useRealCopilot && extId) {
+      if (desiredMode === "copilot") {
         const target = `chrome-extension://${extId}/sidepanel.html`;
-        if (rightWin.webContents.getURL() !== target) {
-          if (focusTab) rightWin.webContents.once("did-finish-load", () => focusAwcopilotTab(rightWin.webContents, focusTab));
+        const curUrl = typeof rightWin.webContents.getURL === "function" ? String(rightWin.webContents.getURL() || "") : "";
+        if (curUrl !== target) {
+          if (focusTab || prefill) {
+            rightWin.webContents.once("did-finish-load", () => focusAwcopilotTab(rightWin?.webContents, focusTab || "chat", prefill));
+          }
           void rightWin.loadURL(target);
-        } else if (focusTab) {
-          focusAwcopilotTab(rightWin.webContents, focusTab);
+        } else if (focusTab || prefill) {
+          focusAwcopilotTab(rightWin.webContents, focusTab || "chat", prefill);
         }
       } else {
-        rightWin.webContents.send("aither-shell:tab", tab);
+        const curUrl = typeof rightWin.webContents.getURL === "function" ? String(rightWin.webContents.getURL() || "") : "";
+        const needsFallbackReload = curUrl.startsWith("chrome-extension://")
+          || (Boolean(curUrl) && !curUrl.includes("encasing-shell-right.html"));
+        if (needsFallbackReload) {
+          rightWin.webContents.once("did-finish-load", deliverFallbackTab);
+          void rightWin.loadFile(path.join(__dirname, "encasing-shell-right.html"));
+        } else {
+          deliverFallbackTab();
+        }
       }
       return;
     }
     wireIpc();
-    if (useRealCopilot && extId) {
+    if (desiredMode === "copilot") {
       // Pre-warm scoped awsh pairing token before sidepanel.html renders so Decisions/Agents never prompt "Pair with awsh"
       void ensureAwcopilotHarnessToken(extId).catch(() => {});
     }
@@ -2723,6 +3100,7 @@ function createEncasingShell({
     const height = Math.max(400, bottomY - topY);
     const rx = b.x + b.width - RIGHT_WIDTH;
     rightDocked = true;
+    rightWinMode = desiredMode;
     rightWin = new BrowserWindow({
       x: rx,
       y: topY,
@@ -2738,7 +3116,7 @@ function createEncasingShell({
       title: "AitherOS awcopilot",
       backgroundColor: "#07080B",
       webPreferences: {
-        preload: path.join(__dirname, useRealCopilot && extId ? "awcopilot-preload.cjs" : "encasing-shell-preload.cjs"),
+        preload: path.join(__dirname, desiredMode === "copilot" ? "awcopilot-preload.cjs" : "encasing-shell-preload.cjs"),
         contextIsolation: true,
         nodeIntegration: false,
       },
@@ -2760,24 +3138,22 @@ function createEncasingShell({
         }
       } catch { /* ignore */ }
     });
-    if (useRealCopilot && extId) {
+    if (desiredMode === "copilot") {
       rightWin.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https?:\/\//i.test(String(url || ""))) openExternalUrl(url);
         return { action: "deny" };
       });
-      if (focusTab) {
+      if (focusTab || prefill) {
         rightWin.webContents.once("did-finish-load", () => {
-          setTimeout(() => focusAwcopilotTab(rightWin?.webContents, focusTab), 180);
+          setTimeout(() => focusAwcopilotTab(rightWin?.webContents, focusTab || "chat", prefill), 180);
         });
       }
       void rightWin.loadURL(`chrome-extension://${extId}/sidepanel.html`);
     } else {
+      rightWin.webContents.once("did-finish-load", deliverFallbackTab);
       rightWin.loadFile(path.join(__dirname, "encasing-shell-right.html"));
-      rightWin.webContents.once("did-finish-load", () => {
-        rightWin?.webContents.send("aither-shell:tab", tab);
-      });
     }
-    rightWin.on("closed", () => { rightWin = null; });
+    rightWin.on("closed", () => { rightWin = null; rightWinMode = ""; });
     if (appBar.isSupported()) {
       const rightPhys = toPhysicalRect(rightWin, { x: rx, y: topY, width: RIGHT_WIDTH, height }, disp);
       await appBar.registerWindow(rightWin, {
@@ -2793,6 +3169,7 @@ function createEncasingShell({
       await appBar.unregisterWindow(rightWin);
       rightWin.close();
       rightWin = null;
+      rightWinMode = "";
     }
   }
 
@@ -2919,9 +3296,11 @@ function createEncasingShell({
       schedulePinSettle();
     }
     // Pre-warm installed Windows apps cache asynchronously so Super Launcher returns Steam/Discord/etc. in 0ms
-    setTimeout(() => { void listInstalledApps(false); }, 1500);
+    const appsWarmT = setTimeout(() => { void listInstalledApps(false); }, 1500);
+    if (appsWarmT.unref) appsWarmT.unref();
     // Pre-warm hidden Radial Constellation & Stratagem Caller HUD so Alt+Space / Alt+Shift+Space open in <16ms
-    setTimeout(() => { prewarmRadial(); prewarmStratagem(); }, 800);
+    const radialWarmT = setTimeout(() => { prewarmRadial(); prewarmStratagem(); }, 800);
+    if (radialWarmT.unref) radialWarmT.unref();
     registerStratagemShortcuts();
     notifyState();
     return getState();
@@ -2957,7 +3336,7 @@ function createEncasingShell({
       const now = Date.now();
       if (autoHideLeft && leftWin && !leftWin.isDestroyed()) {
         const band = railVerticalBand(disp);
-        const inVertBand = pt.y >= band.top && pt.y <= b.y + b.height - HOTBAR_HEIGHT;
+        const inVertBand = pt.y >= band.top && pt.y <= band.top + band.height;
         const onLeftEdge = pt.x <= b.x + 6 && inVertBand;
         const insideLeft = pt.x >= b.x && pt.x <= b.x + LEFT_WIDTH + 18 && inVertBand;
         if (onLeftEdge) {
@@ -2982,13 +3361,16 @@ function createEncasingShell({
         }
       }
       if (autoHideRight && rightWin && !rightWin.isDestroyed()) {
+        const band = railVerticalBand(disp);
+        const topY = b.y + TOPBAR_HEIGHT + WINSTRIP_HEIGHT;
+        const height = Math.max(400, (band.top + band.height) - topY);
         const rightEdge = b.x + b.width;
-        const insideRight = pt.x >= rightEdge - RIGHT_WIDTH - 18 && pt.x <= rightEdge && pt.y >= wa.y && pt.y <= wa.y + wa.height;
-        if (pt.x >= rightEdge - 6) {
+        const insideRight = pt.x >= rightEdge - RIGHT_WIDTH - 18 && pt.x <= rightEdge && pt.y >= topY && pt.y <= topY + height;
+        if (pt.x >= rightEdge - 6 && pt.y >= topY && pt.y <= topY + height) {
           rightHideAt = 0;
           if (!rightHovered || !rightWin.isVisible()) {
             rightHovered = true;
-            rightWin.setBounds({ x: rightEdge - RIGHT_WIDTH, y: wa.y, width: RIGHT_WIDTH, height: wa.height });
+            rightWin.setBounds({ x: rightEdge - RIGHT_WIDTH, y: topY, width: RIGHT_WIDTH, height });
             rightWin.setAlwaysOnTop(true, "screen-saver");
             rightWin.webContents.send("aither-shell:tab", "__right_max");
             rightWin.showInactive?.();
@@ -3116,7 +3498,9 @@ function createEncasingShell({
     rightHideAt = 0;
     if (rightWin && !rightWin.isDestroyed()) {
       const disp = screen.getPrimaryDisplay();
-      const wa = disp.workArea;
+      const band = railVerticalBand(disp);
+      const topY = disp.bounds.y + TOPBAR_HEIGHT + WINSTRIP_HEIGHT;
+      const height = Math.max(400, (band.top + band.height) - topY);
       const rightEdge = disp.bounds.x + disp.bounds.width;
       if (autoHideRight) {
         if (appBar.isSupported()) {
@@ -3126,7 +3510,7 @@ function createEncasingShell({
         rightWin.hide();
         ensureHoverWatcher();
       } else {
-        const dipRect = { x: rightEdge - RIGHT_WIDTH, y: wa.y, width: RIGHT_WIDTH, height: wa.height };
+        const dipRect = { x: rightEdge - RIGHT_WIDTH, y: topY, width: RIGHT_WIDTH, height };
         rightWin.setBounds(dipRect);
         rightWin.webContents.send("aither-shell:tab", "__right_max");
         rightWin.show();
@@ -3243,7 +3627,7 @@ function createEncasingShell({
     if (Date.now() - lastGpuAt < 5000 && lastGpuLabel) return;
     if (gpuRefreshPending) return;
     gpuRefreshPending = Promise.resolve()
-      .then(() => readTelemetry())
+      .then(() => telemetryReader())
       .then((telem) => {
         if (!telem) return;
         const label = telem.vramTot
@@ -3309,18 +3693,13 @@ function createEncasingShell({
     leftMinimized = !leftMinimized;
     const w = leftMinimized ? LEFT_MINI_WIDTH : LEFT_WIDTH;
     const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea;
-    const sf = disp.scaleFactor || 1;
-    leftWin.setBounds({ x: wa.x, y: wa.y, width: w, height: wa.height });
+    const band = railVerticalBand(disp);
+    const dipRect = { x: disp.bounds.x, y: band.top, width: w, height: band.height };
+    leftWin.setBounds(dipRect);
     leftWin.webContents.send("aither-shell:tab", leftMinimized ? "__left_min" : "__left_max");
     if (appBar.isSupported()) {
-      await appBar.registerWindow(leftWin, {
-        edge: ABE_LEFT,
-        left: Math.round(wa.x * sf),
-        top: Math.round(wa.y * sf),
-        right: Math.round((wa.x + w) * sf),
-        bottom: Math.round((wa.y + wa.height) * sf),
-      });
+      const phys = toPhysicalRect(leftWin, dipRect, disp);
+      await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
       await appBar.refitWindows();
     }
   }
@@ -3515,22 +3894,36 @@ function createEncasingShell({
     const rawText = typeof text === "string" ? text : (text && typeof text === "object" ? String(text.text || "") : "");
     const cleanText = rawText.trim();
     if (!cleanText || !BrowserWindow || !screen) return;
-    wireIpc();
-    clearBubbleAutoClose();
     const m = meta && typeof meta === "object" ? meta : (text && typeof text === "object" ? text : {});
     const options = Array.isArray(m.options) ? m.options.slice(0, 6) : [];
     const facts = Array.isArray(m.facts) ? m.facts.slice(0, 8) : [];
     const links = Array.isArray(m.links) ? m.links.slice(0, 4) : [];
     const cardId = String(m.cardId || m.card_id || "").trim();
+    const now = Date.now();
+    pruneSnoozedCards(now);
+    if (cardId && m.force !== true && snoozedCards.has(cardId) && snoozedCards.get(cardId) > now) {
+      return { ok: true, snoozed: true, cardId };
+    }
+    wireIpc();
+    clearBubbleAutoClose();
     const txt = cleanText;
     const persistent = m.persistent !== undefined
       ? Boolean(m.persistent)
       : Boolean(cardId || options.length > 0 || m.kind === "decision_card" || txt.includes("?"));
+    const portraitDataUrl = String(m.portraitDataUrl || m.portrait || "").trim() || findAvatarPortraitDataUrl(rootDir);
+    const priority = String(m.priority || (cardId ? "high" : "normal")).trim().toLowerCase();
+    const importance = m.importance !== undefined ? m.importance : (cardId ? "high" : "normal");
+    const category = String(m.category || m.kind || (cardId ? "decision" : "notice")).trim();
+    const threadUrl = String(m.threadUrl || m.thread_url || (links[0]?.url || "")).trim();
+    const voice = String(m.voice || voiceSynth.DEFAULT_VOICE || "chatterbox:aither").trim();
     const payload = {
       text: txt,
       durationMs: Number(durationMs) || 0,
       agent: String(m.agent || "aither").trim().toLowerCase() || "aither",
       source: String(m.source || (cardId ? "decision-card" : "awdesk")).trim(),
+      category,
+      priority,
+      importance,
       host: String(m.host || os.hostname() || "local").trim(),
       cardId,
       title: String(m.title || "").trim(),
@@ -3538,8 +3931,21 @@ function createEncasingShell({
       facts,
       options,
       links,
+      threadUrl,
+      portraitDataUrl,
+      voice,
       persistent,
     };
+    const isActionableVoice = Boolean(m.autoSpeak || cardId || options.length > 0 || m.kind === "decision_card" || priority === "high" || priority === "critical");
+    if (isActionableVoice && m.sounds !== false && m.autoSpeak !== false && shouldAutoSpeak()) {
+      const spokenText = payload.summary || payload.title || txt;
+      enqueueBubbleNarration(spokenText, {
+        voice,
+        agent: payload.agent,
+        kind: category,
+        priority,
+      });
+    }
     const armFallbackClose = () => {
       if (persistent) return;
       const fallbackMs = Math.max(16000, (Number(durationMs) || 0) + 15000);
@@ -3563,9 +3969,10 @@ function createEncasingShell({
       return;
     }
     const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea;
+    const wa = disp.workArea || disp.bounds;
+    const band = railVerticalBand(disp);
     const x = wa.x + wa.width - Math.max(BUBBLE_WIDTH, 430) - 20;
-    const y = wa.y + 18;
+    const y = Math.max(wa.y + 18, band.top + 12);
     bubbleWin = new BrowserWindow({
       x,
       y,
@@ -3589,13 +3996,13 @@ function createEncasingShell({
       },
     });
     bubbleWin.setAlwaysOnTop(true, "screen-saver");
-    bubbleWin.loadFile(path.join(__dirname, "encasing-shell-bubble.html"));
     bubbleWin.webContents.once("did-finish-load", () => {
       if (!bubbleWin || bubbleWin.isDestroyed()) return;
       bubbleWin.webContents.send("aither-shell:bubble", payload);
       bubbleWin.showInactive?.();
       armFallbackClose();
     });
+    bubbleWin.loadFile(path.join(__dirname, "encasing-shell-bubble.html"));
     bubbleWin.on("closed", () => { clearBubbleAutoClose(); bubbleWin = null; });
   }
 
@@ -3870,6 +4277,8 @@ function createEncasingShell({
     closeCalendar();
     stopReadAloud();
     stopThemeWatcher();
+    if (pinTimer) { clearInterval(pinTimer); pinTimer = null; }
+    if (hoverTimer) { clearInterval(hoverTimer); hoverTimer = null; }
     unregisterStratagemShortcuts();
     if (stratagemWin && !stratagemWin.isDestroyed()) {
       stratagemWin.close();
@@ -3892,14 +4301,15 @@ function createEncasingShell({
   }
 
   function notifyVirtualDesktopsChanged() {
-    vdeskCache = { ts: 0, data: null };
-    setTimeout(() => {
-      void readVirtualDesktopsWin32().then((vd) => {
+    shellTelemetry.invalidateVirtualDesktops();
+    const vdTimer = setTimeout(() => {
+      void shellTelemetry.readVirtualDesktops(readVirtualDesktopsWin32, { force: true }).then((vd) => {
         if (topWin && !topWin.isDestroyed()) {
           try { topWin.webContents.send("aither-shell:virtual-desktops-changed", vd); } catch { /* ignore */ }
         }
       }).catch(() => {});
     }, 180);
+    if (vdTimer.unref) vdTimer.unref();
   }
 
   return {
@@ -3943,6 +4353,7 @@ function createEncasingShell({
     closeLauncher,
     toggleCalendar,
     closeCalendar,
+    playSynthWav,
     shutdown,
     getTheme: loadSavedTheme,
     setTheme,
@@ -3954,7 +4365,6 @@ function createEncasingShell({
 }
 
 const SPIRIT_URLS = Object.freeze({
-  "spirit.aither": "https://app.aitherium.com/embed/chat?embed=1",
   "spirit.atlas": "https://app.aitherium.com/solo?app=atlas-pm",
   "spirit.demiurge": "https://app.aitherium.com/solo?app=demi",
   "spirit.lyra": "https://app.aitherium.com/solo?app=lyra",
@@ -3962,6 +4372,16 @@ const SPIRIT_URLS = Object.freeze({
   "spirit.vera": "https://app.aitherium.com/solo?app=vera",
   "spirit.saga": "https://app.aitherium.com/solo?app=saga",
   "spirit.hera": "https://app.aitherium.com/solo?app=hera",
+  "spirit.athena": "https://app.aitherium.com/solo?app=athena",
+  "spirit.apollo": "https://app.aitherium.com/solo?app=apollo",
+  "spirit.chaos": "https://app.aitherium.com/solo?app=chaos",
+  "spirit.prometheus": "https://app.aitherium.com/solo?app=prometheus",
+  "spirit.genesis": "https://app.aitherium.com/solo?app=genesis",
+  "spirit.scribe": "https://app.aitherium.com/solo?app=scribe",
+  "spirit.terra": "https://app.aitherium.com/solo?app=terra",
+  "spirit.ignis": "https://app.aitherium.com/solo?app=ignis",
+  "spirit.hydra": "https://app.aitherium.com/solo?app=hydra",
+  "spirit.aeros": "https://app.aitherium.com/solo?app=aeros",
 });
 
 function shapeGenesisExpeditions(rawList) {
@@ -4277,6 +4697,8 @@ module.exports = {
   findLinuxBinary,
   loadStratagems,
   shapeGenesisExpeditions,
+  findAvatarPortraitDataUrl,
+  detectAudioFormat,
   readHostTelemetry,
   createEncasingShell,
 };

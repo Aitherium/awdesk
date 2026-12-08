@@ -41,6 +41,7 @@ const { internalCaOptions } = require("./internal-ca.cjs");
 
 const DEFAULT_BASE = "https://127.0.0.1:8084";
 const DIRECT_TIMEOUT_MS = 90000;
+const LOCAL_BONSAI_TIMEOUT_MS = 45000;
 
 function baseUrl() {
   return String(process.env.AWDESK_ORB_VISION_URL || DEFAULT_BASE).replace(/\/+$/, "");
@@ -232,6 +233,14 @@ async function askDirect(imagePath, question, opts = {}) {
  * screenshot is downscaled to ~1024 px JPEG (a 4K PNG is ~10x the tokens).
  */
 const SCHEDULER_TIMEOUT_MS = 90000;
+function localBonsaiUrl() {
+  const raw = String(
+    process.env.AWDESK_LOCAL_BONSAI_URL
+    || process.env.AWDESK_VISION_URL
+    || "http://127.0.0.1:8098/v1/chat/completions",
+  ).trim().replace(/\/+$/, "");
+  return /\/v1\/chat\/completions$/i.test(raw) ? raw : `${raw}/v1/chat/completions`;
+}
 function schedulerUrl() {
   return String(process.env.AITHER_MICROSCHEDULER_URL || "https://127.0.0.1:8150").replace(/\/+$/, "");
 }
@@ -246,18 +255,18 @@ function visionModel() {
  *  opened a second request that neither answered nor errored: a lone call to
  *  that name hung past 100 s, so when the 5090 lane was busy or cold the ladder
  *  waited out the scheduler timeout on a lane that could never answer. The
- *  default is the one lane the platform actually serves; a second name is opt-in
- *  and only worth setting when a real second lane exists. */
+ *  default is the one lane the platform actually serves (`bonsai2.5-27b-5090`);
+ *  a second name is opt-in and only worth setting when a real second lane exists. */
 function visionModels() {
-  const raw = String(process.env.AWDESK_VISION_MODEL || "bonsai2-27b-5090");
+  const raw = String(process.env.AWDESK_VISION_MODEL || "bonsai2.5-27b-5090");
   const list = raw.split(",").map((m) => m.trim()).filter(Boolean);
-  return list.length ? list : ["bonsai2-27b-5090"];
+  return list.length ? list : ["bonsai2.5-27b-5090"];
 }
-function imageDataUrl(imagePath, maxWidth = 1024) {
+function imageDataUrl(imagePath, maxWidth = 1024, opts = {}) {
   try {
-    const { nativeImage } = require("electron");
-    if (nativeImage && typeof nativeImage.createFromPath === "function") {
-      const img = nativeImage.createFromPath(imagePath);
+    const nativeImg = opts.nativeImage || require("electron").nativeImage;
+    if (nativeImg && typeof nativeImg.createFromPath === "function") {
+      const img = nativeImg.createFromPath(imagePath);
       if (img && !img.isEmpty()) {
         const size = img.getSize();
         // Already downscaled to the model's edge by captureRect: send its bytes.
@@ -300,6 +309,54 @@ function postJson(url, payload, timeoutMs, signal) {
     req.end();
   });
 }
+/**
+ * Door 0 — local multimodal Bonsai (`http://127.0.0.1:8098/v1/chat/completions`,
+ * `bonsai2.5-27b-5090`) with 4K->1024px JPEG downscaling via `imageDataUrl`.
+ * Measured ~5.5s on DESKTOP-EG38V5F vs ~28s through MicroScheduler.
+ */
+async function askViaLocalBonsai(imagePath, question, opts = {}) {
+  const post = opts.postJson || postJson;
+  const timeoutMs = Number(opts.localBonsaiTimeoutMs) > 0
+    ? Number(opts.localBonsaiTimeoutMs)
+    : (Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : LOCAL_BONSAI_TIMEOUT_MS);
+  try {
+    const dataUrl = imageDataUrl(imagePath, 1024, opts);
+    const model = opts.model
+      || (process.env.AWDESK_VISION_MODEL ? String(process.env.AWDESK_VISION_MODEL).split(",")[0].trim() : "")
+      || "bonsai2.5-27b-5090";
+    const payload = {
+      model,
+      max_tokens: Number(opts.maxTokens) > 0 ? Number(opts.maxTokens) : 400,
+      temperature: 0.2,
+      chat_template_kwargs: { enable_thinking: false },
+      reasoning_budget: 0,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: String(question || "What is on this screen?") },
+          { type: "image_url", image_url: { url: dataUrl } },
+        ],
+      }],
+    };
+    const res = await post(localBonsaiUrl(), payload, timeoutMs, opts.signal);
+    if (res.status !== 200) {
+      return { ok: false, via: "localBonsai", error: `Local Bonsai answered ${res.status}` };
+    }
+    const doc = JSON.parse(res.body || "{}");
+    const text = String(((doc.choices || [])[0] || {}).message?.content || "").trim();
+    if (!text) return { ok: false, via: "localBonsai", error: "Local Bonsai answered with no text" };
+    return {
+      ok: true,
+      via: "localBonsai",
+      text,
+      provider: doc.model || payload.model,
+      model: doc.model || payload.model,
+    };
+  } catch (error) {
+    return { ok: false, via: "localBonsai", error: String((error && error.message) || error) };
+  }
+}
+
 async function askViaScheduler(imagePath, question, opts = {}) {
   if (!opts.model) {
     const models = visionModels();
@@ -333,16 +390,16 @@ async function askViaScheduler(imagePath, question, opts = {}) {
       source: "chat:desk-spirit",
       messages: [{ role: "user", content: [
         { type: "text", text: String(question || "What is on this screen?") },
-        { type: "image_url", image_url: { url: imageDataUrl(imagePath) } },
+        { type: "image_url", image_url: { url: imageDataUrl(imagePath, 1024, opts) } },
       ] }],
     };
     const res = await post(`${schedulerUrl()}/v1/chat/completions`, payload, opts.schedulerTimeoutMs || SCHEDULER_TIMEOUT_MS, opts.signal);
     if (res.status !== 200) {
       // If the primary 27B lane is transiently 502/503 (loading/busy), fall back once
-      // to the lightweight local 4B vision lane when no explicit model override was set.
+      // to an explicitly configured fallback lane when no explicit model override was set.
       if (!opts.model && !opts._triedFallback && (res.status === 502 || res.status === 503)) {
         const primary = String(payload.model || "");
-        const fallbackModel = String(process.env.AWDESK_VISION_FALLBACK_MODEL || "bonsai-4b-5090").trim();
+        const fallbackModel = String(process.env.AWDESK_VISION_FALLBACK_MODEL || "").trim();
         if (fallbackModel && fallbackModel !== primary) {
           const fb = await askViaScheduler(imagePath, question, {
             ...opts, model: fallbackModel, _triedFallback: true,
@@ -363,6 +420,11 @@ async function askViaScheduler(imagePath, question, opts = {}) {
 
 async function askVision(imagePath, question, opts = {}) {
   const attempts = [];
+  if (!opts.skipLocalBonsai && !opts.skipScheduler) {
+    const lb = await askViaLocalBonsai(imagePath, question, opts);
+    attempts.push({ via: "localBonsai", ok: lb.ok, error: lb.ok ? null : lb.error });
+    if (lb.ok) return { ...lb, attempts };
+  }
   if (!opts.skipScheduler) {
     const m = await askViaScheduler(imagePath, question, opts);
     attempts.push({ via: "scheduler", ok: m.ok, error: m.ok ? null : m.error });
@@ -393,8 +455,9 @@ async function askVision(imagePath, question, opts = {}) {
 }
 
 module.exports = {
-  DEFAULT_BASE, DIRECT_TIMEOUT_MS,
-  SCHEDULER_TIMEOUT_MS, schedulerUrl, visionModel, visionModels, askViaScheduler,
+  DEFAULT_BASE, DIRECT_TIMEOUT_MS, LOCAL_BONSAI_TIMEOUT_MS,
+  SCHEDULER_TIMEOUT_MS, localBonsaiUrl, schedulerUrl, visionModel, visionModels,
+  imageDataUrl, askViaLocalBonsai, askViaScheduler,
   baseUrl, stageForGateway, cleanupStaged, askViaGateway, askDirect, askVision,
-  multipartBody, parseAnswer, postMultipart, mimeFor,
+  multipartBody, parseAnswer, postMultipart, postJson, mimeFor,
 };

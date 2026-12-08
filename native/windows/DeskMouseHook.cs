@@ -112,6 +112,7 @@ internal static class DeskMouseHook
     private static volatile string _superAction = "palette";
     private static volatile string _superSpaceAction = "palette";
     private static volatile string _altSpaceAction = "radial";
+    private static volatile string _m4WheelMode = "hotbar";
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
@@ -490,25 +491,45 @@ internal static class DeskMouseHook
         catch { return false; }
     }
 
+    private static string Classify8WayDir(int dx, int dy)
+    {
+        double ang = Math.Atan2(dy, dx) * (180.0 / Math.PI); // -180..180; 0=right, 90=down, -90=up
+        if (ang >= -22.5 && ang <= 22.5) return "right";
+        if (ang > 22.5 && ang < 67.5) return "dr";
+        if (ang >= 67.5 && ang <= 112.5) return "down";
+        if (ang > 112.5 && ang < 157.5) return "dl";
+        if (ang >= 157.5 || ang <= -157.5) return "left";
+        if (ang > -157.5 && ang < -112.5) return "ul";
+        if (ang >= -112.5 && ang <= -67.5) return "up";
+        return "ur";
+    }
+
     private static void FireThumbGesture(int fingers, bool sup, string dir)
     {
         string prefix = sup ? "super_" : "";
         string gest = prefix + fingers + "f_" + dir;
+        bool handled = false;
         if (!sup && fingers == 3)
         {
             // Never auto-spawn new virtual desktops on swipe right (owner 2026-12-07: caused 8 stray desktops).
-            if (dir == "right") EnqueueInput(() => { SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_RIGHT); Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}"); });
-            else if (dir == "left") EnqueueInput(() => { SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_LEFT); Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}"); });
-            else if (dir == "up") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_UP));
-            else if (dir == "down") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN));
+            if (dir == "right") { handled = true; EnqueueInput(() => { SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_RIGHT); Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}"); }); }
+            else if (dir == "left") { handled = true; EnqueueInput(() => { SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_LEFT); Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}"); }); }
+            else if (dir == "up") { handled = true; EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_UP)); }
+            else if (dir == "down") { handled = true; EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN)); }
         }
         else if (sup && fingers == 3)
         {
-            if (dir == "left") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_LEFT));
-            else if (dir == "right") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_RIGHT));
-            else if (dir == "down") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN));
+            if (dir == "left") { handled = true; EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_LEFT)); }
+            else if (dir == "right") { handled = true; EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_RIGHT)); }
+            else if (dir == "down") { handled = true; EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN)); }
         }
-        Emit("{\"type\":\"hand\",\"gesture\":\"" + gest + "\"}");
+        else if (!sup && fingers == 4)
+        {
+            // Win11 Build 26300 has no Win+Ctrl+Alt+Left/Right; snap 4f_ul/4f_ur natively and emit 4f_* cleanly for main.cjs.
+            if (dir == "ul") { handled = true; EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_LEFT)); }
+            else if (dir == "ur") { handled = true; EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_RIGHT)); }
+        }
+        Emit("{\"type\":\"hand\",\"gesture\":\"" + gest + "\"" + (handled ? ",\"handled\":true" : "") + "}");
     }
 
     // ------------------------------------------------------------------------
@@ -828,17 +849,14 @@ internal static class DeskMouseHook
                 {
                     int dx = info.pt.X - _x2Start.X;
                     int dy = info.pt.Y - _x2Start.Y;
-                    int adx = Math.Abs(dx);
-                    int ady = Math.Abs(dy);
-                    if (adx >= SWIPE_THRESHOLD && adx * 10 >= ady * 14)
+                    long distSq = (long)dx * dx + (long)dy * dy;
+                    if (distSq >= (long)SWIPE_THRESHOLD * SWIPE_THRESHOLD)
                     {
                         _x2Fired = true;
-                        FireThumbGesture(4, _x2Super, dx > 0 ? "right" : "left");
-                    }
-                    else if (ady >= SWIPE_THRESHOLD && ady * 10 >= adx * 14)
-                    {
-                        _x2Fired = true;
-                        FireThumbGesture(4, _x2Super, dy < 0 ? "up" : "down");
+                        string dir = _x2Super
+                            ? (Math.Abs(dx) >= Math.Abs(dy) ? (dx > 0 ? "right" : "left") : (dy < 0 ? "up" : "down"))
+                            : Classify8WayDir(dx, dy);
+                        FireThumbGesture(4, _x2Super, dir);
                     }
                 }
                 else if (_superDragKind > 0 && _superDragHwnd != IntPtr.Zero)
@@ -889,8 +907,16 @@ internal static class DeskMouseHook
                     if (_x1Down && !_m4m5Chorded)
                     {
                         _x1Fired = true;
-                        if (delta < 0) EnqueueInput(() => SendKeyCombo(VK_MENU, VK_TAB));
-                        else EnqueueInput(() => SendKeyCombo(VK_MENU, VK_SHIFT_U, VK_TAB));
+                        if (_m4WheelMode == "hotbar")
+                        {
+                            int dir = delta > 0 ? 1 : -1;
+                            Emit("{\"type\":\"gesture\",\"gesture\":\"3f_wheel\",\"delta\":" + dir + "}");
+                        }
+                        else
+                        {
+                            if (delta < 0) EnqueueInput(() => SendKeyCombo(VK_MENU, VK_TAB));
+                            else EnqueueInput(() => SendKeyCombo(VK_MENU, VK_SHIFT_U, VK_TAB));
+                        }
                         return (IntPtr)1;
                     }
                     if (_x2Down && !_m4m5Chorded)
@@ -910,8 +936,8 @@ internal static class DeskMouseHook
                     if (winHeld)
                     {
                         _winChorded = true; SendMaskKeySync();
-                        if (delta > 0) EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_LEFT));
-                        else EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_CONTROL, VK_RIGHT));
+                        if (delta > 0) EnqueueInput(() => { SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_LEFT); Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}"); });
+                        else EnqueueInput(() => { SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_RIGHT); Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}"); });
                         return (IntPtr)1;
                     }
                     if (_rDown)
@@ -946,7 +972,7 @@ internal static class DeskMouseHook
             + ",\"calls\":" + calls + ",\"mode\":\"" + ModeName(_mode) + "\""
             + ",\"axis\":\"" + (_horizScrollLock ? "horizontal" : "vertical") + "\""
             + ",\"super\":\"" + _superAction + "\",\"super_space\":\"" + _superSpaceAction
-            + "\",\"alt_space\":\"" + _altSpaceAction + "\""
+            + "\",\"alt_space\":\"" + _altSpaceAction + "\",\"m4_wheel\":\"" + _m4WheelMode + "\""
             + ",\"avgMs\":" + avg.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
             + ",\"maxMs\":" + max.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
             + ",\"cpuMs\":" + cpuMs.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "}";
@@ -969,6 +995,13 @@ internal static class DeskMouseHook
                 else if (what.StartsWith("super ")) { string v = what.Substring(6).Trim(); if (v == "palette" || v == "radial" || v == "disabled" || v == "windows") _superAction = v; }
                 else if (what.StartsWith("super_space ")) { string v = what.Substring(12).Trim(); if (v == "palette" || v == "radial" || v == "off") _superSpaceAction = v; }
                 else if (what.StartsWith("alt_space ")) { string v = what.Substring(10).Trim(); if (v == "radial" || v == "palette" || v == "off") _altSpaceAction = v; }
+                else if (what.StartsWith("m4_wheel ")) { string v = what.Substring(9).Trim(); if (v == "hotbar" || v == "alt_tab") _m4WheelMode = v; }
+                else if (what.StartsWith("snap_window "))
+                {
+                    string v = what.Substring(12).Trim();
+                    if (v == "left") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_LEFT));
+                    else if (v == "right") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_RIGHT));
+                }
                 else if (what.StartsWith("probe "))
                 {
                     string[] parts = what.Split(' '); int px, py;

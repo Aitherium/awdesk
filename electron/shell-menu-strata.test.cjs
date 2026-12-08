@@ -17,7 +17,7 @@ test("both menu ids are registry commands", () => {
   for (const id of ["files.open", "strata.open"]) assert.ok(registry.byId(id), `${id} missing from the registry`);
 });
 
-test("main.cjs runs strata.open by opening the console's strata page", () => {
+test("main.cjs routes strata.open to canonical Aither Strata (:9445) with console strata fallback", () => {
   const main = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
-  assert.match(main, /case "strata\.open": return void openConsole\("strata"\);/);
+  assert.match(main, /case "strata\.open":[\s\S]*?(?:encasingShell\.dispatchAction\("app\.strata"|openConsole\("strata"\))/);
 });

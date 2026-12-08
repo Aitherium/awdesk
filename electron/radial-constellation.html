@@ -23,7 +23,7 @@
   const ctx = canvas.getContext("2d");
 
   const SPIRITS = [
-    { id: "aither", name: "Aither", role: "Prime Orchestrator", color: [0, 229, 255], cmd: "terminal.open" },
+    { id: "aither", name: "Aither", role: "Prime Orchestrator", color: [0, 229, 255], cmd: "app.cmdctr" },
     { id: "atlas", name: "Atlas", role: "Ops Bridge · Pulse", color: [245, 158, 11], cmd: "spirit.atlas" },
     { id: "demiurge", name: "Demiurge", role: "Code Forge Studio", color: [139, 92, 246], cmd: "spirit.demiurge" },
     { id: "lyra", name: "Lyra", role: "Research Studio", color: [56, 189, 248], cmd: "spirit.lyra" },
@@ -39,7 +39,7 @@
       defaultCmd: "chat.open",
       children: [
         { label: "awcopilot", hint: "Sidecar Chat", icon: "◈", cmd: "chat.open" },
-        { label: "Talk Now", hint: "Mic Toggle", icon: "◉", cmd: "talk.toggle" },
+        { label: "Talk Now", hint: "Mic Toggle", icon: "◉", cmd: "voice.talk" },
         { label: "AI Dictate", hint: "Voice to Text", icon: "🎙", cmd: "input.dictate" },
         { label: "Ask Vision", hint: "Ask Screen", icon: "✦", cmd: "orb.ask-screen" },
         { label: "Terminal", hint: "awsh / WT", icon: "⌘", cmd: "terminal.open" },

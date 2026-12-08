@@ -1365,6 +1365,12 @@ const COMMANDS = Object.freeze([
     // when another app already owns the plain chord. Recording-only.
     accel: "Ctrl+Alt+P", accelFallback: "Ctrl+Alt+Shift+P",
   }),
+  Object.freeze({
+    id: "record.stop", label: "Stop recording", group: "capture",
+    surfaces: ["palette"],
+    when: (ctx = {}) => Boolean(ctx.recording),
+    whySingle: "Triggered from the live TopBar REC pill or Ctrl+K palette while recording is active.",
+  }),
   // ── Quick menu, notes and whiteboards (owner 2026-11-02) ─────────────────────
   // "just right click anywhere and start capturing/recording/drawing/writing/
   // taking notes" and "spawn a virtual clipboard/whiteboard anywhere and put it
@@ -1700,6 +1706,106 @@ const COMMANDS = Object.freeze([
   // First-time setup of this machine as ONE window (owner, 2026-09-28: "WE NEED A
   // BETTER WAY TO DO THIS" -- after being handed a python script and a terminal
   // password prompt). setup-window.cjs; also the Start-menu shortcut (`--setup`).
+  Object.freeze({
+    id: "explorer.open", label: "Windows Explorer (local files)", group: "go", icon: "folder",
+    surfaces: ["palette"],
+    whySingle: "Explicit local Windows Explorer escape hatch; files.open and app.strata target Aither Strata (:9445).",
+  }),
+  Object.freeze({
+    id: "terminal.pwsh", label: "PowerShell 7 terminal", group: "go", icon: "terminal",
+    surfaces: ["palette"],
+    whySingle: "Opened from the TopBar or Ctrl+K palette when a native Windows PowerShell window is wanted instead of awsh.",
+  }),
+  Object.freeze({
+    id: "shell.user-hub", label: "User & Identity Hub", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Clicking the TopBar user avatar or opening it from Ctrl+K opens Aither Identity / Profile.",
+  }),
+  Object.freeze({
+    id: "app.cmdctr", label: "Command Center", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Primary multi-spirit Command Center surface on the hotbar, global hotkey, and Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.pillars", label: "Six Pillars Cognitive Console", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Dedicated Six Pillars cognitive console launched from the hotbar, global hotkey, and Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.flamegraph", label: "Cognitive FlameGraph (Mission Control)", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Deep link into Mission Control (:9446/brain#flame) from the Brain tab and Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.neurons", label: "Cognitive Neurons (Mission Control)", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Deep link into Mission Control (:9446/brain#neurons) from the Brain tab and Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.tasks", label: "Tasks & Expeditions (Mission Control)", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Deep link into Mission Control (:9446/tasks) from the TopBar/Left Rail and Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.calendar.web", label: "Calendar & awrise (Mission Control)", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Deep link into Mission Control (:9446/calendar) from the TopBar Calendar pill and Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "brain.warm_kv", label: "Brain: warm KV cache", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Triggers local Mission Control (:9446/api/cognitive/curate) warm_kv action from the Brain panel or palette.",
+  }),
+  Object.freeze({
+    id: "brain.compact", label: "Brain: compact memory history", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Triggers local Mission Control (:9446/api/cognitive/curate) compact_history action from the Brain panel or palette.",
+  }),
+  Object.freeze({
+    id: "brain.prune_stale", label: "Brain: prune stale context", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Triggers local Mission Control (:9446/api/cognitive/curate) prune_stale action from the Brain panel or palette.",
+  }),
+  Object.freeze({
+    id: "app.skills", label: "Agent Skills", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens AitherOS Skills in a native Obsidian window from the Left Rail/Hotbar or Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.fusion", label: "Aither Fusion & Routing", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens AitherOS Fusion settings in a native Obsidian window from the TopBar/Hotbar or Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.aitherone", label: "AitherOne Desktop", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens AitherOne (:8224) in a native Obsidian window from the TopBar/Hotbar or Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.strata", label: "Aither Strata Storage", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens Aither Strata (:9445) in a native Obsidian window; shares backend with files.open and strata.open.",
+  }),
+  Object.freeze({
+    id: "app.mediaforge", label: "Iris Media Studio", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens Iris Media Studio in a native Obsidian window from the Hotbar, Rolodex, or Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.iris", label: "Iris Studio", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens Iris Studio in a native Obsidian window from the Left Rail/Hotbar or Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.eusyra", label: "Eusyra Studio", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens Eusyra Studio in a native Obsidian window from the Hotbar or Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "app.artcraft", label: "ArtCraft Image Studio", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens ArtCraft Image Studio in a native Obsidian window from the Hotbar, Rolodex, or Ctrl+K palette.",
+  }),
   Object.freeze({
     id: "setup.open", label: "Set up AitherOS…", group: "app",
     surfaces: ["palette", "jumplist"],

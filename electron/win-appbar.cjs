@@ -40,6 +40,7 @@ public static class AitherAppBar {
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_SHOWWINDOW = 0x0040;
+    public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
     public const int SW_MAXIMIZE = 3;
     public const uint WM_CLOSE = 0x0010;
@@ -245,6 +246,32 @@ public static class AitherAppBar {
         return PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
     }
 
+    public static bool MinimizeWindow(long hwndVal) {
+        if (hwndVal == 0) return false;
+        IntPtr h = new IntPtr(hwndVal);
+        if (!IsWindow(h)) return false;
+        return ShowWindowAsync(h, SW_MINIMIZE) || ShowWindow(h, SW_MINIMIZE);
+    }
+
+    public static bool MaximizeWindow(long hwndVal) {
+        if (hwndVal == 0) return false;
+        IntPtr h = new IntPtr(hwndVal);
+        if (!IsWindow(h)) return false;
+        int cmd = IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE;
+        return ShowWindowAsync(h, cmd) || ShowWindow(h, cmd);
+    }
+
+    public static bool ControlActiveWindow(string action, System.Collections.Generic.HashSet<long> skipHwnds) {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || !IsWindow(fg)) return false;
+        long hv = fg.ToInt64();
+        if (skipHwnds != null && skipHwnds.Contains(hv)) return false;
+        if (action == "minimize") return MinimizeWindow(hv);
+        if (action == "maximize") return MaximizeWindow(hv);
+        if (action == "close") return CloseWindow(hv);
+        return false;
+    }
+
     public static void InitDpi() {
         try {
             // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4
@@ -296,7 +323,10 @@ public static class AitherAppBar {
         if (WatcherRunning) return;
         WatcherRunning = true;
         var th = new System.Threading.Thread(() => {
+            IntPtr cachedTray = IntPtr.Zero;
+            int activeUntilTick = 0;
             while (WatcherRunning) {
+                int sleepMs = 200;
                 try {
                     long bh = BottomBarHwnd;
                     if (bh != 0) {
@@ -305,15 +335,20 @@ public static class AitherAppBar {
                         lock (LockObj) { has = Granted.TryGetValue(bh, out rc); }
                         if (has) {
                             IntPtr h = new IntPtr(bh);
-                            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+                            if (cachedTray == IntPtr.Zero || !IsWindow(cachedTray)) {
+                                cachedTray = FindWindow("Shell_TrayWnd", null);
+                            }
+                            IntPtr tray = cachedTray;
                             int screenH = GetSystemMetrics(1);
                             if (tray != IntPtr.Zero && screenH > 0) {
                                 RECT tr;
                                 if (GetWindowRect(tray, out tr)) {
                                     int trayTop = tr.top;
                                     bool trayShown = (trayTop > 0 && trayTop < screenH - 6);
+                                    bool nearBottom = false;
                                     POINT pt;
                                     if (GetCursorPos(out pt)) {
+                                        nearBottom = (pt.y >= screenH - 80);
                                         if (!trayShown && pt.y >= screenH - 4 && TrayWakeArmed) {
                                             TrayWakeArmed = false;
                                             SetForegroundWindow(tray);
@@ -321,7 +356,8 @@ public static class AitherAppBar {
                                                 trayTop = tr.top;
                                                 trayShown = (trayTop > 0 && trayTop < screenH - 6);
                                             }
-                                        } else if (pt.y < screenH - 80) {
+                                            activeUntilTick = unchecked(Environment.TickCount + 450);
+                                        } else if (!nearBottom) {
                                             TrayWakeArmed = true;
                                         }
                                     }
@@ -336,20 +372,26 @@ public static class AitherAppBar {
                                     if (GetWindowRect(h, out cur) && (cur.top != wantTop || cur.left != rc.left || (cur.right - cur.left) != w || (cur.bottom - cur.top) != ht)) {
                                         IntPtr zAfter = ((GetWindowLong(tray, GWL_EXSTYLE) & 0x00000008) != 0) ? tray : HWND_TOPMOST;
                                         SetWindowPos(h, zAfter, rc.left, wantTop, w, ht, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+                                        activeUntilTick = unchecked(Environment.TickCount + 450);
                                     }
                                     if (topChanged) {
+                                        activeUntilTick = unchecked(Environment.TickCount + 450);
                                         long[] sideKeys;
                                         lock (LockObj) { sideKeys = new System.Collections.Generic.List<long>(Granted.Keys).ToArray(); }
                                         foreach (var sk in sideKeys) {
                                             if (sk != bh) PinWindow(sk, false);
                                         }
                                     }
+                                    int nowTick = Environment.TickCount;
+                                    if (nearBottom || trayShown || topChanged || unchecked(activeUntilTick - nowTick) > 0) {
+                                        sleepMs = 33;
+                                    }
                                 }
                             }
                         }
                     }
                 } catch {}
-                System.Threading.Thread.Sleep(16);
+                System.Threading.Thread.Sleep(sleepMs);
             }
         });
         th.IsBackground = true;
@@ -534,6 +576,21 @@ try {
             } elseif ($cmd -eq "CLOSE" -and $parts.Length -ge 2) {
                 [void][AitherAppBar]::CloseWindow([long]$parts[1])
                 [Console]::Out.WriteLine("OK")
+            } elseif ($cmd -eq "MINIMIZE" -and $parts.Length -ge 2) {
+                $ok = [AitherAppBar]::MinimizeWindow([long]$parts[1])
+                [Console]::Out.WriteLine("OK " + ($ok.ToString().ToLower()))
+            } elseif ($cmd -eq "MAXIMIZE" -and $parts.Length -ge 2) {
+                $ok = [AitherAppBar]::MaximizeWindow([long]$parts[1])
+                [Console]::Out.WriteLine("OK " + ($ok.ToString().ToLower()))
+            } elseif ($cmd -eq "MINIMIZE_ACTIVE") {
+                $ok = [AitherAppBar]::ControlActiveWindow("minimize", $registered)
+                [Console]::Out.WriteLine("OK " + ($ok.ToString().ToLower()))
+            } elseif ($cmd -eq "MAXIMIZE_ACTIVE") {
+                $ok = [AitherAppBar]::ControlActiveWindow("maximize", $registered)
+                [Console]::Out.WriteLine("OK " + ($ok.ToString().ToLower()))
+            } elseif ($cmd -eq "CLOSE_ACTIVE") {
+                $ok = [AitherAppBar]::ControlActiveWindow("close", $registered)
+                [Console]::Out.WriteLine("OK " + ($ok.ToString().ToLower()))
             } elseif ($cmd -eq "PIN") {
                 [AitherAppBar]::PinAll()
                 [Console]::Out.WriteLine("OK")
@@ -691,6 +748,9 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     return send(`FOCUS ${String(hwnd).replace(/[^0-9]/g, "")}`);
   }
 
+  let lastPinAt = 0;
+  let pinInFlight = null;
+
   async function closeWindow(hwnd) {
     if (platform !== "win32" || !hwnd) return { ok: false };
     const clean = String(hwnd).replace(/[^0-9]/g, "");
@@ -698,9 +758,43 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     return send(`CLOSE ${clean}`);
   }
 
-  async function pinAll() {
+  async function minimizeWindow(hwnd) {
+    if (platform !== "win32" || !hwnd) return { ok: false };
+    const clean = String(hwnd).replace(/[^0-9]/g, "");
+    if (!clean) return { ok: false };
+    return send(`MINIMIZE ${clean}`);
+  }
+
+  async function maximizeWindow(hwnd) {
+    if (platform !== "win32" || !hwnd) return { ok: false };
+    const clean = String(hwnd).replace(/[^0-9]/g, "");
+    if (!clean) return { ok: false };
+    return send(`MAXIMIZE ${clean}`);
+  }
+
+  async function controlActiveWindow(action) {
+    if (platform !== "win32") return { ok: false };
+    const act = String(action || "").trim().toLowerCase();
+    if (act === "minimize") return send("MINIMIZE_ACTIVE");
+    if (act === "maximize") return send("MAXIMIZE_ACTIVE");
+    if (act === "close") return send("CLOSE_ACTIVE");
+    return { ok: false };
+  }
+
+  async function pinAll({ minIntervalMs = 0 } = {}) {
     if (platform !== "win32") return { ok: false, reason: "unsupported" };
-    return send("PIN");
+    const now = Date.now();
+    if (minIntervalMs > 0 && (now - lastPinAt) < minIntervalMs) {
+      return { ok: true, throttled: true };
+    }
+    if (pinInFlight) return pinInFlight;
+    lastPinAt = now;
+    pinInFlight = send("PIN").finally(() => { pinInFlight = null; });
+    return pinInFlight;
+  }
+
+  function pinAllThrottled(minIntervalMs = 250) {
+    return pinAll({ minIntervalMs: Math.max(50, Number(minIntervalMs) || 250) });
   }
 
   async function refitWindows() {
@@ -725,7 +819,11 @@ function createWinAppBar({ platform = process.platform, spawnImpl = spawn } = {}
     listWindows,
     focusWindow,
     closeWindow,
+    minimizeWindow,
+    maximizeWindow,
+    controlActiveWindow,
     pinAll,
+    pinAllThrottled,
     refitWindows,
     setTaskbarAutoHide,
     isSupported: () => platform === "win32",

@@ -203,3 +203,13 @@ test("modeItems carries the short word the radial inner ring draws, tick on exac
   assert.equal(rows.filter((r) => r.checked).length, 1);
   assert.equal(rows.find((r) => r.checked).short, "Swarm");
 });
+
+test("singularDefaults keeps fairy, both, and avatar singular while enabling swarm only in swarm mode", () => {
+  assert.deepEqual(dm.singularDefaults("fairy"), { mode: "fairy", swarm: false, cluster: false, clearPins: true });
+  assert.deepEqual(dm.singularDefaults("both"), { mode: "both", swarm: false, cluster: false, clearPins: true });
+  assert.deepEqual(dm.singularDefaults("avatar"), { mode: "avatar", swarm: false, cluster: false, clearPins: true });
+  assert.deepEqual(dm.singularDefaults("swarm"), { mode: "swarm", swarm: true, cluster: true, clearPins: false });
+  assert.equal(dm.isSwarmMode("fairy"), false);
+  assert.equal(dm.isSwarmMode("both"), false);
+  assert.equal(dm.isSwarmMode("swarm"), true);
+});

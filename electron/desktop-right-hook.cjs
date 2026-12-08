@@ -31,6 +31,7 @@ const DEFAULT_INPUT_BINDINGS = Object.freeze({
   super_space: "palette",    // palette | radial | off (awnix0 SUPER+Space parity)
   alt_space: "radial",       // radial | palette | off (awnix0 ALT+Space parity)
   mouse_mode: "browse",      // browse | touchpad | off
+  m4_wheel_mode: "hotbar",   // hotbar | alt_tab
 });
 
 function sanitizeInputBindings(raw = {}) {
@@ -40,6 +41,7 @@ function sanitizeInputBindings(raw = {}) {
     if (["palette", "radial", "off"].includes(raw.super_space)) b.super_space = raw.super_space;
     if (["radial", "palette", "off"].includes(raw.alt_space)) b.alt_space = raw.alt_space;
     if (["browse", "touchpad", "off"].includes(raw.mouse_mode)) b.mouse_mode = raw.mouse_mode;
+    if (["hotbar", "alt_tab"].includes(raw.m4_wheel_mode)) b.m4_wheel_mode = raw.m4_wheel_mode;
   }
   return b;
 }
@@ -126,6 +128,7 @@ function createDesktopRightHook({
       child.stdin.write(`super ${bindings.super_key}\n`);
       child.stdin.write(`super_space ${bindings.super_space}\n`);
       child.stdin.write(`alt_space ${bindings.alt_space}\n`);
+      child.stdin.write(`m4_wheel ${bindings.m4_wheel_mode}\n`);
     } catch { /* ignore */ }
   }
 
@@ -172,7 +175,7 @@ function createDesktopRightHook({
       try { onKeyCombo(msg); } catch { /* caller */ }
       return true;
     }
-    if (msg.type === "hand") {
+    if (msg.type === "hand" || msg.type === "gesture") {
       if (msg.gesture === "scroll_axis" && (msg.axis === "horizontal" || msg.axis === "vertical")) {
         scrollAxis = msg.axis;
       } else if (msg.gesture === "mode") {
@@ -314,6 +317,17 @@ function createDesktopRightHook({
     }
   }
 
+  function snapWindow(side) {
+    const dir = String(side || "").toLowerCase();
+    if ((dir !== "left" && dir !== "right") || !child || !child.stdin) return false;
+    try {
+      child.stdin.write(`snap_window ${dir}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function cycleHandMode() {
     const next = handMode === "browse" ? "touchpad" : (handMode === "touchpad" ? "off" : "browse");
     return setHandMode(next);
@@ -327,7 +341,7 @@ function createDesktopRightHook({
     start, stop, stats, handleLine, compile,
     setHandMode, cycleHandMode, toggleHandMode,
     setInputBindings, getInputBindings,
-    switchVirtualDesktop, newVirtualDesktop,
+    switchVirtualDesktop, newVirtualDesktop, snapWindow,
     handMode: () => handMode,
     isHandEnabled: () => handMode !== "off",
     scrollAxis: () => scrollAxis,

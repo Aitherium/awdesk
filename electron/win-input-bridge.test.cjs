@@ -93,3 +93,74 @@ test("encasing-shell-dictate uses MediaRecorder + AnalyserNode (zero ScriptProce
   const shellJs = fs.readFileSync(path.join(__dirname, "encasing-shell.cjs"), "utf8");
   assert.match(shellJs, /backgroundThrottling:\s*false/);
 });
+
+test("transcribeWavBufferWithStatus falls back to Windows System.Speech.Recognition or returns honest offline status", async () => {
+  const { transcribeWavBuffer, transcribeWavBufferWithStatus } = require("./win-input-bridge.cjs");
+  const fakeWav = Buffer.alloc(64, 0);
+  fakeWav.write("RIFF", 0, "ascii");
+
+  const winHit = await transcribeWavBufferWithStatus(fakeWav, {
+    endpoints: [],
+    skip8084: true,
+    skipCloud: true,
+    speechFallback: async () => "fallback windows speech",
+  });
+  assert.equal(winHit.ok, true);
+  assert.equal(winHit.backend, "win-speech");
+  assert.equal(winHit.text, "fallback windows speech");
+
+  const offline = await transcribeWavBufferWithStatus(fakeWav, {
+    endpoints: [],
+    skip8084: true,
+    skipCloud: true,
+    speechFallback: async () => null,
+  });
+  assert.equal(offline.ok, false);
+  assert.equal(offline.offline, true);
+  assert.equal(offline.text, "");
+
+  const plainStr = await transcribeWavBuffer(fakeWav, {
+    endpoints: [],
+    skip8084: true,
+    skipCloud: true,
+    speechFallback: async () => "plain string ok",
+  });
+  assert.equal(plainStr, "plain string ok");
+});
+
+test("transcribeWavBufferWithStatus returns valid empty-string silence from :8084 immediately without calling transcribeCloud or SAPI", async () => {
+  const { EventEmitter } = require("node:events");
+  const { transcribeWavBufferWithStatus } = require("./win-input-bridge.cjs");
+  const fakeWav = Buffer.alloc(64, 0);
+  fakeWav.write("RIFF", 0, "ascii");
+
+  let cloudCalls = 0;
+  let sapiCalls = 0;
+  const fakeHttps = {
+    request(_opts, cb) {
+      const req = new EventEmitter();
+      req.write = () => {};
+      req.destroy = () => {};
+      req.end = () => {
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        cb(res);
+        process.nextTick(() => {
+          res.emit("data", Buffer.from(JSON.stringify({ text: "" })));
+          res.emit("end");
+        });
+      };
+      return req;
+    },
+  };
+
+  const res = await transcribeWavBufferWithStatus(fakeWav, {
+    endpoints: [],
+    httpsImpl: fakeHttps,
+    cloudFn: async () => { cloudCalls += 1; return "should not run"; },
+    speechFallback: async () => { sapiCalls += 1; return "should not run"; },
+  });
+  assert.deepEqual(res, { ok: true, offline: false, text: "", backend: "aithervoice:8084" });
+  assert.equal(cloudCalls, 0, "valid HTTP 200 silence must NOT fall through to transcribeCloud");
+  assert.equal(sapiCalls, 0, "valid HTTP 200 silence must NOT fall through to Windows SAPI");
+});

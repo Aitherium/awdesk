@@ -112,6 +112,10 @@ test("every number is labelled with what it counts and its scope", () => {
   const { counts } = counted();
   assert.equal(fc.badgeTitle(counts), "27 need you · 2 reports · 4 answers to read · all workspaces");
   assert.equal(fc.badgeTitle({ needYou: 1, scope: fc.SCOPE }), "1 needs you · all workspaces");
+  assert.equal(
+    fc.badgeTitle({ needYou: 3, scope: fc.SCOPE }, { quiet: "Do not disturb" }),
+    "3 need you · paused (Do not disturb) · all workspaces",
+  );
   assert.equal(fc.queueHeader(counts), "27 need you · all workspaces");
   assert.equal(fc.queueHeader(counts, { shown: 5 }), "5 of 27 need you · all workspaces");
 });

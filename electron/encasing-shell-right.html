@@ -151,19 +151,24 @@
 (() => {
   const api = window.aitherShell || {};
   const SPIRITS = [
-    ["Aither", "Prime Orchestrator", "#00E5FF", "terminal.open"],
+    ["Aither", "Prime Orchestrator", "#00E5FF", "app.cmdctr"],
     ["Atlas", "PM · Expeditions & Ops", "#F59E0B", "spirit.atlas"],
-    ["Demiurge", "Code Forge & Builds", "#8B5CF6", "terminal.open"],
-    ["Lyra", "Deep Research", "#38BDF8", "chat.open"],
+    ["Demiurge", "Code Forge & Builds", "#8B5CF6", "spirit.demiurge"],
+    ["Lyra", "Deep Research", "#38BDF8", "spirit.lyra"],
     ["Iris", "Media & ArtCraft", "#EC4899", "app.artcraft"],
     ["Vera", "Specs & Docs", "#4ADE80", "app.aitherone"],
-    ["Saga", "Worlds & Story", "#FACC15", "desktop.overlay.toggle"],
+    ["Saga", "Worlds & Story", "#FACC15", "spirit.saga"],
     ["Hera", "Newsroom & Pulse", "#FB7185", "app.pulse"],
   ];
 
   function selectTab(id) {
-    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
-    document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === `pane-${id}`));
+    const raw = String(id || "").trim().toLowerCase();
+    const norm = (raw === "chat" || raw === "messenger") ? "connect" : raw;
+    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === norm));
+    document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === `pane-${norm}`));
+    if (raw === "chat" || raw === "messenger") {
+      setTimeout(() => { try { document.getElementById("chatInput")?.focus(); } catch {} }, 40);
+    }
   }
   document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.tab)));
   api.onTab?.((t) => {

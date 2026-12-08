@@ -675,7 +675,8 @@
   #n-extra { display: none; }
   #nudge.expanded #n-extra { display: block; }
   #n-context { display: none; margin-top: 7px; padding: 7px 9px; border-radius: 9px;
-    background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.1); }
+    background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.1);
+    max-height: 220px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.18) transparent; }
   #n-context.on { display: block; }
   /* Performance first (owner rule): the glow pulses a few times on arrival, never forever. */
   #nudge.lv2 { border-color: rgba(244,250,255,0.5); animation: nglow 1.8s ease-in-out 3; }

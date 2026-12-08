@@ -324,8 +324,21 @@ function loadState() {
     state = orbCore.sanitizeState(JSON.parse(fs.readFileSync(stateFile(), "utf8")));
     // the owner's hide survives a crash: the cards waiting when they hid it stay quiet
     ownerHidIds = state.ownerHid ? new Set(state.ownerHidIds) : null;
+    if (display.mode !== "swarm") {
+      const hadPins = state.swarmView && state.swarmView.pins && Object.keys(state.swarmView.pins).length > 0;
+      if (state.swarm || state.cluster || hadPins) {
+        state.swarm = false;
+        state.cluster = false;
+        state.swarmView = fairyControl.normalizeView({ ...state.swarmView, pins: {} });
+        saveState();
+      }
+    }
   } catch {
     state = orbCore.sanitizeState(null); // unreadable state -> defaults, never a crash
+    if (display.mode !== "swarm") {
+      state.swarm = false;
+      state.cluster = false;
+    }
   }
   return state;
 }
@@ -954,7 +967,12 @@ function placeSwarm(companions = swarmCompanions, { raise = false } = {}) {
   const next = mk.cluster && display.mode !== "swarm" && list.length && onDesk
     && state.swarm === true ? swarmBounds(list.length) : null;
   if (!next) {
-    if (alive(swarmWindow) && swarmWindow.isVisible()) swarmWindow.hide();
+    if (state.swarm !== true && display.mode !== "swarm") {
+      if (alive(swarmWindow)) { try { swarmWindow.destroy(); } catch { /* gone */ } }
+      swarmWindow = null;
+    } else if (alive(swarmWindow) && swarmWindow.isVisible()) {
+      swarmWindow.hide();
+    }
     lastBounds = null;
     syncForegroundProbe();
     sendSwarmView();
@@ -1035,6 +1053,16 @@ function setDisplayModeState(next) {
   const before = display.mode;
   display = displayMode.normalize(next);
   const plan = displayMode.settle(before, display.mode);
+  if (display.mode === "swarm") {
+    state.swarm = true;
+    state.cluster = true;
+  } else {
+    state.swarm = false;
+    state.cluster = false;
+    if (state.swarmView && state.swarmView.pins && Object.keys(state.swarmView.pins).length > 0) {
+      state.swarmView = fairyControl.normalizeView({ ...state.swarmView, pins: {} });
+    }
+  }
   if (plan.changed) {
     if (attach && attach.auto) { attach = null; stopFollow(); }
     if (pinDrag) {
@@ -1049,7 +1077,9 @@ function setDisplayModeState(next) {
       for (const agent of [...swarmPinAgents]) destroyPin(agent);
       swarmPinAgents = new Set();
     }
-    if (plan.clearPins) for (const agent of [...pinWindows.keys()]) destroyPin(agent);
+    if (plan.clearPins || display.mode !== "swarm") {
+      for (const agent of [...pinWindows.keys()]) destroyPin(agent);
+    }
   }
   applyDisplayLayers();
   sendFairy({ force: true });
@@ -1489,6 +1519,10 @@ function clampPin(at) {
 
 /** Make the pin windows match the view: one per pinned agent that is live, none for the rest. */
 function syncPins() {
+  if (state.swarm !== true && display.mode !== "swarm") {
+    for (const agent of [...pinWindows.keys()]) destroyPin(agent);
+    return;
+  }
   const v = state.swarmView;
   const show = !quitting && (orbVisible() || Boolean(swarmAnchor));
   const live = new Map(viewCompanions().pinned.map((c) => [c.agent, c]));
@@ -1679,8 +1713,6 @@ function swarmDrag(phase, agentRaw, from = "swarm") {
     } else {
       pins[agent] = clampPin({ x: p.x - grab.dx, y: p.y - grab.dy });
       result = { ok: true, pinned: true, at: pins[agent] };
-      // A drop over a real window snaps to that window's nearest corner and rides it.
-      void snapPinToWindow(agent, p);
       if (verdict.returnAfterMs != null) schedulePinReturn(agent, verdict.returnAfterMs);
     }
     setView({ pins });
@@ -2121,7 +2153,7 @@ function updateToolFlights() {
   const now = Date.now();
   // No fairies on screen (hidden by the owner, or the cluster switched off) = no
   // flight: the work is not shown by a stray glow with no fairy behind it.
-  const shown = Boolean(orbVisible() || swarmAnchor) && (state.cluster !== false || state.swarm === true);
+  const shown = Boolean(orbVisible() || swarmAnchor) && display.mode !== "avatar";
   if (!shown) {
     toolFlightPlanner.reset();
     toolFlightPlan = { flights: [], returning: [], hover: [], throttled: [], reducedMotion: state.reducedMotion === true };
@@ -2217,22 +2249,16 @@ function hideVeil({ force = false } = {}) {
 // ── visibility ──────────────────────────────────────────────────────────────
 
 function showOrb({ auto = false } = {}) {
-  if (isOrbDisabled()) {
-    suppressed = true;
-    autoSurfaced = false;
-    state.visible = false;
-    return { ok: false, visible: false, disabled: true, error: "orb disabled by AWDESK_DISABLE_ORB" };
-  }
-  lastOrbActivityAt = Date.now();
-  lastOrbPos = null;
-  if (!auto) { autoSurfaced = false; ownerHidIds = null; state.ownerHid = false; state.ownerHidIds = []; }
-  // One cluster on this machine, ever (owner 2026-11-13): a second desk process (another
-  // profile, a test build) never shows its own fairies while another desk owns them.
+  if (isOrbDisabled()) { suppressed = true; autoSurfaced = false; state.visible = false; return { ok: false, visible: false, disabled: true, error: "orb disabled by AWDESK_DISABLE_ORB" }; }
+  // One cluster on this machine, ever (owner 2026-11-13): claim before surfacing fairies.
   const owner = fairyOwner.claim();
   if (!owner.ok) {
     suppressed = true;
     return { ok: false, visible: false, error: `another Aither desk (pid ${owner.pid}) shows the fairies` };
   }
+  lastOrbActivityAt = Date.now();
+  lastOrbPos = null;
+  if (!auto) { autoSurfaced = false; ownerHidIds = null; state.ownerHid = false; state.ownerHidIds = []; }
   const win = ensureOrb();
   const was = state.visible;
   state.visible = true;
@@ -2268,7 +2294,7 @@ function showOrb({ auto = false } = {}) {
  * cursor) and raise them above every maximized window (including unified app windows).
  * Clears stand-down, owner-hide, and minimized-attach locks so fairies are NEVER stuck invisible.
  */
-function summonFairies({ at = null, swarm = true } = {}) {
+function summonFairies({ at = null, swarm = false } = {}) {
   if (isOrbDisabled()) {
     return { ok: false, visible: false, swarm: false, companions: 0, disabled: true, error: "orb disabled by AWDESK_DISABLE_ORB" };
   }
@@ -2289,8 +2315,13 @@ function summonFairies({ at = null, swarm = true } = {}) {
   state.visible = true;
   state.ownerHid = false;
   state.ownerHidIds = [];
-  state.cluster = true;
-  if (swarm) state.swarm = true;
+  if (display.mode === "swarm") {
+    state.cluster = true;
+    state.swarm = true;
+  } else {
+    state.cluster = false;
+    state.swarm = false;
+  }
   saveState();
   const res = showOrb();
   let target = at && Number.isFinite(Number(at.x)) && Number.isFinite(Number(at.y))
@@ -2685,7 +2716,6 @@ function waitForNewScreenshot(before, timeoutMs = REGION_WAIT_MS) {
         resolve(null);
       }
     }, ORB_POLL_MS);
-    if (timer.unref) timer.unref();
   });
 }
 
@@ -3032,7 +3062,6 @@ function flyTo(point, { durationMs = null } = {}) {
     drawVeil();
     if (flightTimer) clearInterval(flightTimer);
     flightTimer = setInterval(stepFlight, FLIGHT_STEP_MS);
-    if (flightTimer.unref) flightTimer.unref();
   });
 }
 
@@ -5003,7 +5032,7 @@ function carriesCards() {
   if (display.mode === "avatar") return false; // the one cluster is off in avatar mode
   if (stoodDownForAvatar) return false;
   if (!state.visible && state.ownerHid) return false;
-  return Boolean(attentionTimer && !quitting && alive(orbWindow) && state.cluster !== false);
+  return Boolean(attentionTimer && !quitting && alive(orbWindow));
 }
 
 function hookValue(name, ...args) {
@@ -7204,16 +7233,21 @@ function stopOrb() {
     try { probe.stop(); } catch { /* already gone */ }
     probe = null;
   }
+  if (activeContextReader) {
+    try { activeContextReader.stop(); } catch { /* already gone */ }
+    activeContextReader = null;
+  }
   stopMenuIdle();
   menuIdleMsOverride = 0;
   if (fgProbeImpl) { try { fgProbeImpl.stop(); } catch { /* gone */ } fgProbeImpl = null; }
   for (const agent of [...pinWindows.keys()]) destroyPin(agent);
-  for (const win of [menuWindow, tipWindow, nudgeWindow, veilWindow, bubbleWindow, orbWindow]) {
+  for (const win of [menuWindow, tipWindow, swarmWindow, nudgeWindow, veilWindow, bubbleWindow, orbWindow]) {
     try { if (alive(win)) win.destroy(); } catch { /* already gone */ }
   }
   menuWindow = null;
   menuState = null;
   tipWindow = null;
+  swarmWindow = null;
   if (hoverGuardImpl) hoverGuardImpl.release();
   hoverGuardImpl = null;
   if (panelTimer) { clearInterval(panelTimer); panelTimer = null; }
@@ -7457,7 +7491,8 @@ module.exports = {
     stopTaskbarWatch();
     taskbarRect = null;
     taskbarBars = [];
-    probe = null; // a fake injected by a test never outlives it
+    if (probe) { try { probe.stop(); } catch { /* gone */ } probe = null; }
+    if (activeContextReader) { try { activeContextReader.stop(); } catch { /* gone */ } activeContextReader = null; }
     lastSwarmViewKey = "";
     lastCompanionsWho = "";
     neurons.reset();

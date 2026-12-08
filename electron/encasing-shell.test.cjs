@@ -243,7 +243,473 @@ test("leftOverlay defaults to false (Push) and persists toggleLeftOverlay / setL
     assert.equal(st2.leftMode, "push");
     const persisted2 = JSON.parse(fs.readFileSync(tmpState, "utf8"));
     assert.equal(persisted2.leftOverlay, false);
+    await sh.shutdown();
   } finally {
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("SPIRIT_URLS exposes Crew 2/2 spirits and eliminates stale /embed/chat popups", () => {
+  assert.equal("spirit.aither" in SPIRIT_URLS, false);
+  for (const [, url] of Object.entries(SPIRIT_URLS)) {
+    assert.ok(!url.includes("/embed/chat"), `stale /embed/chat URL leaked: ${url}`);
+  }
+  for (const id of [
+    "spirit.athena", "spirit.apollo", "spirit.chaos", "spirit.prometheus",
+    "spirit.genesis", "spirit.scribe", "spirit.terra", "spirit.ignis",
+    "spirit.hydra", "spirit.aeros",
+  ]) {
+    assert.match(SPIRIT_URLS[id], /^https:\/\/app\.aitherium\.com\/solo\?app=/);
+  }
+});
+
+test("openRight switches cleanly from chrome-extension:// sidepanel back to encasing-shell-right.html", async () => {
+  const { EventEmitter } = require("node:events");
+  const tmpState = path.join(os.tmpdir(), `encasing-right-switch-${process.pid}-${Date.now()}.json`);
+  const created = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.visible = opts.show !== false;
+      this.destroyed = false;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.currentUrl = "";
+      this.sent = [];
+      this.loadedFiles = [];
+      const wc = new EventEmitter();
+      wc.getURL = () => this.currentUrl;
+      wc.send = (ch, payload) => this.sent.push([ch, payload]);
+      wc.setWindowOpenHandler = () => {};
+      wc.executeJavaScript = () => Promise.resolve();
+      this.webContents = wc;
+      created.push(this);
+    }
+    show() { this.visible = true; }
+    focus() {}
+    setAlwaysOnTop() {}
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    loadURL(url) { this.currentUrl = url; this.webContents.emit("did-finish-load"); return Promise.resolve(); }
+    loadFile(filePath) {
+      this.loadedFiles.push(filePath);
+      this.currentUrl = `file:///${path.basename(filePath)}`;
+      this.webContents.emit("did-finish-load");
+      return Promise.resolve();
+    }
+    isDestroyed() { return this.destroyed; }
+    getNativeWindowHandle() { return Buffer.alloc(8); }
+    close() { this.destroyed = true; }
+  }
+  const disp = {
+    bounds: { x: 0, y: 0, width: 3840, height: 2160 },
+    workArea: { x: 0, y: 0, width: 3840, height: 2112 },
+    scaleFactor: 1.75,
+  };
+  const sh = createEncasingShell({
+    platform: "linux",
+    electron: {
+      BrowserWindow: FakeBrowserWindow,
+      ipcMain: { on() {}, handle() {} },
+      screen: {
+        getPrimaryDisplay: () => disp,
+        getCursorScreenPoint: () => ({ x: 960, y: 540 }),
+        getDisplayNearestPoint: () => disp,
+        getDisplayMatching: () => disp,
+      },
+      shell: { openExternal() {} },
+    },
+    statePath: tmpState,
+  });
+  try {
+    await sh.openRight("system");
+    assert.equal(created.length, 1);
+    const rw = created[0];
+    assert.equal(rw.sent.some(([ch, tab]) => ch === "aither-shell:tab" && tab === "system"), true);
+    // Simulate awcopilot extension having taken over rightWin
+    rw.currentUrl = "chrome-extension://abcdefghijklmnop/sidepanel.html";
+    rw.sent.length = 0;
+    await sh.openRight("spirits");
+    assert.ok(rw.loadedFiles.some((f) => f.endsWith("encasing-shell-right.html")));
+    assert.deepEqual(rw.sent[0], ["aither-shell:tab", "spirits"]);
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("toggleMinimizeLeft clamps height inside TopBar/WinStrip and Hotbar band at high DPI", async () => {
+  const { EventEmitter } = require("node:events");
+  const tmpState = path.join(os.tmpdir(), `encasing-left-dpi-${process.pid}-${Date.now()}.json`);
+  const created = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.visible = opts.show !== false;
+      this.destroyed = false;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      const wc = new EventEmitter();
+      wc.send = () => {};
+      this.webContents = wc;
+      created.push(this);
+    }
+    show() { this.visible = true; }
+    hide() { this.visible = false; }
+    setAlwaysOnTop() {}
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    loadFile() {}
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    getNativeWindowHandle() { return Buffer.alloc(8); }
+    close() { this.destroyed = true; }
+  }
+  const disp = {
+    bounds: { x: 0, y: 0, width: 3840, height: 2160 },
+    workArea: { x: 0, y: 0, width: 3840, height: 2112 },
+    scaleFactor: 1.75,
+  };
+  const sh = createEncasingShell({
+    platform: "linux",
+    electron: {
+      BrowserWindow: FakeBrowserWindow,
+      ipcMain: { on() {}, handle() {} },
+      screen: {
+        getPrimaryDisplay: () => disp,
+        getDisplayNearestPoint: () => disp,
+        getDisplayMatching: () => disp,
+        getCursorScreenPoint: () => ({ x: 960, y: 540 }),
+      },
+      shell: { openExternal() {} },
+    },
+    statePath: tmpState,
+  });
+  try {
+    await sh.setAutoHideLeft(false);
+    await sh.openShell();
+    const leftWin = created.find((w) => w.opts && w.opts.title === "AitherOS Shell Rail");
+    assert.ok(leftWin, "leftWin should be created");
+    await sh.toggleMinimizeLeft();
+    assert.ok(leftWin.bounds.y >= 30, `expected y >= TOPBAR_HEIGHT (30), got ${leftWin.bounds.y}`);
+    assert.ok(leftWin.bounds.y + leftWin.bounds.height <= 2112 - 60, `leftWin overlapped taskbar/hotbar: bottom=${leftWin.bounds.y + leftWin.bounds.height}`);
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("showBubble attaches portraitDataUrl + metadata, narrates actionable cards, and dispatches bubble.snooze / voice.speak / Wave 1D preload IPCs", async () => {
+  const { EventEmitter } = require("node:events");
+  const tmpState = path.join(os.tmpdir(), `encasing-bubble-test-${process.pid}-${Date.now()}.json`);
+  const created = [];
+  const narrated = [];
+  const ran = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.visible = opts.show !== false;
+      this.destroyed = false;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.sent = [];
+      const wc = new EventEmitter();
+      wc.send = (ch, payload) => this.sent.push([ch, payload]);
+      wc.executeJavaScript = () => Promise.resolve();
+      wc.setWindowOpenHandler = () => {};
+      this.webContents = wc;
+      created.push(this);
+    }
+    show() { this.visible = true; }
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    setAlwaysOnTop() {}
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    loadFile() { this.webContents.emit("did-finish-load"); return Promise.resolve(); }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    getNativeWindowHandle() { return Buffer.alloc(8); }
+    close() { this.destroyed = true; this.emit("closed"); }
+  }
+  const disp = {
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    scaleFactor: 1,
+  };
+  const sh = createEncasingShell({
+    platform: "linux",
+    electron: {
+      BrowserWindow: FakeBrowserWindow,
+      ipcMain: { on() {}, handle() {} },
+      screen: {
+        getPrimaryDisplay: () => disp,
+        getDisplayNearestPoint: () => disp,
+        getDisplayMatching: () => disp,
+        getCursorScreenPoint: () => ({ x: 960, y: 540 }),
+      },
+      shell: { openExternal() {} },
+    },
+    runCommand: (cmd) => ran.push(cmd),
+    narrate: (text, opts) => narrated.push({ text, opts }),
+    shouldAutoSpeak: () => true,
+    statePath: tmpState,
+  });
+  try {
+    sh.showBubble("Approve deployment to production?", 0, {
+      cardId: "card_abc123",
+      title: "Production Gate",
+      category: "decision",
+      priority: "high",
+      threadUrl: "https://app.aitherium.com/decisions/card_abc123",
+      options: [{ key: "approve", label: "Approve" }],
+    });
+    const bw = created[0];
+    assert.ok(bw, "bubble window created");
+    const bubbleEvent = bw.sent.find(([ch]) => ch === "aither-shell:bubble");
+    assert.ok(bubbleEvent, "bubble payload sent on did-finish-load");
+    const payload = bubbleEvent[1];
+    assert.equal(payload.cardId, "card_abc123");
+    assert.equal(payload.priority, "high");
+    assert.equal(payload.category, "decision");
+    assert.equal(payload.threadUrl, "https://app.aitherium.com/decisions/card_abc123");
+    assert.match(payload.portraitDataUrl, /^data:image\/(png|jpeg|webp);base64,/);
+    assert.equal(narrated.length, 1);
+    assert.equal(narrated[0].opts.voice, "chatterbox:aither");
+
+    sh.dispatchAction("voice.speak", { text: "Hello Aither", voice: "chatterbox:aither" });
+    assert.equal(narrated.length, 2);
+
+    sh.dispatchAction("bubble.snooze", { cardId: "card_abc123", minutes: 15 });
+    assert.equal(bw.isDestroyed(), true);
+
+    sh.dispatchAction("talk.toggle");
+    assert.ok(ran.includes("voice.talk"));
+
+    const preloadSrc = fs.readFileSync(path.join(__dirname, "encasing-shell-preload.cjs"), "utf8");
+    for (const api of [
+      "getRecordingState", "stopRecording", "onRecordingState",
+      "openUserHub", "toggleVisionWatch", "onTelemetry",
+      "minimizeWindow", "maximizeWindow", "controlActiveWindow", "onWindowsChanged",
+    ]) {
+      assert.ok(preloadSrc.includes(`${api}:`), `encasing-shell-preload.cjs missing ${api}`);
+    }
+    const shellSrc = fs.readFileSync(path.join(__dirname, "encasing-shell.cjs"), "utf8");
+    assert.match(shellSrc, /orbVision\.askViaLocalBonsai/);
+    assert.match(shellSrc, /shellTelemetry\.invalidateVirtualDesktops/);
+    assert.match(shellSrc, /\/api\/cognitive\/curate/);
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("detectAudioFormat sniffs RIFF WAV vs ID3/MPEG-sync MP3 and playSynthWav returns exit-code accuracy", async () => {
+  const { EventEmitter } = require("node:events");
+  const { detectAudioFormat } = require("./encasing-shell.cjs");
+  assert.equal(detectAudioFormat(Buffer.from("RIFF\x00\x00\x00\x00WAVE"), "mp3"), "wav");
+  assert.equal(detectAudioFormat(Buffer.from("ID3\x04\x00\x00"), "wav"), "mp3");
+  assert.equal(detectAudioFormat(Buffer.from([0xff, 0xf3, 0x64, 0xc4]), ""), "mp3");
+  assert.equal(detectAudioFormat(Buffer.from([0xff, 0xfb, 0x90, 0x00]), ""), "mp3");
+  assert.equal(detectAudioFormat(Buffer.from([0xff, 0xf2, 0x00, 0x00]), ""), "mp3");
+  assert.equal(detectAudioFormat(Buffer.from("0000"), "mp3"), "mp3");
+
+  const spawned = [];
+  let nextExitCode = 1;
+  const fakeSpawn = (cmd, args, opts) => {
+    const child = new EventEmitter();
+    spawned.push({ cmd, args, env: opts?.env });
+    setImmediate(() => child.emit("exit", nextExitCode));
+    return child;
+  };
+  const tmpState = path.join(os.tmpdir(), `encasing-audio-test-${process.pid}-${Date.now()}.json`);
+  const sh = createEncasingShell({
+    platform: "win32",
+    winAppBar: {
+      isSupported: () => false,
+      listWindows: () => Promise.resolve([]),
+      unregisterAll: () => Promise.resolve(),
+    },
+    spawnAudio: fakeSpawn,
+    statePath: tmpState,
+  });
+  try {
+    const mp3B64 = Buffer.from([0xff, 0xf3, 0x64, 0xc4, 0x00, 0x00]).toString("base64");
+    nextExitCode = 1;
+    const failed = await sh.playSynthWav({ ok: true, format: "mp3", audioBase64: mp3B64 });
+    assert.equal(failed, false, "non-zero exit code must resolve false so SAPI fallback runs");
+    assert.match(spawned[0].args.join(" "), /PresentationCore[\s\S]*MediaPlayer/);
+    assert.match(spawned[0].env.AITHER_AUDIO, /\.mp3$/);
+
+    nextExitCode = 0;
+    const okMp3 = await sh.playSynthWav({ ok: true, format: "mp3", audioBase64: mp3B64 });
+    assert.equal(okMp3, true);
+
+    const wavB64 = Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt ").toString("base64");
+    const okWav = await sh.playSynthWav({ ok: true, format: "wav", audioBase64: wavB64 });
+    assert.equal(okWav, true);
+    assert.match(spawned[2].args.join(" "), /System\.Media\.SoundPlayer/);
+    assert.match(spawned[2].env.AITHER_AUDIO, /\.wav$/);
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("openRight recreates BrowserWindow with matching preload when switching connect -> system -> connect", async () => {
+  const { EventEmitter } = require("node:events");
+  const tmpState = path.join(os.tmpdir(), `encasing-right-preload-${process.pid}-${Date.now()}.json`);
+  const created = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.visible = opts.show !== false;
+      this.destroyed = false;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.currentUrl = "";
+      this.sent = [];
+      const wc = new EventEmitter();
+      wc.getURL = () => this.currentUrl;
+      wc.send = (ch, payload) => this.sent.push([ch, payload]);
+      wc.setWindowOpenHandler = () => {};
+      wc.executeJavaScript = () => Promise.resolve();
+      this.webContents = wc;
+      created.push(this);
+    }
+    show() { this.visible = true; }
+    focus() {}
+    setAlwaysOnTop() {}
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    getNativeWindowHandle() { return Buffer.alloc(8); }
+    loadURL(url) { this.currentUrl = url; this.webContents.emit("did-finish-load"); return Promise.resolve(); }
+    loadFile(filePath) { this.currentUrl = `file:///${path.basename(filePath)}`; this.webContents.emit("did-finish-load"); return Promise.resolve(); }
+    isDestroyed() { return this.destroyed; }
+    destroy() { this.destroyed = true; this.emit("closed"); }
+    close() { this.destroyed = true; this.emit("closed"); }
+  }
+  const disp = {
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    scaleFactor: 1,
+  };
+  const sh = createEncasingShell({
+    platform: "linux",
+    resolveAwcopilotExtId: async () => "ext_test_id",
+    electron: {
+      BrowserWindow: FakeBrowserWindow,
+      ipcMain: { on() {}, handle() {} },
+      screen: {
+        getPrimaryDisplay: () => disp,
+        getDisplayNearestPoint: () => disp,
+        getDisplayMatching: () => disp,
+        getCursorScreenPoint: () => ({ x: 960, y: 540 }),
+      },
+      shell: { openExternal() {} },
+    },
+    statePath: tmpState,
+  });
+  try {
+    await sh.openRight("connect");
+    assert.equal(created.length, 1);
+    assert.match(created[0].opts.webPreferences.preload, /awcopilot-preload\.cjs$/);
+
+    await sh.openRight("system");
+    assert.equal(created[0].isDestroyed(), true, "copilot BrowserWindow must be destroyed before fallback load");
+    assert.equal(created.length, 2);
+    assert.match(created[1].opts.webPreferences.preload, /encasing-shell-preload\.cjs$/);
+
+    await sh.openRight("connect");
+    assert.equal(created[1].isDestroyed(), true, "fallback BrowserWindow must be destroyed before copilot load");
+    assert.equal(created.length, 3);
+    assert.match(created[2].opts.webPreferences.preload, /awcopilot-preload\.cjs$/);
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("aither-shell:mc-snapshot works without injected readTelemetry and snoozedCards suppresses re-show until force=true", async () => {
+  const { EventEmitter } = require("node:events");
+  const tmpState = path.join(os.tmpdir(), `encasing-snooze-mc-${process.pid}-${Date.now()}.json`);
+  const handlers = new Map();
+  const created = [];
+  const narrated = [];
+  const snoozed = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.visible = opts.show !== false;
+      this.destroyed = false;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.sent = [];
+      const wc = new EventEmitter();
+      wc.send = (ch, payload) => this.sent.push([ch, payload]);
+      wc.executeJavaScript = () => Promise.resolve();
+      wc.setWindowOpenHandler = () => {};
+      this.webContents = wc;
+      created.push(this);
+    }
+    show() { this.visible = true; }
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    setAlwaysOnTop() {}
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    getNativeWindowHandle() { return Buffer.alloc(8); }
+    loadFile() { this.webContents.emit("did-finish-load"); return Promise.resolve(); }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    close() { this.destroyed = true; this.emit("closed"); }
+  }
+  const disp = {
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    scaleFactor: 1,
+  };
+  const sh = createEncasingShell({
+    platform: "linux",
+    electron: {
+      BrowserWindow: FakeBrowserWindow,
+      ipcMain: { on() {}, handle(ch, fn) { handlers.set(ch, fn); } },
+      screen: {
+        getPrimaryDisplay: () => disp,
+        getDisplayNearestPoint: () => disp,
+        getDisplayMatching: () => disp,
+        getCursorScreenPoint: () => ({ x: 960, y: 540 }),
+      },
+      shell: { openExternal() {} },
+    },
+    narrate: (text, opts) => narrated.push({ text, opts }),
+    shouldAutoSpeak: () => true,
+    snoozeCard: (cid, mins) => snoozed.push({ cid, mins }),
+    statePath: tmpState,
+  });
+  try {
+    sh.showBubble("Card 1 waiting?", 0, { cardId: "card_snooze_1" });
+    assert.equal(created.length, 1);
+    assert.equal(narrated.length, 1);
+    const mcHandler = handlers.get("aither-shell:mc-snapshot");
+    assert.equal(typeof mcHandler, "function");
+    const snap = await mcHandler();
+    assert.equal(typeof snap, "object");
+    assert.ok(snap !== null);
+
+    sh.dispatchAction("bubble.snooze", { cardId: "card_snooze_1", minutes: 15 });
+    assert.deepEqual(snoozed, [{ cid: "card_snooze_1", mins: 15 }]);
+    assert.equal(created[0].isDestroyed(), true);
+
+    const suppressed = sh.showBubble("Card 1 waiting?", 0, { cardId: "card_snooze_1" });
+    assert.deepEqual(suppressed, { ok: true, snoozed: true, cardId: "card_snooze_1" });
+    assert.equal(created.length, 1, "snoozed card must not reopen bubbleWin");
+    assert.equal(narrated.length, 1, "snoozed card must not re-narrate");
+
+    sh.showBubble("Card 1 forced?", 0, { cardId: "card_snooze_1", force: true });
+    assert.equal(created.length, 2, "force: true must reopen even if snoozed");
+  } finally {
+    await sh.shutdown();
     try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
   }
 });
