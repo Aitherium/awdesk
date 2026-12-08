@@ -15,6 +15,7 @@ const {
   STRATAGEM_WIN_COMMANDS,
   isAitheriumHostedUrl,
   isAitheriumLoginUrl,
+  isFirstVisitReturnBounce,
   partitionForAppUrl,
   mintExternalHandoffUrl,
   loadStratagems,
@@ -964,6 +965,100 @@ test("isAitheriumLoginUrl catches Aionyn /signin + /oidc/authorize and tenant ho
     assert.equal(desktopSessionCalls, 0, "tenant host must not blindly inherit platform ensureDesktopSession");
     assert.equal(loaded.length, 1);
     assert.match(loaded[0], /^https:\/\/garg\.aitherium\.com\/decisions/);
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("openNativeAppWindow recovers from Next.js SPA did-navigate-in-page /login and FirstVisitGuard /?returnUrl= bounces", async () => {
+  const { EventEmitter } = require("node:events");
+  assert.equal(
+    isFirstVisitReturnBounce(
+      "https://app.aitherium.com/?returnUrl=%2Fworkspace%2Fsettings%3Fembed%3D1%26desk%3D1",
+      "https://app.aitherium.com/workspace/settings?embed=1&desk=1",
+    ),
+    true,
+  );
+  assert.equal(
+    isFirstVisitReturnBounce("https://app.aitherium.com/workspace/settings", "https://app.aitherium.com/workspace/settings"),
+    false,
+  );
+
+  const tmpState = path.join(os.tmpdir(), `encasing-spa-bounce-${process.pid}-${Date.now()}.json`);
+  let sessionCalls = 0;
+  const views = [];
+  const execCalls = [];
+  class FakeView {
+    constructor(opts) {
+      this.opts = opts;
+      this.loaded = [];
+      this.currentUrl = "";
+      const wc = new EventEmitter();
+      wc.isDestroyed = () => false;
+      wc.close = () => {};
+      wc.setWindowOpenHandler = () => {};
+      wc.insertCSS = () => Promise.resolve();
+      wc.getURL = () => this.currentUrl;
+      wc.executeJavaScript = (code) => { execCalls.push(code); return Promise.resolve(true); };
+      wc.loadURL = (u) => { this.currentUrl = u; this.loaded.push(u); return Promise.resolve(); };
+      this.webContents = wc;
+      views.push(this);
+    }
+    setBounds() {}
+  }
+  class FakeWin extends EventEmitter {
+    constructor() {
+      super();
+      this.contentView = { addChildView() {} };
+      this.webContents = { executeJavaScript: () => Promise.resolve() };
+    }
+    getContentBounds() { return { x: 0, y: 0, width: 1200, height: 800 }; }
+    isDestroyed() { return false; }
+    isMinimized() { return false; }
+    show() {}
+    focus() {}
+    setTitle() {}
+    loadFile() { return Promise.resolve(); }
+    close() { this.emit("closed"); }
+  }
+  const sh = createEncasingShell({
+    platform: "win32",
+    electron: {
+      BrowserWindow: FakeWin,
+      WebContentsView: FakeView,
+      ipcMain: { on() {}, handle() {} },
+      screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 900 } }) },
+      shell: { openExternal() {} },
+    },
+    ensureDesktopSession: async () => { sessionCalls += 1; return true; },
+    statePath: tmpState,
+  });
+  try {
+    sh.dispatchAction("shell.user-hub");
+    await new Promise((r) => setTimeout(r, 25));
+    const v = views[0];
+    assert.equal(sessionCalls, 1);
+    assert.equal(v.loaded.length, 1);
+
+    // Next.js client-side router.replace('/login?...') fires did-navigate-in-page
+    v.webContents.emit("did-navigate-in-page", {}, "https://app.aitherium.com/login?returnUrl=%2Fworkspace%2Fsettings");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(sessionCalls, 2, "did-navigate-in-page /login must force-resync session");
+    assert.equal(v.loaded.length, 2);
+    assert.match(v.loaded[1], /^https:\/\/app\.aitherium\.com\/workspace\/settings\?/);
+
+    // FirstVisitGuard bounce to /?returnUrl=... seeds consent and returns to targetUrl once
+    v.webContents.emit("did-navigate-in-page", {}, "https://app.aitherium.com/?returnUrl=%2Fworkspace%2Fsettings%3Fembed%3D1%26desk%3D1");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(execCalls.some((c) => c.includes("aitheros-consent")), "must seed aitheros-consent on FirstVisitGuard bounce");
+    assert.equal(v.loaded.length, 3);
+    assert.match(v.loaded[2], /^https:\/\/app\.aitherium\.com\/workspace\/settings\?/);
+
+    // Second FirstVisitGuard bounce must not loop
+    v.webContents.emit("did-navigate-in-page", {}, "https://app.aitherium.com/?returnUrl=%2Fworkspace%2Fsettings");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(v.loaded.length, 3, "consent recovery must be one-shot");
   } finally {
     await sh.shutdown();
     try { fs.unlinkSync(tmpState); } catch { /* ignore */ }

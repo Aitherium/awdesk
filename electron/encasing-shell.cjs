@@ -105,6 +105,33 @@ function isAitheriumLoginUrl(rawUrl) {
   }
 }
 
+function isFirstVisitReturnBounce(navUrl, targetUrl) {
+  if (!isAitheriumHostedUrl(navUrl) || !isAitheriumHostedUrl(targetUrl)) return false;
+  try {
+    const nav = new URL(String(navUrl));
+    const tgt = new URL(String(targetUrl));
+    return nav.pathname === "/" && nav.searchParams.has("returnUrl") && tgt.pathname !== "/";
+  } catch {
+    return false;
+  }
+}
+
+const SEED_DESK_CONSENT_JS = `(() => {
+  try {
+    if (!localStorage.getItem("aitheros-consent") && !localStorage.getItem("aitheros-consent-declined")) {
+      localStorage.setItem("aitheros-consent", JSON.stringify({
+        version: "1.0",
+        accepted: true,
+        timestamp: new Date().toISOString(),
+        userAgent: navigator.userAgent || "",
+        source: "desk-shell",
+      }));
+      return true;
+    }
+  } catch {}
+  return false;
+})()`;
+
 function partitionForAppUrl(rawUrl) {
   return isAitheriumHostedUrl(rawUrl) ? HOSTED_APP_PARTITION : WEB_APP_PARTITION;
 }
@@ -1420,12 +1447,12 @@ function createEncasingShell({
               : { name: deskSession.COOKIE_NAME },
           );
           const hit = Array.isArray(cookies) && cookies.find((c) => {
-            if (!c || !c.value) return false;
+            if (!c || !c.value || c.httpOnly === true) return false;
             const dom = String(c.domain || "").toLowerCase();
             if (expectedTenant && targetHost) {
               return dom === targetHost || dom === `.${targetHost}`;
             }
-            return dom.includes("aitherium.com");
+            return dom === deskSession.COOKIE_DOMAIN && (c.path || "/") === "/";
           });
           cookieToken = hit ? String(hit.value) : "";
         } catch { cookieToken = ""; }
@@ -1567,6 +1594,12 @@ function createEncasingShell({
       // Suppress duplicate web fairy widgets when Desk's native fairy orb is already running
       view.webContents.on("dom-ready", () => {
         try { void view.webContents.insertCSS(NATIVE_APP_DEDUP_FAIRY_CSS); } catch { /* ignore */ }
+        if (hosted && typeof view.webContents.executeJavaScript === "function") {
+          try {
+            const cur = typeof view.webContents.getURL === "function" ? String(view.webContents.getURL() || "") : "";
+            if (isAitheriumHostedUrl(cur)) void view.webContents.executeJavaScript(SEED_DESK_CONSENT_JS).catch(() => {});
+          } catch { /* ignore */ }
+        }
       });
       view.webContents.on("page-title-updated", (_ev, pageTitle) => {
         if (win.isDestroyed()) return;
@@ -1581,13 +1614,28 @@ function createEncasingShell({
         }
       });
 
-      const entry = { key: appKey, win, view, url: targetUrl, title: appTitle, hosted, authRetryDone: false };
+      const entry = { key: appKey, win, view, url: targetUrl, title: appTitle, hosted, authRetryDone: false, consentRetryDone: false };
       appWindows.set(appKey, entry);
 
-      // One-shot login-bounce self-heal for hosted *.aitherium.com windows:
-      // if a stale/missing cookie bounced to /login, force-sync from ~/.aither/auth.json once and return to targetUrl.
+      // One-shot login-bounce & first-visit consent self-heal for hosted *.aitherium.com windows:
+      // 1) If a stale/missing cookie bounced to /login (HTTP redirect OR Next.js client router.replace),
+      //    force-sync from ~/.aither/auth.json once and return to targetUrl.
+      // 2) If FirstVisitGuard bounced a clean app origin to /?returnUrl=... before dom-ready seeded
+      //    aitheros-consent, seed consent once and return directly to targetUrl.
       if (hosted) {
-        const onLoginBounce = (_ev, navUrl) => {
+        const onHostedNav = (_ev, navUrl) => {
+          if (!entry.consentRetryDone && isFirstVisitReturnBounce(navUrl, entry.url)) {
+            entry.consentRetryDone = true;
+            const seed = typeof view.webContents.executeJavaScript === "function"
+              ? view.webContents.executeJavaScript(SEED_DESK_CONSENT_JS).catch(() => false)
+              : Promise.resolve(false);
+            void seed.finally(() => {
+              if (!win.isDestroyed() && !view.webContents.isDestroyed()) {
+                void view.webContents.loadURL(entry.url).catch(() => {});
+              }
+            });
+            return;
+          }
           if (entry.authRetryDone) return;
           if (!isAitheriumLoginUrl(navUrl) || isAitheriumLoginUrl(entry.url)) return;
           entry.authRetryDone = true;
@@ -1597,8 +1645,9 @@ function createEncasingShell({
             }
           }).catch(() => {});
         };
-        view.webContents.on("did-navigate", onLoginBounce);
-        view.webContents.on("did-redirect-navigation", onLoginBounce);
+        view.webContents.on("did-navigate", onHostedNav);
+        view.webContents.on("did-redirect-navigation", onHostedNav);
+        view.webContents.on("did-navigate-in-page", onHostedNav);
       }
 
       win.on("closed", () => {
@@ -5184,6 +5233,7 @@ module.exports = {
   STRATAGEM_WIN_COMMANDS,
   isAitheriumHostedUrl,
   isAitheriumLoginUrl,
+  isFirstVisitReturnBounce,
   partitionForAppUrl,
   mintExternalHandoffUrl,
   parseVirtualDesktopsRegistry,

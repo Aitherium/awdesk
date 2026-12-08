@@ -474,17 +474,54 @@ function onAccountChange(fn) {
   return () => accountListeners.delete(fn);
 }
 
-async function partitionCookieToken() {
+const PLATFORM_SHADOW_HOSTS = new Set([
+  "aitherium.com",
+  "www.aitherium.com",
+  "api.aitherium.com",
+  "app.aitherium.com",
+]);
+
+function isCanonicalPlatformCookie(c) {
+  return Boolean(
+    c
+    && String(c.domain || "").toLowerCase() === deskSession.COOKIE_DOMAIN
+    && (c.path || "/") === "/"
+    && c.httpOnly === false
+    && c.value,
+  );
+}
+
+function isPlatformShadowCookie(c) {
+  const dom = String(c?.domain || "").toLowerCase();
+  return Boolean(c && PLATFORM_SHADOW_HOSTS.has(dom));
+}
+
+async function partitionCookieState() {
   try {
-    const cookies = await session
-      .fromPartition(PARTITION)
-      .cookies.get({ name: deskSession.COOKIE_NAME });
-    const hit = cookies.find((c) => (c.domain || "").includes("aitherium.com") && c.value);
-    return hit ? hit.value : "";
+    const ses = session.fromPartition(PARTITION);
+    const cookies = await ses.cookies.get({ name: deskSession.COOKIE_NAME });
+    // Strict canonical match: ONLY Domain=.aitherium.com (httpOnly:false, path:"/").
+    // A host-only cookie on idp.aitherium.com (httpOnly:true) or apex aitherium.com
+    // is NOT sent to app.aitherium.com and must NEVER satisfy the platform cookie check.
+    const hit = cookies.find(isCanonicalPlatformCookie);
+    const hasShadow = cookies.some(isPlatformShadowCookie);
+    let hasSignedOut = false;
+    try {
+      const markers = await ses.cookies.get({ name: "aither_signed_out" });
+      hasSignedOut = Array.isArray(markers) && markers.some((c) => {
+        const d = String(c?.domain || "").toLowerCase();
+        return d === deskSession.COOKIE_DOMAIN || PLATFORM_SHADOW_HOSTS.has(d);
+      });
+    } catch { /* ignore */ }
+    return { token: hit ? hit.value : "", dirty: Boolean(hasShadow || hasSignedOut) };
   } catch (err) {
     log(`cookie check failed: ${err}`);
-    return "";
+    return { token: "", dirty: false };
   }
+}
+
+async function partitionCookieToken() {
+  return (await partitionCookieState()).token;
 }
 
 async function hasSessionCookie() {
@@ -587,9 +624,9 @@ async function readVaultPortalToken() {
 let userSignedOut = false;
 
 async function syncPortalSessionCookie({ force = false, useVault = true } = {}) {
-  const cookieToken = await partitionCookieToken();
+  const { token: cookieToken, dirty: cookieDirty } = await partitionCookieState();
   if (userSignedOut && !force) return accountStatus();
-  if (!force && cookieToken && account.signedIn && Date.now() - account.checkedAt < ACCOUNT_RECHECK_MS) {
+  if (!force && !cookieDirty && cookieToken && account.signedIn && Date.now() - account.checkedAt < ACCOUNT_RECHECK_MS) {
     return accountStatus();
   }
   let verdict;
@@ -610,7 +647,7 @@ async function syncPortalSessionCookie({ force = false, useVault = true } = {}) 
       await setPartitionToken(verdict.token, verdict.expiresAt);
       log(`session set in the window partition from ${verdict.source} (${verdict.state})`);
     } else if (verdict.action === "keep") {
-      if (force && cookieToken) {
+      if ((force || cookieDirty) && cookieToken) {
         // Evict any stale host-only shadows (e.g. on app.aitherium.com) and re-assert the
         // canonical Domain=.aitherium.com cookie so a shadow cannot bounce Veil to /login.
         await setPartitionToken(cookieToken);

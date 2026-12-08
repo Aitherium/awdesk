@@ -328,3 +328,14 @@ test("resolveSession: multi-profile auth.json fallback + fail-closed tenant isol
   assert.equal(mismatch.action, "none");
   assert.equal(mismatch.token, undefined);
 });
+
+test("living-desktop-window: ignores host-only idp.aitherium.com httpOnly cookie and enforces canonical Domain=.aitherium.com", () => {
+  assert.match(ldw, /function isCanonicalPlatformCookie\(/);
+  assert.match(ldw, /=== deskSession\.COOKIE_DOMAIN/);
+  assert.match(ldw, /c\.httpOnly === false/);
+  assert.doesNotMatch(
+    ldw.slice(ldw.indexOf("async function partitionCookieState()"), ldw.indexOf("async function hasSessionCookie()")),
+    /\.includes\("aitherium\.com"\) && c\.value/,
+    "partitionCookieState must never treat a host-only idp.aitherium.com cookie as the platform .aitherium.com cookie",
+  );
+});
