@@ -1598,6 +1598,21 @@ function createEncasingShell({
     if (cmd === "terminal.open" && process.platform === "win32") {
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
     }
+    if (cmd === "app.pillars" || cmd === "app.brain") {
+      const launcher = loadUiLauncher("mission-control-desktop.cjs");
+      const fallbackUrl = "https://app.aitherium.com/workspace/brain";
+      const opts = { width: 1380, height: 880, title: "Six Pillars Cognitive Spine", key: "pillars" };
+      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
+        launcher.ensureMissionControlUrl({ route: "/brain", fallbackUrl }).then((url) => {
+          openNativeAppWindow(url || fallbackUrl, /six pillars|127\.0\.0\.1:9446|brain/i, opts);
+        }).catch(() => {
+          openNativeAppWindow(fallbackUrl, /six pillars|brain/i, opts);
+        });
+      } else {
+        openNativeAppWindow(fallbackUrl, /six pillars|brain/i, opts);
+      }
+      return;
+    }
     if (cmd === "app.aitherone") {
       const launcher = loadUiLauncher("aitherone-desktop.cjs");
       const fallbackUrl = "https://one.aitherium.com/";
@@ -1680,54 +1695,22 @@ function createEncasingShell({
     if (cmd === "app.mail") { openStandaloneApp("https://mail.aitherium.com/", /aithermail|mail\.aitherium/i, { width: 1260, height: 840 }); return; }
     if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
     if (cmd === "app.artcraft" || cmd === "app.draw") {
-      const launcher = loadUiLauncher("aitherone-desktop.cjs");
-      const fallbackUrl = "https://one.aitherium.com/?tab=craft";
-      const re = /artcraft|image studio|127\.0\.0\.1:8224/i;
-      const opts = { width: 1380, height: 880, title: "ArtCraft Studio", key: "artcraft" };
-      if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
-        launcher.ensureAitherOneUrl({ tab: "artcraft", fallbackUrl }).then((url) => {
-          openNativeAppWindow(url || fallbackUrl, re, opts);
-        }).catch(() => {
-          openNativeAppWindow(fallbackUrl, re, opts);
-        });
-      } else {
-        openNativeAppWindow(fallbackUrl, re, opts);
-      }
+      openNativeAppWindow("https://app.aitherium.com/solo?app=image-studio", /artcraft|image studio/i, { width: 1380, height: 880, title: "ArtCraft · Image Studio", key: "artcraft" });
       return;
     }
     if (cmd === "app.pulse") { toggleMissionControl("pulse"); return; }
     if (cmd === "app.pulse.web") { openNativeAppWindow("https://pulse.aitherium.com/", /fleet pulse|pulse\.aitherium/i, { width: 1320, height: 860, title: "Fleet Pulse", key: "pulse-web" }); return; }
-    if (cmd === "app.darkmatters") { openStandaloneApp("https://aitherium.com/?app=darkmatters", /dark.?matters/i, { width: 1400, height: 900 }); return; }
-    if (cmd === "app.mediaforge" || cmd === "app.eusyra") {
-      const launcher = loadUiLauncher("aitherone-desktop.cjs");
-      const fallbackUrl = "https://app.aitherium.com/studio?mode=media";
-      const re = /media|iris|eusyra|127\.0\.0\.1:8224/i;
-      const opts = { width: 1380, height: 880 };
-      if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
-        launcher.ensureAitherOneUrl({ tab: "artcraft", fallbackUrl }).then((url) => {
-          openStandaloneApp(url || fallbackUrl, re, opts);
-        }).catch(() => {
-          openStandaloneApp(fallbackUrl, re, opts);
-        });
-      } else {
-        openStandaloneApp(fallbackUrl, re, opts);
-      }
+    if (cmd === "app.darkmatters") { openNativeAppWindow("https://aitherium.com/?app=darkmatters", /dark.?matters/i, { width: 1400, height: 900, title: "Dark Matters", key: "darkmatters" }); return; }
+    if (cmd === "app.mediaforge") {
+      openNativeAppWindow("https://app.aitherium.com/studio?mode=media", /media|iris|studio/i, { width: 1380, height: 880, title: "Iris Media Studio", key: "mediaforge" });
+      return;
+    }
+    if (cmd === "app.eusyra") {
+      openNativeAppWindow("https://app.aitherium.com/solo?app=eusyra", /eusyra/i, { width: 1360, height: 880, title: "Eusyra Studio", key: "eusyra" });
       return;
     }
     if (cmd === "app.fusion") {
-      const launcher = loadUiLauncher("aitherone-desktop.cjs");
-      const fallbackUrl = "https://app.aitherium.com/router";
-      const re = /fusion|router|127\.0\.0\.1:8224/i;
-      const opts = { width: 1360, height: 880 };
-      if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
-        launcher.ensureAitherOneUrl({ tab: "roadmap", fallbackUrl }).then((url) => {
-          openStandaloneApp(url || fallbackUrl, re, opts);
-        }).catch(() => {
-          openStandaloneApp(fallbackUrl, re, opts);
-        });
-      } else {
-        openStandaloneApp(fallbackUrl, re, opts);
-      }
+      openNativeAppWindow("https://app.aitherium.com/settings/fusion", /fusion|router/i, { width: 1320, height: 860, title: "Aither Fusion Center", key: "fusion" });
       return;
     }
     if (cmd === "app.saga") { openStandaloneApp("https://saga.aitherium.com/?view=creative", /saga/i, { width: 1360, height: 880 }); return; }
@@ -4121,7 +4104,7 @@ const STRATAGEM_WIN_COMMANDS = Object.freeze({
   call_copilot: "shell.sidecar",
   call_dictate: "input.dictate",
   call_agent_do: "agent.do",
-  call_pillars: "app.aitherone",
+  call_pillars: "app.pillars",
   call_decisions: "inbox.open",
   call_radial: "radial.open",
   call_palette: "launcher.open",
