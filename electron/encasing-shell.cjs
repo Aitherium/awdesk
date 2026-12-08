@@ -94,7 +94,12 @@ function isAitheriumLoginUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || ""));
     const p = u.pathname.toLowerCase();
-    return p === "/login" || p.startsWith("/login/") || p === "/auth/login" || p.startsWith("/auth/login/");
+    return p === "/login" || p.startsWith("/login/")
+      || p === "/auth/login" || p.startsWith("/auth/login/")
+      || p === "/signin" || p.startsWith("/signin/")
+      || p === "/sign-in" || p.startsWith("/sign-in/")
+      || p === "/auth/signin" || p.startsWith("/auth/signin/")
+      || p === "/oidc/authorize" || p.startsWith("/oidc/authorize/");
   } catch {
     return false;
   }
@@ -128,43 +133,57 @@ async function mintExternalHandoffUrl(targetUrl, {
   if (parsed.pathname.toLowerCase().startsWith("/api/auth/")) return raw;
   if (typeof fetchImpl !== "function") return raw;
 
-  let token;
+  const deskSession = require("./desk-session.cjs");
+  const expectedTenant = deskSession.expectedTenantForUrl(raw);
+  const candidateTokens = [];
   try {
     if (typeof readToken === "function") {
-      const res = await readToken();
-      token = typeof res === "string" ? res.trim() : String(res?.token || "").trim();
+      const res = await readToken({ expectedTenant, targetUrl: raw });
+      const tok = typeof res === "string" ? res.trim() : String(res?.token || "").trim();
+      if (tok) candidateTokens.push(tok);
     } else {
-      const deskSession = require("./desk-session.cjs");
-      token = String(deskSession.readAuthStoreToken?.()?.token || "").trim();
+      const list = deskSession.readAuthStoreTokens?.({ expectedTenant }) || [];
+      for (const item of list) {
+        if (item && item.token) candidateTokens.push(String(item.token).trim());
+      }
     }
   } catch {
-    token = "";
+    /* ignore */
   }
-  if (!token) return raw;
+  if (candidateTokens.length === 0) return raw;
 
-  const ctl = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
-  try {
-    const res = await fetchImpl(`${String(idpBase).replace(/\/+$/, "")}/auth/handoff/mint`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({ client: "awdesk-shell", audience: parsed.origin }),
-      signal: ctl ? ctl.signal : undefined,
-    });
-    if (!res || !res.ok) return raw;
-    const data = await res.json().catch(() => null);
-    const ticket = typeof data?.ticket === "string" ? data.ticket.trim() : "";
-    if (!ticket) return raw;
-    return `${String(handoffHost).replace(/\/+$/, "")}/api/auth/local-handoff?ticket=${encodeURIComponent(ticket)}&return=${encodeURIComponent(raw)}`;
-  } catch {
-    return raw;
-  } finally {
-    if (timer) clearTimeout(timer);
+  for (const token of candidateTokens) {
+    const ctl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetchImpl(`${String(idpBase).replace(/\/+$/, "")}/auth/handoff/mint`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": "AitherDesk/1.0",
+        },
+        body: JSON.stringify({
+          client: "awdesk-shell",
+          audience: parsed.origin,
+          ...(expectedTenant ? { expected_tenant: expectedTenant } : {}),
+        }),
+        signal: ctl ? ctl.signal : undefined,
+      });
+      if (!res || !res.ok) continue;
+      const data = await res.json().catch(() => null);
+      const ticket = typeof data?.ticket === "string" ? data.ticket.trim() : "";
+      if (!ticket) continue;
+      const targetHandoffHost = expectedTenant ? parsed.origin : String(handoffHost).replace(/\/+$/, "");
+      return `${targetHandoffHost}/api/auth/local-handoff?ticket=${encodeURIComponent(ticket)}&return=${encodeURIComponent(raw)}`;
+    } catch {
+      /* try next candidate */
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
+  return raw;
 }
 const WINSTRIP_HEIGHT = 30;
 const LEFT_WIDTH = 236;
@@ -1368,14 +1387,23 @@ function createEncasingShell({
     "}",
   ].join("\n");
 
-  let hostedSessionPending = null;
-  async function ensureHostedSession({ force = false } = {}) {
-    if (!force && hostedSessionPending) return hostedSessionPending;
+  const hostedSessionPendingByScope = new Map();
+  async function ensureHostedSession({ force = false, targetUrl = "" } = {}) {
+    const deskSession = require("./desk-session.cjs");
+    const expectedTenant = deskSession.expectedTenantForUrl(targetUrl);
+    const scopeKey = expectedTenant || "__platform__";
+    if (!force && hostedSessionPendingByScope.has(scopeKey)) {
+      return hostedSessionPendingByScope.get(scopeKey);
+    }
     const task = (async () => {
-      if (typeof ensureDesktopSession === "function") {
+      // Platform hosts share living-desktop's synced session first; if it returns false
+      // (e.g. stale state), fall through to direct multi-profile auth.json hydration.
+      // Customer tenant hosts (e.g. garg.aitherium.com) ALWAYS run strict tenant-matched
+      // resolution below and NEVER accept an unchecked platform cookie (fail closed).
+      if (!expectedTenant && typeof ensureDesktopSession === "function") {
         try {
           const ok = await ensureDesktopSession({ force });
-          return Boolean(ok);
+          if (ok) return true;
         } catch {
           /* fall through to direct partition sync */
         }
@@ -1383,27 +1411,43 @@ function createEncasingShell({
       const ses = electron?.session?.fromPartition?.(HOSTED_APP_PARTITION);
       if (!ses || !ses.cookies) return false;
       try {
-        const deskSession = require("./desk-session.cjs");
         let cookieToken = "";
         try {
-          const cookies = await ses.cookies.get({ name: deskSession.COOKIE_NAME });
-          const hit = Array.isArray(cookies) && cookies.find((c) => (c.domain || "").includes("aitherium.com") && c.value);
+          const targetHost = targetUrl ? new URL(String(targetUrl)).hostname.toLowerCase() : "";
+          const cookies = await ses.cookies.get(
+            expectedTenant && targetHost
+              ? { url: `https://${targetHost}`, name: deskSession.COOKIE_NAME }
+              : { name: deskSession.COOKIE_NAME },
+          );
+          const hit = Array.isArray(cookies) && cookies.find((c) => {
+            if (!c || !c.value) return false;
+            const dom = String(c.domain || "").toLowerCase();
+            if (expectedTenant && targetHost) {
+              return dom === targetHost || dom === `.${targetHost}`;
+            }
+            return dom.includes("aitherium.com");
+          });
           cookieToken = hit ? String(hit.value) : "";
         } catch { cookieToken = ""; }
         const verdict = await deskSession.resolveSession({
           cookieToken: force ? "" : cookieToken,
-          authStore: () => deskSession.readAuthStoreToken(),
+          authStores: () => deskSession.readAuthStoreTokens({ expectedTenant }),
           vault: async () => "",
           check: (t) => deskSession.checkToken(t),
+          expectedTenant,
         });
         if (verdict.action === "set" && verdict.token) {
-          for (const u of ["https://aitherium.com", "https://www.aitherium.com", "https://api.aitherium.com", "https://app.aitherium.com"]) {
+          const clearUrls = expectedTenant && targetUrl
+            ? [new URL(String(targetUrl)).origin]
+            : ["https://aitherium.com", "https://www.aitherium.com", "https://api.aitherium.com", "https://app.aitherium.com"];
+          for (const u of clearUrls) {
             try { await ses.cookies.remove(u, deskSession.COOKIE_NAME); } catch { /* ignore */ }
-          }
-          for (const u of ["https://aitherium.com", "https://app.aitherium.com"]) {
             try { await ses.cookies.remove(u, "aither_signed_out"); } catch { /* ignore */ }
           }
-          await ses.cookies.set(deskSession.cookieDetails(verdict.token, { expiresAt: verdict.expiresAt }));
+          await ses.cookies.set(deskSession.cookieDetails(verdict.token, {
+            expiresAt: verdict.expiresAt,
+            targetUrl,
+          }));
           return true;
         }
         return verdict.action === "keep";
@@ -1412,8 +1456,12 @@ function createEncasingShell({
       }
     })();
     if (!force) {
-      hostedSessionPending = task;
-      task.finally(() => { if (hostedSessionPending === task) hostedSessionPending = null; });
+      hostedSessionPendingByScope.set(scopeKey, task);
+      task.finally(() => {
+        if (hostedSessionPendingByScope.get(scopeKey) === task) {
+          hostedSessionPendingByScope.delete(scopeKey);
+        }
+      });
     }
     return task;
   }
@@ -1441,7 +1489,7 @@ function createEncasingShell({
             existing.url = targetUrl;
             existing.authRetryDone = false;
             if (hosted) {
-              void ensureHostedSession({ force: bouncedToLogin }).finally(() => {
+              void ensureHostedSession({ force: bouncedToLogin, targetUrl }).finally(() => {
                 if (!existing.win.isDestroyed() && !existing.view.webContents.isDestroyed()) {
                   void existing.view.webContents.loadURL(targetUrl).catch(() => {});
                 }
@@ -1543,7 +1591,7 @@ function createEncasingShell({
           if (entry.authRetryDone) return;
           if (!isAitheriumLoginUrl(navUrl) || isAitheriumLoginUrl(entry.url)) return;
           entry.authRetryDone = true;
-          void ensureHostedSession({ force: true }).then((signedIn) => {
+          void ensureHostedSession({ force: true, targetUrl: entry.url }).then((signedIn) => {
             if (signedIn && !win.isDestroyed() && !view.webContents.isDestroyed()) {
               void view.webContents.loadURL(entry.url).catch(() => {});
             }
@@ -1562,7 +1610,7 @@ function createEncasingShell({
         query: { key: appKey, title: appTitle, url: targetUrl },
       });
       if (hosted) {
-        void ensureHostedSession({ force: false }).finally(() => {
+        void ensureHostedSession({ force: false, targetUrl }).finally(() => {
           if (!win.isDestroyed() && !view.webContents.isDestroyed()) {
             void view.webContents.loadURL(targetUrl).catch(() => {});
           }
@@ -2731,7 +2779,7 @@ function createEncasingShell({
           const curUrl = typeof view.webContents.getURL === "function" ? String(view.webContents.getURL() || "") : "";
           if (entry.hosted && isAitheriumLoginUrl(curUrl) && !isAitheriumLoginUrl(entry.url)) {
             entry.authRetryDone = false;
-            void ensureHostedSession({ force: true }).finally(() => {
+            void ensureHostedSession({ force: true, targetUrl: entry.url }).finally(() => {
               if (!win.isDestroyed() && !view.webContents.isDestroyed()) {
                 void view.webContents.loadURL(entry.url).catch(() => {});
               }

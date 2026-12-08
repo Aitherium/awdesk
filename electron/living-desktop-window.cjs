@@ -597,6 +597,7 @@ async function syncPortalSessionCookie({ force = false, useVault = true } = {}) 
     verdict = await deskSession.resolveSession({
       cookieToken,
       authStore: () => deskSession.readAuthStoreToken(),
+      authStores: () => deskSession.readAuthStoreTokens(),
       vault: useVault ? readVaultPortalToken : async () => "",
       check: (t) => deskSession.checkToken(t),
     });
@@ -609,9 +610,15 @@ async function syncPortalSessionCookie({ force = false, useVault = true } = {}) 
       await setPartitionToken(verdict.token, verdict.expiresAt);
       log(`session set in the window partition from ${verdict.source} (${verdict.state})`);
     } else if (verdict.action === "keep") {
-      const ses = session.fromPartition(PARTITION);
-      for (const u of ["https://aitherium.com", "https://app.aitherium.com"]) {
-        try { await ses.cookies.remove(u, "aither_signed_out"); } catch { /* not there */ }
+      if (force && cookieToken) {
+        // Evict any stale host-only shadows (e.g. on app.aitherium.com) and re-assert the
+        // canonical Domain=.aitherium.com cookie so a shadow cannot bounce Veil to /login.
+        await setPartitionToken(cookieToken);
+      } else {
+        const ses = session.fromPartition(PARTITION);
+        for (const u of ["https://aitherium.com", "https://app.aitherium.com"]) {
+          try { await ses.cookies.remove(u, "aither_signed_out"); } catch { /* not there */ }
+        }
       }
     } else if (verdict.action === "clear") {
       await clearPartitionToken();

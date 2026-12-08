@@ -3346,3 +3346,53 @@ test("swarmDrag('end') leaves a pinned fairy where dropped with zero corner snap
   await wait(80);
   assert.deepEqual(orbWindow.state().swarmView.pins.atlas, dropped, "pin stays at dropped spot without snapping to foreground corner");
 });
+
+test("Decision Card Show details expands full card inline without popping a web login window, and pin keeps it open", async () => {
+  const html = fs.readFileSync(path.join(__dirname, "orb.html"), "utf8");
+  const nudge = html.slice(html.indexOf('if (view === "nudge")'), html.indexOf('if (view === "bubble")'));
+  assert.match(nudge, /id="n-details"/, "inline expandable details drawer exists in whisper card");
+  assert.match(nudge, /toggleInlineDetails\(\)/, "Show details toggles inline details rather than popping a web window");
+  assert.match(nudge, /button\("Open in Decisions", "link", \(\) => api\.nudgeAct\("open"\)/, "full Decisions window remains reachable as secondary button inside details");
+
+  const fa = require("./fairy-attention.cjs");
+  const longDetail = "port to origin/develop needs a human: " + "x".repeat(600);
+  const view = fa.whisperView({
+    card: {
+      id: "d-vrh2",
+      title: "port to origin/develop needs a human: f9a8606f7f",
+      summary: longDetail,
+      facts: ["fact-1", "fact-2", "fact-3", "fact-4", "fact-5", "fact-6"],
+      options: [
+        { key: "approve", label: "Approve", recommended: true },
+        { key: "reject", label: "Reject" },
+        { key: "hold", label: "Hold" },
+        { key: "retry", label: "Retry later" },
+        { key: "skip", label: "Skip commit" },
+      ],
+      source: "awgit",
+      host: "DESKTOP-EG38V5F",
+    },
+    level: fa.LEVEL.GLOW,
+    why: "Needs you",
+    more: 0,
+  }, Date.now());
+  assert.ok(view.details, "whisperView carries full details payload");
+  assert.ok(view.details.summary.length > 500, "details.summary is not clipped to 420 chars");
+  assert.equal(view.details.facts.length, 6, "details.facts carries all facts beyond face cap");
+  assert.equal(view.details.options.length, 5, "details.options carries all options beyond 4-item face cap");
+  assert.equal(view.details.source, "awgit");
+
+  // nudgeAct("pin") pins the currently shown whisper card without opening the web window.
+  let openedCount = 0;
+  startAttention({ open: () => { openedCount += 1; } });
+  orbWindow.setAttentionCards([{
+    id: "d-vrh2",
+    title: "port to origin/develop needs a human",
+    options: [{ key: "approve", label: "Approve" }],
+    createdAt: Date.now(),
+  }]);
+  orbWindow.peekCard("d-vrh2", { explicit: false });
+  const pinned = await orbWindow.nudgeAct("pin");
+  assert.equal(pinned.ok, true);
+  assert.equal(openedCount, 0, "pinning for inline details must not open a web window");
+});

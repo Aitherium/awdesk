@@ -5662,6 +5662,11 @@ async function nudgeAct(action, key) {
     confirmThenEnd(n, pending ? "Finish it in the approval window" : `Done: ${opt.label || opt.key}`, "acted");
     return { ok: true, pending };
   }
+  if (what === "pin") {
+    n.until = Math.max(n.until, Date.now() + fairyMenu.PINNED_MS);
+    n.explicit = true;
+    return { ok: true };
+  }
   if (what === "open" || what === "more") {
     // "more" is the QUEUE, not "open some card": the Inbox opened on whatever it
     // last showed, which is how a card a session was blocked on stayed unfound

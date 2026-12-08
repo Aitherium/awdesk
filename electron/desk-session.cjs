@@ -50,6 +50,75 @@ const COOKIE_NAME = "aither_auth_token";
 const COOKIE_DOMAIN = ".aitherium.com";
 const COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
 
+/** First-party platform subdomains that are NOT customer tenant slugs. */
+const FIRST_PARTY_PLATFORM_HOSTS = Object.freeze(new Set([
+  "aitherium.com", "www", "app", "api", "idp", "mail", "relay", "pulse", "saga",
+  "one", "os", "portal", "docs", "blog", "status", "cloud", "auth", "account",
+  "accounts", "cdn", "static", "assets", "ws", "stream", "media", "studio",
+  "live", "chat", "search", "code", "git", "hub", "console", "admin", "billing",
+  "help", "support", "iris", "lyra", "atlas", "hera", "demiurge", "vera",
+]));
+
+const PLATFORM_HOME_TENANTS = Object.freeze(new Set(["platform", "tnt_aitherium", "aitherium"]));
+
+function normalizeTenant(value) {
+  return String(value || "").trim().toLowerCase();
+}
+
+/**
+ * Derive an expected customer tenant slug from a *.aitherium.com URL (e.g.
+ * `https://garg.aitherium.com/chat` -> `"garg"`), or `""` for platform/apex hosts.
+ */
+function expectedTenantForUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (u.protocol !== "https:") return "";
+    const host = u.hostname.toLowerCase();
+    if (host === "aitherium.com" || !host.endsWith(".aitherium.com")) return "";
+    const sub = host.slice(0, -".aitherium.com".length);
+    if (!sub || sub.includes(".") || FIRST_PARTY_PLATFORM_HOSTS.has(sub)) return "";
+    return sub;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Fail-closed tenant compatibility check between `expectedTenant` and a profile/identity's
+ * `(tenantId, tenantSlug)`. Normalizes `tnt_<slug>` <-> `<slug>` (with `-`/`_` equivalence).
+ * Platform admins (`platform` <-> `tnt_aitherium`) match platform home tenants, NEVER
+ * unrelated customer tenants unless explicitly opted in.
+ */
+function tenantMatches(expectedTenant, tenantId = "", tenantSlug = "", { isPlatformAdmin = false } = {}) {
+  const want = normalizeTenant(expectedTenant);
+  if (!want) return true;
+  const tid = normalizeTenant(tenantId);
+  const slug = normalizeTenant(tenantSlug);
+  const cands = new Set();
+  for (const raw of [tid, slug]) {
+    if (!raw) continue;
+    cands.add(raw);
+    cands.add(raw.replace(/-/g, "_"));
+    cands.add(raw.replace(/_/g, "-"));
+    if (raw.startsWith("tnt_")) {
+      const bare = raw.slice(4);
+      cands.add(bare);
+      cands.add(bare.replace(/_/g, "-"));
+    } else {
+      cands.add(`tnt_${raw.replace(/-/g, "_")}`);
+    }
+  }
+  if (cands.size === 0) return false;
+  const wantNorm = want.replace(/-/g, "_");
+  if (cands.has(want) || cands.has(wantNorm)) return true;
+  if (wantNorm.startsWith("tnt_") && cands.has(wantNorm.slice(4))) return true;
+  if (!wantNorm.startsWith("tnt_") && cands.has(`tnt_${wantNorm}`)) return true;
+  if (isPlatformAdmin && PLATFORM_HOME_TENANTS.has(tid) && PLATFORM_HOME_TENANTS.has(wantNorm)) {
+    return true;
+  }
+  return false;
+}
+
 /** An auth.json profile endpoint is Aitherium's only when it is https on aitherium.com. */
 function isAitheriumEndpoint(raw) {
   try {
@@ -61,51 +130,111 @@ function isAitheriumEndpoint(raw) {
   }
 }
 
+function profileTenantInfo(name, profile) {
+  const user = profile && typeof profile.user === "object" && profile.user ? profile.user : {};
+  let tenantId = normalizeTenant(profile?.tenant_id || user.tenant_id || "");
+  let tenantSlug = normalizeTenant(profile?.tenant_slug || user.tenant_slug || "");
+  if (!tenantId && !tenantSlug && typeof name === "string" && name.includes("::")) {
+    const suffix = normalizeTenant(name.split("::").slice(1).join("::"));
+    if (suffix) {
+      if (suffix.startsWith("tnt_")) tenantId = suffix;
+      else tenantSlug = suffix;
+    }
+  }
+  const roles = Array.isArray(user.roles) ? user.roles.map((r) => normalizeTenant(r)) : [];
+  const tier = normalizeTenant(profile?.account_tier || user.account_tier || "");
+  const isPlatformAdmin = tier === "platform_admin"
+    || roles.includes("super_admin")
+    || roles.includes("platform_admin");
+  return { tenantId, tenantSlug, isPlatformAdmin };
+}
+
 /**
- * The best usable Aitherium token in an auth.json text, or null.
- * Skips: the `local` profile (a loopback gateway key, not an Identity session), any
- * profile whose endpoint is not Aitherium's, and any token at or near expiry.
+ * All usable Aitherium tokens in an auth.json text in priority order.
+ * Skips: the `local` profile, non-Aitherium endpoints, expired tokens, and
+ * (when `expectedTenant` is provided) any profile belonging to a different tenant
+ * (fail closed — never cross-tenant).
  */
-function pickAuthStoreToken(text, { now = Date.now() } = {}) {
+function pickAuthStoreTokens(text, { now = Date.now(), expectedTenant = "" } = {}) {
   let store;
   try {
     store = JSON.parse(String(text || ""));
   } catch {
-    return null;
+    return [];
   }
   const profiles = store && typeof store.profiles === "object" && store.profiles ? store.profiles : {};
+  const wantTenant = normalizeTenant(expectedTenant);
+  const allNames = Object.keys(profiles);
   const order = [];
-  for (const name of [store.active_profile, ...PROFILE_ORDER, ...Object.keys(profiles)]) {
+  // When targeting a specific tenant, prefer explicit `<host>::<tenant>` keys first.
+  if (wantTenant) {
+    for (const name of allNames) {
+      if (name.includes("::")) {
+        const info = profileTenantInfo(name, profiles[name]);
+        if (tenantMatches(wantTenant, info.tenantId, info.tenantSlug, { isPlatformAdmin: info.isPlatformAdmin })) {
+          order.push(name);
+        }
+      }
+    }
+  }
+  for (const name of [store.active_profile, ...PROFILE_ORDER, ...allNames]) {
     if (typeof name === "string" && name && !order.includes(name)) order.push(name);
   }
+  const out = [];
+  const seenTokens = new Set();
   for (const name of order) {
+    if (name === "local") continue;
     const p = profiles[name];
     if (!p || typeof p !== "object") continue;
     const token = typeof p.access_token === "string" ? p.access_token.trim() : "";
-    if (!token || !isAitheriumEndpoint(p.endpoint)) continue;
+    if (!token || seenTokens.has(token) || !isAitheriumEndpoint(p.endpoint)) continue;
     const exp = Date.parse(p.expires_at || "");
     if (Number.isFinite(exp) && exp - now < EXPIRY_SKEW_MS) continue;
+    const info = profileTenantInfo(name, p);
+    if (wantTenant) {
+      // Fail closed when a profile carries no matching tenant or a foreign tenant.
+      if (!tenantMatches(wantTenant, info.tenantId, info.tenantSlug, { isPlatformAdmin: info.isPlatformAdmin })) {
+        continue;
+      }
+    }
+    seenTokens.add(token);
     const user = p.user && typeof p.user === "object" ? p.user : {};
-    return {
+    out.push({
       token,
       profile: name,
       username: String(user.username || ""),
+      tenantId: info.tenantId,
+      tenantSlug: info.tenantSlug,
       expiresAt: Number.isFinite(exp) ? exp : null,
-    };
+    });
   }
-  return null;
+  return out;
+}
+
+/**
+ * The best usable Aitherium token in an auth.json text, or null.
+ * Skips: the `local` profile (a loopback gateway key, not an Identity session), any
+ * profile whose endpoint is not Aitherium's, any token at or near expiry, and any
+ * profile whose tenant conflicts with `expectedTenant`.
+ */
+function pickAuthStoreToken(text, { now = Date.now(), expectedTenant = "" } = {}) {
+  return pickAuthStoreTokens(text, { now, expectedTenant })[0] || null;
 }
 
 function authStorePath(homeDir = os.homedir()) {
   return path.join(homeDir, ".aither", "auth.json");
 }
 
-function readAuthStoreToken({ homeDir = os.homedir(), fsImpl = fs, now = Date.now() } = {}) {
+function readAuthStoreTokens({ homeDir = os.homedir(), fsImpl = fs, now = Date.now(), expectedTenant = "" } = {}) {
   try {
-    return pickAuthStoreToken(fsImpl.readFileSync(authStorePath(homeDir), "utf8"), { now });
+    return pickAuthStoreTokens(fsImpl.readFileSync(authStorePath(homeDir), "utf8"), { now, expectedTenant });
   } catch {
-    return null;
+    return [];
   }
+}
+
+function readAuthStoreToken({ homeDir = os.homedir(), fsImpl = fs, now = Date.now(), expectedTenant = "" } = {}) {
+  return readAuthStoreTokens({ homeDir, fsImpl, now, expectedTenant })[0] || null;
 }
 
 /**
@@ -126,7 +255,11 @@ async function checkToken(token, { idp = oidc.DEFAULT_IDP, fetchImpl = globalThi
   const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
   try {
     const res = await fetchImpl(`${base}/auth/me`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        "User-Agent": "AitherDesk/1.0",
+      },
       signal: ctl ? ctl.signal : undefined,
     });
     if (res.status === 401 || res.status === 403) return { state: "invalid", username: "" };
@@ -139,9 +272,14 @@ async function checkToken(token, { idp = oidc.DEFAULT_IDP, fetchImpl = globalThi
     }
     // The tenant fields only (desk-tenant-auto.cjs finds the workspace host from them).
     const identity = tenantAuto.tenantIdentity(body);
+    const roles = Array.isArray(body && body.roles) ? body.roles.map((r) => normalizeTenant(r)) : [];
+    const isPlatformAdmin = normalizeTenant(body && body.account_tier) === "platform_admin"
+      || roles.includes("super_admin")
+      || roles.includes("platform_admin");
     return {
       state: "valid", username: String((body && (body.username || body.preferred_username)) || ""),
       ...(identity ? { identity } : {}),
+      ...(isPlatformAdmin ? { isPlatformAdmin: true } : {}),
     };
   } catch {
     return { state: "unknown", username: "" };
@@ -150,31 +288,61 @@ async function checkToken(token, { idp = oidc.DEFAULT_IDP, fetchImpl = globalThi
   }
 }
 
+function verdictMatchesExpectedTenant(verdict, expectedTenant) {
+  const want = normalizeTenant(expectedTenant);
+  if (!want) return true;
+  if (!verdict || verdict.state !== "valid") return false;
+  const id = verdict.identity || {};
+  return tenantMatches(want, id.tenantId || "", id.tenantSlug || "", {
+    isPlatformAdmin: Boolean(verdict.isPlatformAdmin),
+  });
+}
+
 /**
  * Decide what the partition cookie should be.
  *
- *   cookieToken   the aither_auth_token value the partition holds now ("" if none)
- *   authStore()   => pickAuthStoreToken result | null
- *   vault()       => Promise<string>  the owner box's vault token ("" if none)
- *   check(token)  => Promise<{state, username, identity?}>
+ *   cookieToken     the aither_auth_token value the partition holds now ("" if none)
+ *   authStore()     => pickAuthStoreToken result | null (single-profile test seam)
+ *   authStores()    => pickAuthStoreTokens result[] (multi-profile iteration)
+ *   vault()         => Promise<string>  the owner box's vault token ("" if none)
+ *   check(token)    => Promise<{state, username, identity?, isPlatformAdmin?}>
+ *   expectedTenant  optional tenant slug/id (fail closed: refuses cross-tenant tokens)
  *
  * Resolves { action: "keep"|"set"|"clear"|"none", token?, source, username, state }.
- * "set" carries the token the caller writes; "clear" means the cookie is dead and
- * nothing replaces it (the window must offer Sign in, not pretend).
  */
-async function resolveSession({ cookieToken = "", authStore = () => null, vault = async () => "", check }) {
+async function resolveSession({
+  cookieToken = "",
+  authStore = () => null,
+  authStores = null,
+  vault = async () => "",
+  check,
+  expectedTenant = "",
+}) {
+  const wantTenant = normalizeTenant(expectedTenant);
   let cookieDead = false;
+  const tried = new Set();
   if (cookieToken) {
+    tried.add(cookieToken);
     const v = await check(cookieToken);
-    if (v.state !== "invalid") {
+    if (v.state !== "invalid" && (!wantTenant || verdictMatchesExpectedTenant(v, wantTenant))) {
       return { action: "keep", source: "cookie", username: v.username, state: v.state, identity: v.identity || null };
     }
-    cookieDead = true;
+    if (v.state === "invalid") cookieDead = true;
   }
-  const stored = authStore();
-  if (stored && stored.token && stored.token !== cookieToken) {
+  const candidates = [];
+  if (typeof authStores === "function") {
+    const list = authStores();
+    if (Array.isArray(list)) candidates.push(...list);
+  }
+  if (candidates.length === 0 && typeof authStore === "function") {
+    const one = authStore();
+    if (one) candidates.push(one);
+  }
+  for (const stored of candidates) {
+    if (!stored || !stored.token || tried.has(stored.token)) continue;
+    tried.add(stored.token);
     const v = await check(stored.token);
-    if (v.state !== "invalid") {
+    if (v.state !== "invalid" && (!wantTenant || verdictMatchesExpectedTenant(v, wantTenant))) {
       return {
         action: "set", token: stored.token, source: `auth.json:${stored.profile}`,
         username: v.username || stored.username, state: v.state, expiresAt: stored.expiresAt,
@@ -188,20 +356,38 @@ async function resolveSession({ cookieToken = "", authStore = () => null, vault 
   } catch {
     vaultToken = "";
   }
-  if (vaultToken && vaultToken !== cookieToken) {
+  if (vaultToken && !tried.has(vaultToken)) {
     const v = await check(vaultToken);
-    if (v.state !== "invalid") {
-      return { action: "set", token: vaultToken, source: "vault", username: v.username, state: v.state,
-        identity: v.identity || null };
+    if (v.state !== "invalid" && (!wantTenant || verdictMatchesExpectedTenant(v, wantTenant))) {
+      return {
+        action: "set", token: vaultToken, source: "vault", username: v.username, state: v.state,
+        identity: v.identity || null,
+      };
     }
   }
   return { action: cookieDead ? "clear" : "none", source: "", username: "", state: "signed-out" };
 }
 
 /** The Electron cookies.set() details for a token (canonical Veil contract). */
-function cookieDetails(token, { now = Date.now(), expiresAt = null } = {}) {
+function cookieDetails(token, { now = Date.now(), expiresAt = null, targetUrl = "" } = {}) {
   const cap = Math.floor(now / 1000) + COOKIE_MAX_AGE_S;
   const exp = Number.isFinite(expiresAt) && expiresAt ? Math.min(cap, Math.floor(expiresAt / 1000)) : cap;
+  const tenantSlug = expectedTenantForUrl(targetUrl);
+  if (tenantSlug) {
+    // Customer tenant host (e.g. https://garg.aitherium.com): keep host-scoped so a
+    // tenant session never overwrites the wildcard `.aitherium.com` platform cookie.
+    const u = new URL(String(targetUrl));
+    return {
+      url: u.origin,
+      name: COOKIE_NAME,
+      value: token,
+      path: "/",
+      secure: true,
+      httpOnly: false,
+      sameSite: "lax",
+      expirationDate: exp,
+    };
+  }
   return {
     url: "https://aitherium.com",
     name: COOKIE_NAME,
@@ -292,6 +478,9 @@ function accountLine(account) {
 
 module.exports = {
   COOKIE_NAME, COOKIE_DOMAIN, COOKIE_MAX_AGE_S, EXPIRY_SKEW_MS, PROFILE_ORDER,
-  isAitheriumEndpoint, pickAuthStoreToken, authStorePath, readAuthStoreToken, checkToken,
+  FIRST_PARTY_PLATFORM_HOSTS, PLATFORM_HOME_TENANTS,
+  normalizeTenant, expectedTenantForUrl, tenantMatches,
+  isAitheriumEndpoint, pickAuthStoreToken, pickAuthStoreTokens, authStorePath,
+  readAuthStoreToken, readAuthStoreTokens, checkToken,
   resolveSession, cookieDetails, signInWithBrowser, writeAuthStore, accountLine,
 };

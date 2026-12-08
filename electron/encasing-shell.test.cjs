@@ -905,3 +905,67 @@ test("mintExternalHandoffUrl upgrades first-party *.aitherium.com URLs and fails
   });
   assert.equal(fallback, "https://app.aitherium.com/decisions");
 });
+
+test("isAitheriumLoginUrl catches Aionyn /signin + /oidc/authorize and tenant host never reuses foreign platform session", async () => {
+  const { EventEmitter } = require("node:events");
+  assert.equal(isAitheriumLoginUrl("https://idp.aitherium.com/signin?next=/decisions"), true);
+  assert.equal(isAitheriumLoginUrl("https://idp.aitherium.com/oidc/authorize?client_id=veil"), true);
+  assert.equal(isAitheriumLoginUrl("https://app.aitherium.com/auth/signin"), true);
+
+  // Opening a customer tenant host (garg.aitherium.com) must NOT blindly call
+  // ensureDesktopSession (which writes a wildcard .aitherium.com platform cookie).
+  const tmpState = path.join(os.tmpdir(), `encasing-tenant-sso-${process.pid}-${Date.now()}.json`);
+  let desktopSessionCalls = 0;
+  const loaded = [];
+  class FakeView {
+    constructor(opts) {
+      this.opts = opts;
+      const wc = new EventEmitter();
+      wc.isDestroyed = () => false;
+      wc.close = () => {};
+      wc.setWindowOpenHandler = () => {};
+      wc.insertCSS = () => Promise.resolve();
+      wc.getURL = () => "";
+      wc.loadURL = (u) => { loaded.push(u); return Promise.resolve(); };
+      this.webContents = wc;
+    }
+    setBounds() {}
+  }
+  class FakeWin extends EventEmitter {
+    constructor() {
+      super();
+      this.contentView = { addChildView() {} };
+      this.webContents = { executeJavaScript: () => Promise.resolve() };
+    }
+    getContentBounds() { return { x: 0, y: 0, width: 1200, height: 800 }; }
+    isDestroyed() { return false; }
+    isMinimized() { return false; }
+    show() {}
+    focus() {}
+    setTitle() {}
+    loadFile() { return Promise.resolve(); }
+    close() { this.emit("closed"); }
+  }
+  const sh = createEncasingShell({
+    platform: "win32",
+    electron: {
+      BrowserWindow: FakeWin,
+      WebContentsView: FakeView,
+      ipcMain: { on() {}, handle() {} },
+      screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 900 } }) },
+      shell: { openExternal() {} },
+    },
+    ensureDesktopSession: async () => { desktopSessionCalls += 1; return true; },
+    statePath: tmpState,
+  });
+  try {
+    sh.openNativeAppWindow("https://garg.aitherium.com/decisions", null, { key: "garg-decisions" });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(desktopSessionCalls, 0, "tenant host must not blindly inherit platform ensureDesktopSession");
+    assert.equal(loaded.length, 1);
+    assert.match(loaded[0], /^https:\/\/garg\.aitherium\.com\/decisions/);
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});

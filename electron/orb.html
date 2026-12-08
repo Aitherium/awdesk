@@ -674,6 +674,24 @@
   #n-acts #n-moretoggle:hover { color: var(--fg, #e6edf3); text-decoration: underline; }
   #n-extra { display: none; }
   #nudge.expanded #n-extra { display: block; }
+  #n-details { display: none; margin-top: 8px; padding: 9px 10px; border-radius: 10px;
+    background: rgba(15,23,42,0.72); border: 1px solid rgba(148,163,184,0.22);
+    max-height: 280px; overflow-y: auto; scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.2) transparent; }
+  #nudge.details-open #n-details { display: block; }
+  #n-details .nd-meta { font: 10.5px/1.35 var(--font-mono, Consolas, monospace);
+    color: var(--fg-muted, #94a3b8); margin-bottom: 6px; word-break: break-all; }
+  #n-details .nd-sum { font: 12px/1.48 var(--font-sans, system-ui); color: #e2e8f0;
+    white-space: pre-wrap; word-break: break-word; margin-bottom: 6px; }
+  #n-details .nd-facts { margin: 0 0 8px 16px; padding: 0; font: 11.5px/1.45 var(--font-sans, system-ui);
+    color: #cbd5e1; }
+  #n-details .nd-facts li { margin-bottom: 3px; word-break: break-word; }
+  #n-details .nd-opts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  #n-details .nd-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08); }
+  #n-details button.fact-link { border: 0; background: transparent; padding: 0; margin: 0; cursor: pointer;
+    color: #7dd3fc; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+  #n-details button.fact-link:hover { color: #bae6fd; }
   #n-context { display: none; margin-top: 7px; padding: 7px 9px; border-radius: 9px;
     background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.1);
     max-height: 220px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.18) transparent; }
@@ -2107,6 +2125,7 @@
       + '<button id="n-x" data-tip="Later: I will bring it back in an hour" aria-label="Later: I will bring it back in an hour">&#10005;</button></div>'
       + '<div id="n-title"></div><div id="n-old"></div><div id="n-need" data-tip="Open the card" aria-label="Open the card"></div><div id="n-why"></div>'
       + '<div id="n-context"><div id="n-sum"></div><ul id="n-facts"></ul></div>'
+      + '<div id="n-details"></div>'
       + '<div id="n-fairy"><span class="n-fairy-glyph">&#10022;</span><span id="n-fairy-text"></span></div>'
       + '<div id="n-ui"></div><div id="n-acts"></div>'
       + '<div id="n-voice"><button data-act="read" data-tip="Aither reads this summary out loud" aria-description="Aither reads this summary out loud">Read it to me</button>'
@@ -2237,12 +2256,116 @@
       if (unmount) { window.clearTimeout(unmount); unmount = 0; }
       if (box.classList.contains("on")) return;
       box.classList.add("gone");
-      box.classList.remove("expanded");
+      box.classList.remove("expanded", "details-open");
     }
     box.addEventListener("transitionend", (e) => { if (e.target === box && e.propertyName === "opacity") finishFade(); });
     const needEl = document.getElementById("n-need");
     const altEl = document.getElementById("n-alt");
     const extraEl = document.getElementById("n-extra");
+    const detailsEl = document.getElementById("n-details");
+    const detailToggles = [];
+    function appendLinkifiedText(parent, text) {
+      const urlRe = /https?:\/\/[^\s<>"'`)\]]+/gi;
+      let lastIdx = 0;
+      let m;
+      while ((m = urlRe.exec(text)) !== null) {
+        if (m.index > lastIdx) parent.append(document.createTextNode(text.slice(lastIdx, m.index)));
+        const url = m[0].replace(/[.,;:!?]+$/, "");
+        const tail = m[0].slice(url.length);
+        const a = document.createElement("button");
+        a.type = "button";
+        a.className = "fact-link";
+        a.textContent = url;
+        a.dataset.tip = url;
+        a.setAttribute("aria-label", url);
+        a.addEventListener("click", (e) => { e.stopPropagation(); api.nudgeAct("open-url", url); });
+        parent.append(a);
+        if (tail) parent.append(document.createTextNode(tail));
+        lastIdx = m.index + m[0].length;
+      }
+      if (lastIdx < text.length) parent.append(document.createTextNode(text.slice(lastIdx)));
+    }
+    function setDetailsOpen(nextOpen) {
+      const open = Boolean(nextOpen);
+      box.classList.toggle("details-open", open);
+      for (const btn of detailToggles) {
+        btn.textContent = open ? "Hide details" : "Show details";
+      }
+      if (open) api.nudgeAct("pin");
+      requestAnimationFrame(() => {
+        api.nudgeAct("size", String(Math.ceil(box.getBoundingClientRect().height + 20)));
+      });
+    }
+    function toggleInlineDetails() {
+      setDetailsOpen(!box.classList.contains("details-open"));
+    }
+    function renderInlineDetails(v) {
+      detailsEl.textContent = "";
+      box.classList.remove("details-open");
+      if (!v || v.credential) return;
+      const d = (v.details && typeof v.details === "object") ? v.details : {};
+      const metaParts = [v.id ? `Card ${v.id}` : ""];
+      if (d.source) metaParts.push(d.source);
+      if (d.host) metaParts.push(d.host);
+      if (d.kind) metaParts.push(d.kind);
+      const metaEl = document.createElement("div");
+      metaEl.className = "nd-meta";
+      metaEl.textContent = metaParts.filter(Boolean).join(" · ");
+      detailsEl.append(metaEl);
+
+      const fullSum = String(d.summary || v.summary || "").trim();
+      if (fullSum) {
+        const sEl = document.createElement("div");
+        sEl.className = "nd-sum";
+        appendLinkifiedText(sEl, fullSum);
+        detailsEl.append(sEl);
+      }
+
+      const fullFacts = Array.isArray(d.facts) && d.facts.length
+        ? d.facts
+        : (Array.isArray(v.facts) ? v.facts : []);
+      if (fullFacts.length) {
+        const ul = document.createElement("ul");
+        ul.className = "nd-facts";
+        for (const f of fullFacts) {
+          const text = String(f || "").trim();
+          if (!text) continue;
+          const li = document.createElement("li");
+          appendLinkifiedText(li, text);
+          ul.append(li);
+        }
+        if (ul.childElementCount) detailsEl.append(ul);
+      }
+
+      const allOpts = Array.isArray(d.options) && d.options.length
+        ? d.options
+        : (Array.isArray(v.options) ? v.options : []);
+      const shownKeys = new Set((Array.isArray(v.options) ? v.options : []).slice(0, 3).map((o) => o && o.key));
+      const extraOpts = allOpts.filter((o) => o && o.key && !shownKeys.has(o.key));
+      if (extraOpts.length) {
+        const optWrap = document.createElement("div");
+        optWrap.className = "nd-opts";
+        for (const o of extraOpts) {
+          const btn = button(o.label || o.key, `opt${o.recommended ? " primary" : ""}`, () => api.nudgeAct("answer", o.key), o.consequence || "");
+          if (o.consequence) {
+            const sub = document.createElement("span");
+            sub.className = "cons";
+            sub.textContent = o.consequence;
+            btn.append(sub);
+          }
+          optWrap.append(btn);
+        }
+        detailsEl.append(optWrap);
+      }
+
+      const foot = document.createElement("div");
+      foot.className = "nd-foot";
+      foot.append(
+        button("Open in Decisions", "link", () => api.nudgeAct("open"), "Open this card in the AitherOS Decisions window"),
+        button("Hide details", "link", () => setDetailsOpen(false), "Collapse inline details"),
+      );
+      detailsEl.append(foot);
+    }
     function render(v) {
       if (!v) {
         box.classList.remove("on", "done");
@@ -2317,6 +2440,8 @@
       }
       factsEl.style.display = factList.length ? "" : "none";
       contextEl.classList.toggle("on", Boolean(showSum || factList.length));
+      detailToggles.length = 0;
+      renderInlineDetails(v);
       actsEl.textContent = "";
       let inlineCons = false;
       // The generated surface draws the answers; title, summary and facts stay
@@ -2404,7 +2529,11 @@
           }
           (i < 3 ? actsEl : altEl).append(b);
         });
-        if (!main) actsEl.append(button("Show details", "primary", () => api.nudgeAct("open"), "Open the whole card"));
+        if (!main) {
+          const primaryDetailsBtn = button("Show details", "primary", () => toggleInlineDetails(), "Expand full card details inline");
+          detailToggles.push(primaryDetailsBtn);
+          actsEl.append(primaryDetailsBtn);
+        }
         }
       }
       // Only show the fairy option-list banner when options were not already rendered
@@ -2442,6 +2571,8 @@
           button("Fix with Aither", "link", () => api.nudgeAct("fix"), "Dispatch autonomous fix (Copilot Fusion + agents + issue/PR/review)"),
         );
       }
+      const detailsLinkBtn = button("Show details", "link", () => (v.credential ? api.nudgeAct("open") : toggleInlineDetails()), "Expand full card details inline");
+      if (!v.credential) detailToggles.push(detailsLinkBtn);
       links.append(
         button("Copy", "link", () => {
           const sel = window.getSelection && String(window.getSelection()).trim();
@@ -2450,7 +2581,7 @@
         button("Ask agent", "link", () => api.nudgeAct("chat"), "Send this card to the fairy / agent chat"),
         button("Terminal", "link", () => api.nudgeAct("terminal"), "Copy card context and open Terminal"),
         button("Later", "link", () => api.nudgeAct("later"), "I will bring it back in an hour"),
-        button("Show details", "link", () => api.nudgeAct("open"), "Open the whole card"),
+        detailsLinkBtn,
         button("Open in Browser", "link", () => api.nudgeAct("browser"), "Open this card in your browser (awcopilot)"),
       );
       actsEl.append(links);
@@ -2475,7 +2606,7 @@
       });
     }
     moreEl.addEventListener("click", (e) => { e.stopPropagation(); api.nudgeAct("more"); });
-    needEl.addEventListener("click", (e) => { e.stopPropagation(); api.nudgeAct("open"); });
+    needEl.addEventListener("click", (e) => { e.stopPropagation(); toggleInlineDetails(); });
     document.getElementById("n-x").addEventListener("click", (e) => { e.stopPropagation(); api.nudgeAct("later"); });
     // Drag to move the whisper card: left-drag on header bar OR middle-drag anywhere
     // (Shift+middle-drag resizes). Uses main's DIP cursor + setBounds (zero DPI bloat).

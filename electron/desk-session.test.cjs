@@ -262,3 +262,69 @@ test("registry: the sign-in row says who is signed in; sign-out exists only when
   assert.equal(signout.when({ account: { signedIn: true } }), true);
   assert.equal(signout.when({}), false);
 });
+
+test("resolveSession: multi-profile auth.json fallback + fail-closed tenant isolation", async () => {
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  const text = JSON.stringify({
+    active_profile: "api.aitherium.com",
+    profiles: {
+      "api.aitherium.com": {
+        endpoint: "https://api.aitherium.com",
+        access_token: "tok-dead-active",
+        expires_at: future,
+        user: { username: "david", tenant_id: "tnt_aitherium", tenant_slug: "aitherium" },
+      },
+      "idp.aitherium.com": {
+        endpoint: "https://idp.aitherium.com",
+        access_token: "tok-live-idp",
+        expires_at: future,
+        user: { username: "david", tenant_id: "tnt_aitherium", tenant_slug: "aitherium" },
+      },
+      "api.aitherium.com::tnt_garg": {
+        endpoint: "https://api.aitherium.com",
+        access_token: "tok-live-garg",
+        expires_at: future,
+        user: { username: "jason", tenant_id: "tnt_garg", tenant_slug: "garg" },
+      },
+    },
+  });
+
+  // 1. Platform URL: dead active_profile falls through to second live profile.
+  const v1 = await ds.resolveSession({
+    cookieToken: "",
+    authStores: () => ds.pickAuthStoreTokens(text),
+    check: async (tok) => (
+      tok === "tok-live-idp"
+        ? { state: "valid", username: "david", identity: { tenantId: "platform", tenantSlug: "platform" }, isPlatformAdmin: true }
+        : { state: "invalid", username: "" }
+    ),
+  });
+  assert.equal(v1.action, "set");
+  assert.equal(v1.token, "tok-live-idp");
+  assert.equal(v1.source, "auth.json:idp.aitherium.com");
+
+  // 2. Customer tenant host (garg.aitherium.com) picks ONLY matching tenant profile & host-scopes cookie.
+  assert.equal(ds.expectedTenantForUrl("https://garg.aitherium.com/decisions"), "garg");
+  assert.equal(ds.expectedTenantForUrl("https://app.aitherium.com/decisions"), "");
+  const gargCands = ds.pickAuthStoreTokens(text, { expectedTenant: "garg" });
+  assert.equal(gargCands.length, 1);
+  assert.equal(gargCands[0].token, "tok-live-garg");
+
+  const gargCookie = ds.cookieDetails("tok-live-garg", { targetUrl: "https://garg.aitherium.com/decisions" });
+  assert.equal(gargCookie.url, "https://garg.aitherium.com");
+  assert.equal(gargCookie.domain, undefined, "customer tenant cookie must stay host-scoped");
+
+  // 3. Tenant mismatch fails closed (never seeds a tnt_aitherium cookie for garg.aitherium.com).
+  const mismatch = await ds.resolveSession({
+    cookieToken: "",
+    expectedTenant: "garg",
+    authStores: () => ds.pickAuthStoreTokens(text, { expectedTenant: "aitherium" }),
+    check: async () => ({
+      state: "valid",
+      username: "jason1",
+      identity: { tenantId: "tnt_aitherium", tenantSlug: "aitherium" },
+    }),
+  });
+  assert.equal(mismatch.action, "none");
+  assert.equal(mismatch.token, undefined);
+});

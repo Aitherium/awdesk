@@ -920,6 +920,27 @@ function whisperView(decision, nowMs = Date.now()) {
       .filter((f) => !(choices.length && CHOICE_FACT_RE.test(f.trim())))
       .slice(0, 4)
       .map((f) => clip(f.trim(), 220)),
+    // Full card details for inline "Show details" expansion directly inside the
+    // whisper card (so clicking Show details never forces a web window / login).
+    details: kind === "credential" ? null : {
+      summary: clip(String(card.detail || card.summary || ""), 4000),
+      facts: (Array.isArray(card.facts) ? card.facts : [])
+        .filter((f) => typeof f === "string" && f.trim())
+        .slice(0, 24)
+        .map((f) => clip(f.trim(), 600)),
+      options: (Array.isArray(card.options) ? card.options : [])
+        .slice(0, 12)
+        .map((o) => ({
+          key: String(o.key),
+          label: String(o.label || o.key).slice(0, 140),
+          consequence: String(o.consequence || "").slice(0, 240),
+          recommended: Boolean(o.recommended),
+        })),
+      source: String(card.source || card.agent || "").slice(0, 80),
+      host: String(card.host || "").slice(0, 80),
+      kind: String(card.kind || "").slice(0, 40),
+      createdAt: card.createdAt || card.created_at || "",
+    },
     links: kind === "credential" ? [] : cardLinks(card),
     options,
     credential: kind === "credential",
