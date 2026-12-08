@@ -131,8 +131,73 @@ function cleanupStage(host) {
   }
 }
 
-/** The image lane: gemma4-12b sees the staged file (or a video's first frame). */
-async function analyzeImage(containerPath, call, prompt = IMAGE_PROMPT) {
+/** Local multimodal vision via bonsai2.5-27b-5090 (:8098) with base64 image — zero container path mounts needed. */
+async function analyzeImageLocalBonsai(hostPath, prompt = IMAGE_PROMPT) {
+  if (!hostPath || !fs.existsSync(hostPath)) return "";
+  try {
+    const ext = (path.extname(hostPath).toLowerCase().replace(".", "") || "png");
+    const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : (ext === "webp" ? "image/webp" : "image/png");
+    const b64 = fs.readFileSync(hostPath).toString("base64");
+    const payload = JSON.stringify({
+      model: process.env.AWDESK_VISION_MODEL || "bonsai2.5-27b-5090",
+      messages: [{
+        role: "user",
+        content: [
+          { type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } },
+          { type: "text", text: prompt || IMAGE_PROMPT },
+        ],
+      }],
+      max_tokens: 260,
+      temperature: 0.2,
+      chat_template_kwargs: { enable_thinking: false },
+      reasoning_budget: 0,
+    });
+    const endpoint = process.env.AWDESK_VISION_URL || "http://127.0.0.1:8098/v1/chat/completions";
+    const u = new URL(endpoint);
+    const mod = u.protocol === "https:" ? https : http;
+    return await new Promise((resolve) => {
+      const req = mod.request({
+        host: u.hostname,
+        port: u.port || (u.protocol === "https:" ? 443 : 80),
+        path: u.pathname + u.search,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
+          "X-Priority": "critical",
+          "X-Caller-Priority": "0",
+        },
+        timeout: 22000,
+        rejectUnauthorized: false,
+      }, (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => { raw += c; });
+        res.on("end", () => {
+          if (res.statusCode !== 200) return resolve("");
+          try {
+            const j = JSON.parse(raw);
+            const txt = j?.choices?.[0]?.message?.content;
+            resolve(typeof txt === "string" ? txt.trim() : "");
+          } catch { resolve(""); }
+        });
+      });
+      req.on("error", () => resolve(""));
+      req.on("timeout", () => { req.destroy(); resolve(""); });
+      req.write(payload);
+      req.end();
+    });
+  } catch {
+    return "";
+  }
+}
+
+/** The image lane: local bonsai2.5-27b-5090 base64 vision first (zero mount drift), then MCP gateway fallback. */
+async function analyzeImage(containerPath, call, prompt = IMAGE_PROMPT, hostPath = null) {
+  if (hostPath && call === callTool) {
+    const local = await analyzeImageLocalBonsai(hostPath, prompt);
+    if (local) return local;
+  }
   const text = await call("analyze_image_content", {
     image_path: containerPath,
     prompt: prompt || IMAGE_PROMPT,
@@ -345,7 +410,7 @@ async function routeDrop({ filePath, mime = "", prompt = "" }, deps = {}) {
     const staged = stagePath(filePath, deps.libraryHost || LIBRARY_HOST);
     try {
       if (kind === "image") {
-        const summary = await analyzeImage(staged.container, call, (typeof prompt === "string" && prompt.trim()) ? prompt.trim().slice(0, 2000) : vision.imagePrompt);
+        const summary = await analyzeImage(staged.container, call, (typeof prompt === "string" && prompt.trim()) ? prompt.trim().slice(0, 2000) : vision.imagePrompt, filePath);
         if (!summary || /^error/i.test(summary)) {
           return { ok: false, reason: `vision could not read it: ${summary.slice(0, 200) || "no answer"}` };
         }

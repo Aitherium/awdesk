@@ -1662,11 +1662,12 @@ function swarmDrag(phase, agentRaw, from = "swarm") {
     // both/swarm are slot layouts: "return" flies the fairy back to its slot. A PIN
     // or a timed stay keeps a drop outside the ring where it landed, even in a slot
     // layout -- otherwise every drop flew straight back (owner 2026-11-23).
-    const slotLayout = display.mode === "both" || display.mode === "swarm";
     const centre = clusterCenter();
     const nearCluster = fairyControl.joinsCluster(p, centre);
     const verdict = fairyDrop.decideDrop(dropBehaviorFor(agent));
-    const rejoin = verdict.mode === "return" ? (slotLayout || nearCluster) : nearCluster;
+    // Owner 2026-12-07: when the owner drags a fairy out of the cluster, keep it pinned
+    // where they dropped it instead of snapping it back into its slot on release.
+    const rejoin = nearCluster;
     let result;
     if (rejoin) {
       delete pins[agent];

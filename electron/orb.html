@@ -1549,6 +1549,10 @@
     }
     window.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || !hotMate) return;
+      e.preventDefault();
+      // Capture immediately on press so fast pointer travel past the 22px fairy body never drops the drag.
+      setInside(true);
+      try { document.body.setPointerCapture(e.pointerId); } catch { /* capture is a nicety */ }
       press = { m: hotMate, x: e.screenX, y: e.screenY, pointerId: e.pointerId };
     });
     window.addEventListener("pointerup", () => endDrag("up"));
