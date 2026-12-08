@@ -47,7 +47,14 @@ test("loadAitherWorkspaces + saveActiveWorkspace merge auth/defaults/detected an
     fs.mkdirSync(path.join(tmpHome, ".aither"), { recursive: true });
     fs.writeFileSync(
       path.join(tmpHome, ".aither", "auth.json"),
-      JSON.stringify({ workspaces: [{ id: "ws_custom", name: "CustomLab" }] }),
+      JSON.stringify({
+        active_profile: "api.aitherium.com",
+        workspaces: [{ id: "ws_custom", name: "CustomLab" }],
+        profiles: {
+          local: { endpoint: "local", user: { username: "root", display_name: "root" } },
+          "api.aitherium.com": { endpoint: "https://api.aitherium.com", user: { username: "david", display_name: "David" } },
+        },
+      }),
       "utf8",
     );
 
@@ -55,6 +62,7 @@ test("loadAitherWorkspaces + saveActiveWorkspace merge auth/defaults/detected an
     assert.equal(initial.ok, true);
     assert.equal(initial.detected, "Garg");
     assert.equal(initial.active, "Garg");
+    assert.equal(initial.userLabel, "David");
     const names = initial.workspaces.map((w) => w.name);
     assert.ok(names.includes("CustomLab"));
     assert.ok(names.includes("Aitherium"));

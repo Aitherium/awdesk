@@ -75,6 +75,97 @@ function isUnifiedLinuxShellEnabled() {
 }
 
 const TOPBAR_HEIGHT = 30;
+const HOSTED_APP_PARTITION = "persist:living-desktop";
+const WEB_APP_PARTITION = "persist:aither-browser";
+
+function isAitheriumHostedUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    return host === "aitherium.com" || host.endsWith(".aitherium.com");
+  } catch {
+    return false;
+  }
+}
+
+function isAitheriumLoginUrl(rawUrl) {
+  if (!isAitheriumHostedUrl(rawUrl)) return false;
+  try {
+    const u = new URL(String(rawUrl || ""));
+    const p = u.pathname.toLowerCase();
+    return p === "/login" || p.startsWith("/login/") || p === "/auth/login" || p.startsWith("/auth/login/");
+  } catch {
+    return false;
+  }
+}
+
+function partitionForAppUrl(rawUrl) {
+  return isAitheriumHostedUrl(rawUrl) ? HOSTED_APP_PARTITION : WEB_APP_PARTITION;
+}
+
+/**
+ * Fail-soft SSO handoff URL upgrade for launching first-party *.aitherium.com URLs in
+ * an external browser (Chrome/Edge popout or browser.open). Mints a single-use 60s
+ * ticket from idp.aitherium.com/auth/handoff/mint using the desktop's ~/.aither/auth.json
+ * bearer and returns app.aitherium.com/api/auth/local-handoff?ticket=...&return=...
+ */
+async function mintExternalHandoffUrl(targetUrl, {
+  readToken = null,
+  fetchImpl = globalThis.fetch,
+  idpBase = "https://idp.aitherium.com",
+  handoffHost = "https://app.aitherium.com",
+  timeoutMs = 1500,
+} = {}) {
+  const raw = String(targetUrl || "").trim();
+  if (!raw || !isAitheriumHostedUrl(raw) || isAitheriumLoginUrl(raw)) return raw;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.pathname.toLowerCase().startsWith("/api/auth/")) return raw;
+  if (typeof fetchImpl !== "function") return raw;
+
+  let token;
+  try {
+    if (typeof readToken === "function") {
+      const res = await readToken();
+      token = typeof res === "string" ? res.trim() : String(res?.token || "").trim();
+    } else {
+      const deskSession = require("./desk-session.cjs");
+      token = String(deskSession.readAuthStoreToken?.()?.token || "").trim();
+    }
+  } catch {
+    token = "";
+  }
+  if (!token) return raw;
+
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+  try {
+    const res = await fetchImpl(`${String(idpBase).replace(/\/+$/, "")}/auth/handoff/mint`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ client: "awdesk-shell", audience: parsed.origin }),
+      signal: ctl ? ctl.signal : undefined,
+    });
+    if (!res || !res.ok) return raw;
+    const data = await res.json().catch(() => null);
+    const ticket = typeof data?.ticket === "string" ? data.ticket.trim() : "";
+    if (!ticket) return raw;
+    return `${String(handoffHost).replace(/\/+$/, "")}/api/auth/local-handoff?ticket=${encodeURIComponent(ticket)}&return=${encodeURIComponent(raw)}`;
+  } catch {
+    return raw;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 const WINSTRIP_HEIGHT = 30;
 const LEFT_WIDTH = 236;
 const LEFT_MINI_WIDTH = 8;
@@ -432,6 +523,8 @@ function createEncasingShell({
   readTelemetry = null,
   spawnAudio = null,
   resolveAwcopilotExtId = null,
+  ensureDesktopSession = null,
+  handoffFetch = null,
   winAppBar = null,
   linuxAdapter = null,
   platform = process.platform,
@@ -1275,8 +1368,59 @@ function createEncasingShell({
     "}",
   ].join("\n");
 
+  let hostedSessionPending = null;
+  async function ensureHostedSession({ force = false } = {}) {
+    if (!force && hostedSessionPending) return hostedSessionPending;
+    const task = (async () => {
+      if (typeof ensureDesktopSession === "function") {
+        try {
+          const ok = await ensureDesktopSession({ force });
+          return Boolean(ok);
+        } catch {
+          /* fall through to direct partition sync */
+        }
+      }
+      const ses = electron?.session?.fromPartition?.(HOSTED_APP_PARTITION);
+      if (!ses || !ses.cookies) return false;
+      try {
+        const deskSession = require("./desk-session.cjs");
+        let cookieToken = "";
+        try {
+          const cookies = await ses.cookies.get({ name: deskSession.COOKIE_NAME });
+          const hit = Array.isArray(cookies) && cookies.find((c) => (c.domain || "").includes("aitherium.com") && c.value);
+          cookieToken = hit ? String(hit.value) : "";
+        } catch { cookieToken = ""; }
+        const verdict = await deskSession.resolveSession({
+          cookieToken: force ? "" : cookieToken,
+          authStore: () => deskSession.readAuthStoreToken(),
+          vault: async () => "",
+          check: (t) => deskSession.checkToken(t),
+        });
+        if (verdict.action === "set" && verdict.token) {
+          for (const u of ["https://aitherium.com", "https://www.aitherium.com", "https://api.aitherium.com", "https://app.aitherium.com"]) {
+            try { await ses.cookies.remove(u, deskSession.COOKIE_NAME); } catch { /* ignore */ }
+          }
+          for (const u of ["https://aitherium.com", "https://app.aitherium.com"]) {
+            try { await ses.cookies.remove(u, "aither_signed_out"); } catch { /* ignore */ }
+          }
+          await ses.cookies.set(deskSession.cookieDetails(verdict.token, { expiresAt: verdict.expiresAt }));
+          return true;
+        }
+        return verdict.action === "keep";
+      } catch {
+        return false;
+      }
+    })();
+    if (!force) {
+      hostedSessionPending = task;
+      task.finally(() => { if (hostedSessionPending === task) hostedSessionPending = null; });
+    }
+    return task;
+  }
+
   function openNativeAppWindow(url, matchRe = null, { width = 1280, height = 840, title = "", key = "" } = {}) {
     const targetUrl = withEmbedParam(url);
+    const hosted = isAitheriumHostedUrl(targetUrl);
     const meta = deriveAppMeta(targetUrl, title, key);
     const appKey = meta.key;
     const appTitle = meta.title;
@@ -1288,9 +1432,24 @@ function createEncasingShell({
         if (existing.win.isMinimized()) existing.win.restore();
         existing.win.show();
         existing.win.focus();
-        if (existing.url !== targetUrl && existing.view && !existing.view.webContents.isDestroyed()) {
-          existing.url = targetUrl;
-          void existing.view.webContents.loadURL(targetUrl);
+        if (existing.view && !existing.view.webContents.isDestroyed()) {
+          const curUrl = typeof existing.view.webContents.getURL === "function"
+            ? String(existing.view.webContents.getURL() || "")
+            : "";
+          const bouncedToLogin = Boolean(existing.hosted && isAitheriumLoginUrl(curUrl) && !isAitheriumLoginUrl(targetUrl));
+          if (existing.url !== targetUrl || bouncedToLogin) {
+            existing.url = targetUrl;
+            existing.authRetryDone = false;
+            if (hosted) {
+              void ensureHostedSession({ force: bouncedToLogin }).finally(() => {
+                if (!existing.win.isDestroyed() && !existing.view.webContents.isDestroyed()) {
+                  void existing.view.webContents.loadURL(targetUrl).catch(() => {});
+                }
+              });
+            } else {
+              void existing.view.webContents.loadURL(targetUrl).catch(() => {});
+            }
+          }
         }
         return existing.win;
       } catch { /* recreate below */ }
@@ -1322,7 +1481,7 @@ function createEncasingShell({
       });
       const view = new WebContentsView({
         webPreferences: {
-          partition: "persist:aither-browser",
+          partition: partitionForAppUrl(targetUrl),
           contextIsolation: true,
           nodeIntegration: false,
           sandbox: true,
@@ -1374,8 +1533,26 @@ function createEncasingShell({
         }
       });
 
-      const entry = { key: appKey, win, view, url: targetUrl, title: appTitle };
+      const entry = { key: appKey, win, view, url: targetUrl, title: appTitle, hosted, authRetryDone: false };
       appWindows.set(appKey, entry);
+
+      // One-shot login-bounce self-heal for hosted *.aitherium.com windows:
+      // if a stale/missing cookie bounced to /login, force-sync from ~/.aither/auth.json once and return to targetUrl.
+      if (hosted) {
+        const onLoginBounce = (_ev, navUrl) => {
+          if (entry.authRetryDone) return;
+          if (!isAitheriumLoginUrl(navUrl) || isAitheriumLoginUrl(entry.url)) return;
+          entry.authRetryDone = true;
+          void ensureHostedSession({ force: true }).then((signedIn) => {
+            if (signedIn && !win.isDestroyed() && !view.webContents.isDestroyed()) {
+              void view.webContents.loadURL(entry.url).catch(() => {});
+            }
+          }).catch(() => {});
+        };
+        view.webContents.on("did-navigate", onLoginBounce);
+        view.webContents.on("did-redirect-navigation", onLoginBounce);
+      }
+
       win.on("closed", () => {
         appWindows.delete(appKey);
         try { if (!view.webContents.isDestroyed()) view.webContents.close(); } catch { /* ignore */ }
@@ -1384,20 +1561,37 @@ function createEncasingShell({
       void win.loadFile(path.join(__dirname, "encasing-shell-appframe.html"), {
         query: { key: appKey, title: appTitle, url: targetUrl },
       });
-      void view.webContents.loadURL(targetUrl).catch(() => {});
+      if (hosted) {
+        void ensureHostedSession({ force: false }).finally(() => {
+          if (!win.isDestroyed() && !view.webContents.isDestroyed()) {
+            void view.webContents.loadURL(targetUrl).catch(() => {});
+          }
+        });
+      } else {
+        void view.webContents.loadURL(targetUrl).catch(() => {});
+      }
       return win;
     }
 
     // Fallback (headless tests or missing WebContentsView)
     const launch = (wins = null) => {
-      const exe = findChromiumAppExe(wins);
-      if (exe) {
-        try {
-          spawn(exe, [`--app=${targetUrl}`, `--window-size=${width},${height}`], { detached: true, stdio: "ignore" }).unref();
-          return;
-        } catch { /* fallback */ }
+      const openFinal = (finalUrl) => {
+        const exe = findChromiumAppExe(wins);
+        if (exe) {
+          try {
+            spawn(exe, [`--app=${finalUrl}`, `--window-size=${width},${height}`], { detached: true, stdio: "ignore" }).unref();
+            return;
+          } catch { /* fallback */ }
+        }
+        openExternalUrl(finalUrl);
+      };
+      if (hosted) {
+        void mintExternalHandoffUrl(targetUrl, { fetchImpl: handoffFetch || globalThis.fetch })
+          .then(openFinal)
+          .catch(() => openFinal(targetUrl));
+      } else {
+        openFinal(targetUrl);
       }
-      openExternalUrl(targetUrl);
     };
     if (winOps.isSupported()) {
       void listWindowsCached().then((wins) => {
@@ -1715,8 +1909,25 @@ function createEncasingShell({
       // Owner 2026-12-07: Electron AitherBrowser was retired in favor of Pure Chromium + awcopilot;
       // prefer Chrome (not Edge!) pointed at the signed-in Living Desktop /os, or focus existing Chrome.
       const osUrl = "https://app.aitherium.com/os";
+      const launchChromeOrExternal = (chromeExe) => {
+        void mintExternalHandoffUrl(osUrl, { fetchImpl: handoffFetch || globalThis.fetch })
+          .then((finalUrl) => {
+            if (chromeExe) {
+              try { spawn(chromeExe, [finalUrl], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+            }
+            openExternalUrl(finalUrl);
+          })
+          .catch(() => {
+            if (chromeExe) {
+              try { spawn(chromeExe, [osUrl], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+            }
+            openExternalUrl(osUrl);
+          });
+      };
       if (hyprAdapter && typeof hyprAdapter.openBrowser === "function") {
-        void hyprAdapter.openBrowser(osUrl);
+        void mintExternalHandoffUrl(osUrl, { fetchImpl: handoffFetch || globalThis.fetch })
+          .then((finalUrl) => hyprAdapter.openBrowser(finalUrl))
+          .catch(() => hyprAdapter.openBrowser(osUrl));
         return;
       }
       if (process.platform === "win32") {
@@ -1730,22 +1941,20 @@ function createEncasingShell({
             const existing = Array.isArray(wins) ? wins.find((w) => w && /google chrome|chromium|brave/i.test(String(w.title || ""))) : null;
             if (existing && existing.hwnd) {
               void appBar.focusWindow(existing.hwnd);
-            } else if (chromePaths[0]) {
-              try { spawn(chromePaths[0], [osUrl], { detached: true, stdio: "ignore" }).unref(); } catch { openExternalUrl(osUrl); }
             } else {
-              openExternalUrl(osUrl);
+              launchChromeOrExternal(chromePaths[0] || "");
             }
           }).catch(() => {
-            if (chromePaths[0]) { try { spawn(chromePaths[0], [osUrl], { detached: true, stdio: "ignore" }).unref(); return; } catch {} }
-            openExternalUrl(osUrl);
+            launchChromeOrExternal(chromePaths[0] || "");
           });
           return;
         }
         if (chromePaths[0]) {
-          try { spawn(chromePaths[0], [osUrl], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+          launchChromeOrExternal(chromePaths[0]);
+          return;
         }
       }
-      openExternalUrl(osUrl);
+      launchChromeOrExternal("");
       return;
     }
     if (cmd === "chat.open" || cmd === "spirit.aither" || cmd === "app.chat") {
@@ -2519,7 +2728,17 @@ function createEncasingShell({
           return { ok: true };
         }
         if (action === "reload" && view && !view.webContents.isDestroyed()) {
-          view.webContents.reload();
+          const curUrl = typeof view.webContents.getURL === "function" ? String(view.webContents.getURL() || "") : "";
+          if (entry.hosted && isAitheriumLoginUrl(curUrl) && !isAitheriumLoginUrl(entry.url)) {
+            entry.authRetryDone = false;
+            void ensureHostedSession({ force: true }).finally(() => {
+              if (!win.isDestroyed() && !view.webContents.isDestroyed()) {
+                void view.webContents.loadURL(entry.url).catch(() => {});
+              }
+            });
+          } else {
+            view.webContents.reload();
+          }
           return { ok: true };
         }
         if (action === "back" && view && !view.webContents.isDestroyed() && view.webContents.canGoBack()) {
@@ -2527,8 +2746,20 @@ function createEncasingShell({
           return { ok: true };
         }
         if (action === "popout") {
-          const curUrl = (view && !view.webContents.isDestroyed() ? view.webContents.getURL() : "") || entry.url;
-          if (curUrl) openExternalUrl(curUrl);
+          const rawUrl = (view && !view.webContents.isDestroyed() && typeof view.webContents.getURL === "function"
+            ? view.webContents.getURL() : "") || entry.url;
+          const popUrl = (entry.hosted && isAitheriumLoginUrl(rawUrl) && !isAitheriumLoginUrl(entry.url))
+            ? entry.url
+            : rawUrl;
+          if (popUrl) {
+            if (isAitheriumHostedUrl(popUrl)) {
+              void mintExternalHandoffUrl(popUrl, { fetchImpl: handoffFetch || globalThis.fetch })
+                .then((finalUrl) => openExternalUrl(finalUrl))
+                .catch(() => openExternalUrl(popUrl));
+            } else {
+              openExternalUrl(popUrl);
+            }
+          }
           return { ok: true };
         }
       } catch { /* ignore */ }
@@ -4702,6 +4933,7 @@ function loadAitherWorkspaces({ homeDir = os.homedir(), fsImpl = fs, detectedHin
     });
   };
 
+  let userLabel = "";
   try {
     const authFile = path.join(aitherDir, "auth.json");
     if (fsImpl.existsSync(authFile)) {
@@ -4711,6 +4943,16 @@ function loadAitherWorkspaces({ homeDir = os.homedir(), fsImpl = fs, detectedHin
       }
       if (auth?.workspace) add(auth.workspace);
       if (auth?.tenant_name) add(auth.tenant_name);
+      const profiles = auth && typeof auth.profiles === "object" && auth.profiles ? auth.profiles : {};
+      const order = [auth?.active_profile, "api.aitherium.com", "idp.aitherium.com", "portal", "cloud", ...Object.keys(profiles)]
+        .filter((k, idx, arr) => typeof k === "string" && k && k !== "local" && arr.indexOf(k) === idx);
+      for (const name of order) {
+        const u = profiles[name]?.user;
+        if (u && typeof u === "object") {
+          const lbl = String(u.display_name || u.username || u.name || "").trim();
+          if (lbl && lbl.toLowerCase() !== "root") { userLabel = lbl; break; }
+        }
+      }
     }
   } catch { /* ignore */ }
 
@@ -4752,6 +4994,7 @@ function loadAitherWorkspaces({ homeDir = os.homedir(), fsImpl = fs, detectedHin
     activeId: activeObj.id,
     activeSlug: activeObj.slug,
     detected: detected || null,
+    ...(userLabel ? { userLabel } : {}),
     workspaces,
   };
 }
@@ -4886,9 +5129,15 @@ module.exports = {
   LEFT_WIDTH,
   LEFT_MINI_WIDTH,
   RIGHT_WIDTH,
+  HOSTED_APP_PARTITION,
+  WEB_APP_PARTITION,
   DEFAULT_THEME,
   SPIRIT_URLS,
   STRATAGEM_WIN_COMMANDS,
+  isAitheriumHostedUrl,
+  isAitheriumLoginUrl,
+  partitionForAppUrl,
+  mintExternalHandoffUrl,
   parseVirtualDesktopsRegistry,
   detectWorkspaceFromText,
   loadAitherWorkspaces,

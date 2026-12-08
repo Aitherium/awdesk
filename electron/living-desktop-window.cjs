@@ -492,7 +492,17 @@ async function hasSessionCookie() {
 }
 
 async function setPartitionToken(token, expiresAt = null) {
-  await session.fromPartition(PARTITION).cookies.set(deskSession.cookieDetails(token, { expiresAt }));
+  const ses = session.fromPartition(PARTITION);
+  // Evict stale host-only shadows and signed-out markers so the canonical
+  // Domain=.aitherium.com cookie is the single slot Veil reads (lib/auth-cookie.ts).
+  for (const url of ["https://aitherium.com", "https://www.aitherium.com", "https://api.aitherium.com",
+    "https://app.aitherium.com"]) {
+    try { await ses.cookies.remove(url, deskSession.COOKIE_NAME); } catch { /* not there */ }
+  }
+  for (const url of ["https://aitherium.com", "https://app.aitherium.com"]) {
+    try { await ses.cookies.remove(url, "aither_signed_out"); } catch { /* not there */ }
+  }
+  await ses.cookies.set(deskSession.cookieDetails(token, { expiresAt }));
 }
 
 async function clearPartitionToken() {
@@ -598,6 +608,11 @@ async function syncPortalSessionCookie({ force = false, useVault = true } = {}) 
     if (verdict.action === "set") {
       await setPartitionToken(verdict.token, verdict.expiresAt);
       log(`session set in the window partition from ${verdict.source} (${verdict.state})`);
+    } else if (verdict.action === "keep") {
+      const ses = session.fromPartition(PARTITION);
+      for (const u of ["https://aitherium.com", "https://app.aitherium.com"]) {
+        try { await ses.cookies.remove(u, "aither_signed_out"); } catch { /* not there */ }
+      }
     } else if (verdict.action === "clear") {
       await clearPartitionToken();
       log("the window partition's session was rejected by Identity and nothing replaced it — cleared");
@@ -1207,8 +1222,8 @@ function closeDesktopApp() {
  * cookie already in the partition it loaded the apex signed-out and the owner got
  * the marketing landing page inside his own console (screenshot, 2026-09-20).
  */
-async function ensureDesktopSession() {
-  const acct = await syncPortalSessionCookie();
+async function ensureDesktopSession({ force = false, useVault = true } = {}) {
+  const acct = await syncPortalSessionCookie({ force, useVault });
   return acct.signedIn;
 }
 

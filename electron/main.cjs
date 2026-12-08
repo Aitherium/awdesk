@@ -305,6 +305,7 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   stopRecording: () => (recorder && typeof recorder.stopRecording === "function" ? recorder.stopRecording() : Promise.resolve()),
   pauseRecording: () => (recorder && typeof recorder.togglePause === "function" ? recorder.togglePause() : Promise.resolve()),
   shouldAutoSpeak: () => (typeof voiceAllMuted === "function" ? !voiceAllMuted() : true),
+  ensureDesktopSession: (opts) => (typeof ensureDesktopSession === "function" ? ensureDesktopSession(opts) : Promise.resolve(false)),
   openUrl: (url) => {
     // Pure Chromium + awcopilot first (owner 2026-12-04: retire Electron AitherBrowser).
     try { void shell.openExternal(String(url || "")); } catch { /* ignore */ }

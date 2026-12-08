@@ -6,7 +6,21 @@ const path = require("node:path");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createWinAppBar, hwndFromBuffer, ABE_LEFT, ABE_RIGHT, ABE_BOTTOM } = require("./win-appbar.cjs");
-const { LEFT_WIDTH, RIGHT_WIDTH, SPIRIT_URLS, STRATAGEM_WIN_COMMANDS, loadStratagems, shapeGenesisExpeditions, createEncasingShell } = require("./encasing-shell.cjs");
+const {
+  LEFT_WIDTH,
+  RIGHT_WIDTH,
+  HOSTED_APP_PARTITION,
+  WEB_APP_PARTITION,
+  SPIRIT_URLS,
+  STRATAGEM_WIN_COMMANDS,
+  isAitheriumHostedUrl,
+  isAitheriumLoginUrl,
+  partitionForAppUrl,
+  mintExternalHandoffUrl,
+  loadStratagems,
+  shapeGenesisExpeditions,
+  createEncasingShell,
+} = require("./encasing-shell.cjs");
 
 test("hwndFromBuffer decodes 64-bit little-endian Windows HWND cleanly", () => {
   const buf = Buffer.alloc(8);
@@ -712,4 +726,182 @@ test("aither-shell:mc-snapshot works without injected readTelemetry and snoozedC
     await sh.shutdown();
     try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
   }
+});
+
+test("openNativeAppWindow routes *.aitherium.com apps onto signed-in persist:living-desktop, awaits session sync before loadURL, and self-heals login bounce once", async () => {
+  const { EventEmitter } = require("node:events");
+  assert.equal(HOSTED_APP_PARTITION, "persist:living-desktop");
+  assert.equal(WEB_APP_PARTITION, "persist:aither-browser");
+  assert.equal(isAitheriumHostedUrl("https://app.aitherium.com/workspace/settings"), true);
+  assert.equal(isAitheriumHostedUrl("https://aitherium.com/os"), true);
+  assert.equal(isAitheriumHostedUrl("http://127.0.0.1:8224/"), false);
+  assert.equal(isAitheriumHostedUrl("https://evil-aitherium.com/"), false);
+  assert.equal(isAitheriumLoginUrl("https://app.aitherium.com/login?returnUrl=%2Fdecisions"), true);
+  assert.equal(isAitheriumLoginUrl("https://app.aitherium.com/workspace/settings"), false);
+  assert.equal(partitionForAppUrl("https://app.aitherium.com/decisions"), "persist:living-desktop");
+  assert.equal(partitionForAppUrl("http://127.0.0.1:9446/brain"), "persist:aither-browser");
+
+  const tmpState = path.join(os.tmpdir(), `encasing-sso-test-${process.pid}-${Date.now()}.json`);
+  const handlers = new Map();
+  const createdViews = [];
+  const events = [];
+  const openedExternal = [];
+  let sessionCalls = [];
+  let resolveFirstSync;
+  const firstSyncGate = new Promise((r) => { resolveFirstSync = r; });
+
+  class FakeWebContentsView {
+    constructor(opts) {
+      this.opts = opts;
+      this.bounds = null;
+      this.currentUrl = "";
+      this.loadedUrls = [];
+      const wc = new EventEmitter();
+      wc.destroyed = false;
+      wc.isDestroyed = () => wc.destroyed;
+      wc.close = () => { wc.destroyed = true; };
+      wc.setWindowOpenHandler = () => {};
+      wc.insertCSS = () => Promise.resolve();
+      wc.getURL = () => this.currentUrl;
+      wc.canGoBack = () => false;
+      wc.reload = () => { events.push("reload"); };
+      wc.loadURL = (u) => {
+        this.currentUrl = u;
+        this.loadedUrls.push(u);
+        events.push(`loadURL:${u}`);
+        return Promise.resolve();
+      };
+      this.webContents = wc;
+      createdViews.push(this);
+    }
+    setBounds(b) { this.bounds = b; }
+  }
+
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.destroyed = false;
+      this.contentView = { addChildView() {} };
+      this.webContents = { executeJavaScript: () => Promise.resolve() };
+    }
+    getContentBounds() { return { x: 0, y: 0, width: 1200, height: 820 }; }
+    isDestroyed() { return this.destroyed; }
+    isMinimized() { return false; }
+    show() {}
+    focus() {}
+    setTitle() {}
+    loadFile() { return Promise.resolve(); }
+    close() { this.destroyed = true; this.emit("closed"); }
+  }
+
+  const disp = {
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+  };
+  const sh = createEncasingShell({
+    platform: "win32",
+    electron: {
+      BrowserWindow: FakeBrowserWindow,
+      WebContentsView: FakeWebContentsView,
+      ipcMain: { on() {}, handle(ch, fn) { handlers.set(ch, fn); } },
+      screen: { getPrimaryDisplay: () => disp },
+      shell: { openExternal: (u) => openedExternal.push(u) },
+    },
+    openUrl: (u) => openedExternal.push(u),
+    ensureDesktopSession: async (opts = {}) => {
+      sessionCalls.push(opts);
+      events.push(`ensureSession:force=${Boolean(opts.force)}`);
+      if (sessionCalls.length === 1) await firstSyncGate;
+      return true;
+    },
+    handoffFetch: async () => ({
+      ok: true,
+      json: async () => ({ ticket: "ticket_abc1234567890123456" }),
+    }),
+    statePath: tmpState,
+  });
+
+  try {
+    // 1. Hub -> hosted partition; loadURL MUST wait for ensureDesktopSession to resolve
+    sh.dispatchAction("shell.user-hub");
+    assert.equal(createdViews.length, 1);
+    const hubView = createdViews[0];
+    assert.equal(hubView.opts.webPreferences.partition, "persist:living-desktop");
+    assert.equal(hubView.loadedUrls.length, 0, "loadURL must not fire before session sync finishes");
+    resolveFirstSync();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(events[0], "ensureSession:force=false");
+    assert.match(events[1], /^loadURL:https:\/\/app\.aitherium\.com\/workspace\/settings\?/);
+
+    // 2. Simulate unexpected bounce to /login -> one-shot force refresh & reload of targetUrl
+    hubView.currentUrl = "https://app.aitherium.com/login?returnUrl=%2Fworkspace%2Fsettings";
+    hubView.webContents.emit("did-navigate", {}, hubView.currentUrl);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(sessionCalls.length, 2);
+    assert.equal(sessionCalls[1].force, true);
+    assert.equal(hubView.loadedUrls.length, 2);
+    assert.match(hubView.loadedUrls[1], /^https:\/\/app\.aitherium\.com\/workspace\/settings\?/);
+
+    // Second bounce without user reload must NOT loop
+    hubView.currentUrl = "https://app.aitherium.com/login?returnUrl=%2Fworkspace%2Fsettings";
+    hubView.webContents.emit("did-navigate", {}, hubView.currentUrl);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(sessionCalls.length, 2, "login bounce guard must stop after 1 retry");
+
+    // 3. Explicit reload while sitting on /login force-syncs and returns to entry.url
+    const ctl = handlers.get("aither-shell:app-window-ctl");
+    assert.equal(typeof ctl, "function");
+    await ctl({}, { key: "user-hub", action: "reload" });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(sessionCalls.length, 3);
+    assert.equal(hubView.loadedUrls.length, 3);
+    assert.match(hubView.loadedUrls[2], /^https:\/\/app\.aitherium\.com\/workspace\/settings\?/);
+
+    // 4. Non-aitherium / loopback URL stays in persist:aither-browser and skips session sync
+    sh.openNativeAppWindow("http://127.0.0.1:9446/brain", null, { key: "local-brain" });
+    assert.equal(createdViews.length, 2);
+    assert.equal(createdViews[1].opts.webPreferences.partition, "persist:aither-browser");
+    assert.equal(createdViews[1].loadedUrls.length, 1);
+    assert.equal(sessionCalls.length, 3, "loopback URL must not touch cloud desktop session");
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("mintExternalHandoffUrl upgrades first-party *.aitherium.com URLs and fails soft on errors or foreign URLs", async () => {
+  const seen = [];
+  const okFetch = async (url, init) => {
+    seen.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
+    return { ok: true, json: async () => ({ ticket: "tkt_0123456789abcdef" }) };
+  };
+  const upgraded = await mintExternalHandoffUrl("https://app.aitherium.com/workspace/settings", {
+    readToken: () => "tok-secret-test",
+    fetchImpl: okFetch,
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, "https://idp.aitherium.com/auth/handoff/mint");
+  assert.equal(seen[0].body.audience, "https://app.aitherium.com");
+  assert.equal(
+    upgraded,
+    "https://app.aitherium.com/api/auth/local-handoff?ticket=tkt_0123456789abcdef&return=https%3A%2F%2Fapp.aitherium.com%2Fworkspace%2Fsettings",
+  );
+
+  // Skips login URLs, /api/auth/ URLs, and foreign URLs
+  assert.equal(
+    await mintExternalHandoffUrl("https://app.aitherium.com/login", { readToken: () => "tok", fetchImpl: okFetch }),
+    "https://app.aitherium.com/login",
+  );
+  assert.equal(
+    await mintExternalHandoffUrl("https://example.com/foo", { readToken: () => "tok", fetchImpl: okFetch }),
+    "https://example.com/foo",
+  );
+
+  // Fails soft when IdP is unreachable
+  const fallback = await mintExternalHandoffUrl("https://app.aitherium.com/decisions", {
+    readToken: () => "tok",
+    fetchImpl: async () => { throw new Error("network down"); },
+  });
+  assert.equal(fallback, "https://app.aitherium.com/decisions");
 });
