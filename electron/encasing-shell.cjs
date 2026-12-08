@@ -821,7 +821,7 @@ function createEncasingShell({
     winFxWin.loadFile(path.join(__dirname, "encasing-shell-winfx.html"));
     winFxWin.on("closed", () => { winFxWin = null; });
     winFxMonitor = createWinFxMonitor((ev) => {
-      try { if (winFxWin && !winFxWin.isDestroyed()) winFxWin.webContents.send("aither-shell:winfx", ev); } catch {}
+      try { if (winFxWin && !winFxWin.isDestroyed()) winFxWin.webContents.send("aither-shell:winfx", ev); } catch { /* ignore */ }
     });
     winFxMonitor.start();
   }
@@ -851,7 +851,7 @@ function createEncasingShell({
       qwertyWin = null;
     }
     if (meshWin && !meshWin.isDestroyed()) { meshWin.close(); meshWin = null; }
-    if (winFxMonitor) { try { winFxMonitor.stop(); } catch {} winFxMonitor = null; }
+    if (winFxMonitor) { try { winFxMonitor.stop(); } catch { /* ignore */ } winFxMonitor = null; }
     if (winFxWin && !winFxWin.isDestroyed()) { winFxWin.close(); winFxWin = null; }
     await appBar.unregisterAll();
   }
