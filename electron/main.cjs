@@ -2476,13 +2476,14 @@ requestLivingDesktop.check = () => (overlayMayRaise(overlayPolicy.TRIGGERS.REQUE
 
 function openInbox(cardId = null) {
   const id = typeof cardId === "string" && cardId ? cardId : null;
-  // Pure Chromium + awcopilot (owner 2026-12-04: retire Electron AitherBrowser).
-  // Open Decisions directly in the user's real Chromium/Edge browser unless legacy console is forced.
-  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
+  if (encasingShell && typeof encasingShell.openNativeAppWindow === "function" && process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
     const url = id
       ? `https://app.aitherium.com/decisions?card=${encodeURIComponent(id)}`
       : "https://app.aitherium.com/decisions";
-    try { void shell.openExternal(url); return true; } catch { /* fall back */ }
+    try {
+      encasingShell.openNativeAppWindow(url, /decisions|inbox/i, { width: 1180, height: 800, title: "AitherOS Decisions", key: "decisions" });
+      return true;
+    } catch { /* fall back */ }
   }
   const space = spaceHomeTarget("cards", id);
   if (space && openSpaceLink(space)) return true;
@@ -2510,8 +2511,11 @@ function openInbox(cardId = null) {
  * `deck:now-mode`; a new Inbox tab loads with `?mode=now`.
  */
 function openInboxNow() {
-  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
-    try { void shell.openExternal("https://app.aitherium.com/decisions?mode=now"); return true; } catch { /* fall back */ }
+  if (encasingShell && typeof encasingShell.openNativeAppWindow === "function" && process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
+    try {
+      encasingShell.openNativeAppWindow("https://app.aitherium.com/decisions?mode=now", /decisions|inbox/i, { width: 1180, height: 800, title: "AitherOS Decisions", key: "decisions" });
+      return true;
+    } catch { /* fall back */ }
   }
   const event = { type: "deck:now-mode" };
   if (deckWindow && !deckWindow.isDestroyed()) {
@@ -7495,14 +7499,25 @@ function openConsole(pane = null, param = null) {
       return true;
     }
   }
+  if (pane === "fleet" || pane === "pulse" || pane === "command" || pane === "cmdctr") {
+    if (encasingShell && typeof encasingShell.toggleMissionControl === "function") {
+      encasingShell.toggleMissionControl(pane === "fleet" || pane === "pulse" ? "pulse" : "");
+      return true;
+    }
+  }
   const map = {
-    cards: "https://app.aitherium.com/decisions",
-    settings: "https://app.aitherium.com/settings",
-    fleet: "https://pulse.aitherium.com/",
-    spend: "https://app.aitherium.com/workspace/spend",
-    sessions: "https://app.aitherium.com/workspace/agents",
+    cards: { url: "https://app.aitherium.com/decisions", title: "AitherOS Decisions", key: "decisions" },
+    settings: { url: "https://app.aitherium.com/workspace/settings", title: "AitherOS Settings", key: "settings" },
+    fleet: { url: "https://pulse.aitherium.com/", title: "Fleet Pulse", key: "pulse-web" },
+    spend: { url: "https://app.aitherium.com/workspace/spend", title: "AitherOS Spend", key: "spend" },
+    sessions: { url: "https://app.aitherium.com/solo?app=demi", title: "AitherOS Agents", key: "agents" },
   };
-  shell.openExternal(map[pane] || "https://app.aitherium.com/");
+  const entry = map[pane] || { url: "https://app.aitherium.com/", title: "AitherOS", key: `console-${pane || "home"}` };
+  if (encasingShell && typeof encasingShell.openNativeAppWindow === "function") {
+    encasingShell.openNativeAppWindow(entry.url, null, { width: 1320, height: 860, title: entry.title, key: entry.key });
+    return true;
+  }
+  shell.openExternal(entry.url);
   return true;
 }
 

@@ -15,7 +15,12 @@
     display: flex; flex-direction: column; height: 100%;
     padding: 10px; gap: 8px; border-left: 1px solid #1E2433;
   }
-  .hdr { display: flex; align-items: center; gap: 6px; }
+  .hdr {
+    display: flex; align-items: center; gap: 6px;
+    -webkit-app-region: drag; cursor: grab; user-select: none;
+  }
+  .hdr:active { cursor: grabbing; }
+  .hdr button { -webkit-app-region: no-drag; }
   .hdr-title { flex: 1; font-weight: 700; font-size: 13px; }
   .hdr-title span { color: #00E5FF; font-weight: 500; font-size: 11px; margin-left: 5px; }
   button {
@@ -105,8 +110,8 @@
   <div class="pane on" id="pane-connect">
     <div class="row">
       <button class="action-btn" data-cmd="input.dictate">🎙 Dictate</button>
-      <button class="action-btn" data-cmd="desktop.overlay.toggle">↗ Living OS</button>
-      <button class="action-btn" data-cmd="terminal.open">&gt;_ awsh</button>
+      <button class="action-btn" data-cmd="app.expeditions">✦ Expeditions</button>
+      <button class="action-btn" data-cmd="spirit.atlas">◈ Atlas PM</button>
     </div>
     <div class="thread" id="thread">
       <div class="msg sys">✦ AitherOS awcopilot active. Ask Aither below, click 🎙 Dictate to speak into any Windows app with real-time awzeal AI cleanup, or open Living OS.</div>
@@ -147,7 +152,7 @@
   const api = window.aitherShell || {};
   const SPIRITS = [
     ["Aither", "Prime Orchestrator", "#00E5FF", "terminal.open"],
-    ["Atlas", "Fleet & Ops Bridge", "#F59E0B", "app.pulse"],
+    ["Atlas", "PM · Expeditions & Ops", "#F59E0B", "spirit.atlas"],
     ["Demiurge", "Code Forge & Builds", "#8B5CF6", "terminal.open"],
     ["Lyra", "Deep Research", "#38BDF8", "chat.open"],
     ["Iris", "Media & ArtCraft", "#EC4899", "app.artcraft"],

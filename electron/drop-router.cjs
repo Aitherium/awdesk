@@ -54,9 +54,23 @@ const customVoice = require("./custom-voice.cjs");
 // including the Linux and macOS CI runners, where the hardcoded path made the
 // stage-cleanup test scandir a path that cannot exist -- AWDESK_LIBRARY_HOST names
 // it, defaulting under the user's home.
+function detectWindowsLibraryHost() {
+  for (const cand of [
+    "E:\\AitherOS-Fresh\\AitherOS\\Library",
+    "C:\\AitherOS-Fresh\\AitherOS\\Library",
+    "C:\\AitherOS-Data\\Library",
+    "D:\\AitherOS-Data\\Library",
+  ]) {
+    try {
+      if (fs.existsSync(cand)) return cand;
+    } catch { /* ignore */ }
+  }
+  return "C:\\AitherOS-Data\\Library";
+}
+
 const LIBRARY_HOST = process.env.AWDESK_LIBRARY_HOST
   || (process.platform === "win32"
-    ? "C:\\AitherOS-Data\\Library"
+    ? detectWindowsLibraryHost()
     : path.join(os.homedir(), ".aither", "library"));
 const DROP_REL = path.join("tmp", "desk-uploads");
 const LIBRARY_CONTAINER = "/app/AitherOS/Library";

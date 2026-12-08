@@ -562,7 +562,7 @@ function placeBubble() {
   // A pinned card stands where the owner put it (card-stay.cjs), clamped onto the
   // display that spot belongs to. Everything else still opens beside the fairy.
   const card = cardStay.normalizeCard(state.card);
-  if (card.pin && card.x != null && card.y != null) {
+  if (card.x != null && card.y != null) {
     const at = { x: card.x + size.width / 2, y: card.y + size.height / 2 };
     const area = workAreaAt(at) || fairyArea(displayForOrb().workArea);
     const pos = orbCore.clampToWorkArea({ x: card.x, y: card.y }, size, area);
@@ -793,7 +793,7 @@ function ensureBubble() {
   const { BrowserWindow } = electron();
   bubbleWindow = new BrowserWindow({
     width: BUBBLE_SIZE.width, height: bubbleHeight,
-    show: false, frame: false, transparent: true, resizable: false, movable: false,
+    show: false, frame: false, transparent: true, resizable: false, movable: true,
     minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true,
     alwaysOnTop: true, hasShadow: true, title: "Ask Aither",
     backgroundColor: "#00000000",
@@ -805,9 +805,9 @@ function ensureBubble() {
   });
   bubbleWindow.setAlwaysOnTop(true, "screen-saver");
   try { bubbleWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* no-op */ }
-  // A pinned card is draggable; an unpinned one stays where the fairy opened it.
+  // Ask Aither card is always draggable by its top bar or grip — never lock movable=false.
   if (typeof bubbleWindow.setMovable === "function") {
-    try { bubbleWindow.setMovable(cardStay.normalizeCard(state.card).pin); } catch { /* no-op */ }
+    try { bubbleWindow.setMovable(true); } catch { /* no-op */ }
   }
   bubbleWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   bubbleWindow.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -821,18 +821,26 @@ function ensureBubble() {
     drafting = false;
     syncBubble();
   });
-  // A pinned card is dragged by its own grip: when the move settles, it docks to the
-  // nearest screen corner (the same rule a dropped fairy follows) and remembers it.
+  // Any drag of the card remembers the exact dropped position (clamped to display)
+  // so it stays where the owner put it instead of refusing drag or snapping away.
   bubbleWindow.on("moved", () => {
     if (!alive(bubbleWindow)) return;
     const card = cardStay.normalizeCard(state.card);
-    if (!card.pin) return;
-    // Our own placement (open, resize, clamp) must not re-dock: only a position the
-    // owner moved the window TO (different from the one we saved) is a drag.
     const [x, y] = bubbleWindow.getPosition();
     if (card.x === x && card.y === y) return;
     if (cardMoveTimer) clearTimeout(cardMoveTimer);
-    cardMoveTimer = setTimeout(dockCard, 260);
+    cardMoveTimer = setTimeout(() => {
+      if (!alive(bubbleWindow)) return;
+      try {
+        const b = bubbleWindow.getBounds();
+        const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+        const area = workAreaAt(at) || fairyArea(displayForOrb().workArea);
+        const pos = orbCore.clampToWorkArea({ x: b.x, y: b.y }, { width: b.width, height: b.height }, area);
+        state = { ...state, card: cardStay.normalizeCard({ ...state.card, x: pos.x, y: pos.y }) };
+        saveState();
+        touchCard();
+      } catch { /* ignore */ }
+    }, 180);
     if (cardMoveTimer.unref) cardMoveTimer.unref();
   });
   void bubbleWindow.loadFile(path.join(__dirname, "orb.html"), { query: { view: "bubble" } });
@@ -5963,7 +5971,7 @@ function setCardSettings(patch) {
   state = { ...state, card: next };
   saveState();
   if (alive(bubbleWindow) && typeof bubbleWindow.setMovable === "function") {
-    try { bubbleWindow.setMovable(next.pin); } catch { /* Windows: no-op on a gone window */ }
+    try { bubbleWindow.setMovable(true); } catch { /* Windows: no-op on a gone window */ }
   }
   armCardIdle();
   // The whisper may be up: apply a new width/height/fit immediately.

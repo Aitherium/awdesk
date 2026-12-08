@@ -38,9 +38,14 @@ public static class AitherAppBar {
     public const uint SPI_GETWORKAREA = 0x0030;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_SHOWWINDOW = 0x0040;
     public const int SW_RESTORE = 9;
     public const int SW_MAXIMIZE = 3;
     public const uint WM_CLOSE = 0x0010;
+    public const int DWMWA_CLOAKED = 14;
+    public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT {
@@ -105,6 +110,33 @@ public static class AitherAppBar {
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    public static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+    [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -136,6 +168,10 @@ public static class AitherAppBar {
             if (skipHwnds != null && skipHwnds.Contains(hv)) return true;
             int ex = GetWindowLong(h, GWL_EXSTYLE);
             if ((ex & WS_EX_TOOLWINDOW) != 0) return true;
+            int cloaked = 0;
+            try {
+                if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, 4) == 0 && (cloaked == 1 || cloaked == 4)) return true;
+            } catch {}
             var tsb = new System.Text.StringBuilder(256);
             int len = GetWindowText(h, tsb, 256);
             if (len <= 0) return true;
@@ -156,10 +192,51 @@ public static class AitherAppBar {
         return "[" + string.Join(",", items.ToArray()) + "]";
     }
 
-    public static void FocusWindow(long hwndVal) {
+    public static bool FocusWindow(long hwndVal) {
+        if (hwndVal == 0) return false;
         IntPtr h = new IntPtr(hwndVal);
-        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
-        SetForegroundWindow(h);
+        if (!IsWindow(h)) return false;
+        if (IsIconic(h)) {
+            ShowWindow(h, SW_RESTORE);
+            ShowWindowAsync(h, SW_RESTORE);
+        }
+        try { AllowSetForegroundWindow(-1); } catch {}
+        uint me = GetCurrentThreadId();
+        uint dummyPid = 0;
+        uint tgtTid = GetWindowThreadProcessId(h, out dummyPid);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == h) return true;
+            uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummyPid) : 0;
+            bool attFg = false;
+            bool attTgt = false;
+            try {
+                if (fgTid != 0 && fgTid != me) attFg = AttachThreadInput(me, fgTid, true);
+                if (tgtTid != 0 && tgtTid != me && tgtTid != fgTid) attTgt = AttachThreadInput(me, tgtTid, true);
+                BringWindowToTop(h);
+                SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                SetForegroundWindow(h);
+            } finally {
+                if (attTgt) AttachThreadInput(me, tgtTid, false);
+                if (attFg) AttachThreadInput(me, fgTid, false);
+            }
+            if (GetForegroundWindow() == h) return true;
+            try { SwitchToThisWindow(h, true); } catch {}
+            if (GetForegroundWindow() == h) return true;
+            if (attempt >= 1) {
+                // Topmost bounce breaks Windows foreground lock when WinStrip is focusable:false
+                bool wasTopmost = ((GetWindowLong(h, GWL_EXSTYLE) & 0x00000008) != 0);
+                if (!wasTopmost) {
+                    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                }
+                SetForegroundWindow(h);
+                try { SwitchToThisWindow(h, true); } catch {}
+            }
+            if (GetForegroundWindow() == h) return true;
+            System.Threading.Thread.Sleep(30);
+        }
+        return GetForegroundWindow() == h;
     }
 
     public static bool CloseWindow(long hwndVal) {
@@ -452,8 +529,8 @@ try {
                 $js = [AitherAppBar]::ListWindows($registered)
                 [Console]::Out.WriteLine("OK $js")
             } elseif ($cmd -eq "FOCUS" -and $parts.Length -ge 2) {
-                [AitherAppBar]::FocusWindow([long]$parts[1])
-                [Console]::Out.WriteLine("OK")
+                $ok = [AitherAppBar]::FocusWindow([long]$parts[1])
+                [Console]::Out.WriteLine("OK " + ($ok.ToString().ToLower()))
             } elseif ($cmd -eq "CLOSE" -and $parts.Length -ge 2) {
                 [void][AitherAppBar]::CloseWindow([long]$parts[1])
                 [Console]::Out.WriteLine("OK")

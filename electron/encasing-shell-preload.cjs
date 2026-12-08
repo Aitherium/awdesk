@@ -56,4 +56,7 @@ contextBridge.exposeInMainWorld("aitherShell", {
   pingMeshPeer: (target) => ipcRenderer.invoke("aither-shell:mesh-ping", String(target || "")),
   runMeshAction: (action) => ipcRenderer.invoke("aither-shell:mesh-action", String(action || "")),
   onWinFxEvent: (cb) => ipcRenderer.on("aither-shell:winfx-event", (_e, ev) => cb(ev)),
+  appWindowControl: (key, action) => ipcRenderer.invoke("aither-shell:app-window-ctl", { key: String(key || ""), action: String(action || "") }),
+  mcSnapshot: () => ipcRenderer.invoke("aither-shell:mc-snapshot"),
+  mcExec: (cmd) => ipcRenderer.invoke("aither-shell:mc-exec", String(cmd || "")),
 });

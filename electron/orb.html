@@ -278,19 +278,21 @@
     border-color: rgba(255, 200, 97, 0.45);
     box-shadow: 0 20px 54px rgba(0, 0, 0, 0.72), 0 0 24px -4px rgba(255, 200, 97, 0.28);
   }
-  /* Subtle drag grip when pinned; main docks to nearest corner when drag settles. */
-  #dragbar { display: none; align-items: center; justify-content: center; gap: 6px; height: 18px; flex: none;
-    color: rgba(148, 163, 184, 0.55); font: 600 10px/18px var(--font-sans, system-ui); letter-spacing: 0.14em;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06); cursor: grab; user-select: none;
+  /* Always-available top drag grip; header bar (#b-top) is also draggable. */
+  #dragbar { display: flex; align-items: center; justify-content: center; gap: 6px; height: 14px; flex: none;
+    color: rgba(148, 163, 184, 0.55); font: 600 10px/14px var(--font-sans, system-ui); letter-spacing: 0.14em;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05); cursor: grab; user-select: none;
     background: rgba(255, 255, 255, 0.015); -webkit-app-region: drag; }
-  #dragbar::after { content: ""; width: 32px; height: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); }
-  #card.pinned #dragbar { display: flex; }
+  #dragbar::after { content: ""; width: 34px; height: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.22); }
+  #dragbar:hover::after { background: rgba(124, 196, 255, 0.55); }
   #dragbar:active { cursor: grabbing; }
 
   /* ── Top Companion Bar: Active Fairy + Voice Status + Quick Window Controls ── */
-  #b-top { display: flex; align-items: center; gap: 7px; padding: 9px 10px 4px 12px; flex: none; }
+  #b-top { display: flex; align-items: center; gap: 7px; padding: 7px 10px 4px 12px; flex: none;
+    -webkit-app-region: drag; cursor: grab; user-select: none; }
+  #b-top:active { cursor: grabbing; }
   #b-fairy-orb {
-    width: 11px; height: 11px; border-radius: 50%; flex: none; cursor: pointer;
+    width: 11px; height: 11px; border-radius: 50%; flex: none; cursor: pointer; -webkit-app-region: no-drag;
     background: radial-gradient(circle at 38% 35%, #ffffff 0%, var(--fairy-accent, #ffc857) 68%, rgba(255,255,255,0) 100%);
     box-shadow: 0 0 8px 2px var(--fairy-glow, rgba(255, 200, 87, 0.55));
     transition: transform 0.16s ease, box-shadow 0.2s ease;
@@ -302,7 +304,8 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #b-sub { font-size: 10.5px; color: #7e8ca0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #where { flex: 1; font-size: 10.5px; color: #7e8ca0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #b-top-acts { display: flex; align-items: center; gap: 3px; flex: none; }
+  #b-top-acts { display: flex; align-items: center; gap: 3px; flex: none; -webkit-app-region: no-drag; }
+  #b-top-acts button { -webkit-app-region: no-drag; }
   .icon-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
     height: 24px; min-width: 24px; padding: 0 6px; border-radius: 7px;
@@ -2533,7 +2536,7 @@
   if (view === "bubble") {
     document.body.innerHTML = `
       <div id="card">
-        <div id="dragbar" title="Drag to move the pinned card (docks to nearest corner)"></div>
+        <div id="dragbar" title="Drag anywhere on this bar or header to move"></div>
         <div id="b-top">
           <span id="b-fairy-orb" title="Click to open Fairy Ring · Shift+click to toggle full avatar"></span>
           <div id="b-who">

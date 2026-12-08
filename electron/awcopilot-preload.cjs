@@ -134,3 +134,45 @@ if (!installedSync) {
     void webFrame.executeJavaScript(`(${installAwcopilotShim.toString()})();`);
   } catch { /* ignore */ }
 }
+
+// Inject a slim Obsidian drag handle at the top of awcopilot sidepanel.html so the panel can be dragged/undocked.
+function installDragGrip() {
+  try {
+    if (document.getElementById("aither-desk-drag-grip")) return;
+    const bar = document.createElement("div");
+    bar.id = "aither-desk-drag-grip";
+    bar.setAttribute("style", [
+      "height:20px",
+      "min-height:20px",
+      "width:100%",
+      "display:flex",
+      "align-items:center",
+      "justify-content:space-between",
+      "padding:0 8px",
+      "background:#080B12",
+      "border-bottom:1px solid #182235",
+      "color:#64748B",
+      "font:600 10px/1 'JetBrains Mono',Consolas,monospace",
+      "-webkit-app-region:drag",
+      "cursor:grab",
+      "user-select:none",
+      "box-sizing:border-box",
+      "position:sticky",
+      "top:0",
+      "z-index:2147483647",
+    ].join(";"));
+    bar.innerHTML = "<span style='letter-spacing:0.06em'>⋮⋮ AWCOPILOT · DRAG TO UNDOCK</span><button id='aither-desk-grip-close' title='Hide awcopilot' style='all:unset;cursor:pointer;-webkit-app-region:no-drag;color:#94A3B8;padding:0 5px;font-size:11px'>✕</button>";
+    if (document.body) {
+      document.body.prepend(bar);
+      const cls = document.getElementById("aither-desk-grip-close");
+      if (cls) {
+        cls.addEventListener("click", () => {
+          try { window.aitherShell?.run?.("shell.sidecar-close"); } catch { /* ignore */ }
+        });
+      }
+    }
+  } catch { /* ignore */ }
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("DOMContentLoaded", installDragGrip, { once: true });
+}

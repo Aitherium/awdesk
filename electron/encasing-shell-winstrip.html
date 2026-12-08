@@ -100,7 +100,9 @@
       b.title = `${w.title} (Right-click or Middle-click to close)`;
       b.innerHTML = `<span class="ic ${k}">${ICONS[k]}</span><span class="lbl"></span>`;
       b.querySelector(".lbl").textContent = w.title;
-      b.addEventListener("click", () => api.focusWindow?.(w.hwnd));
+      b.addEventListener("click", () => {
+        void Promise.resolve(api.focusWindow?.(w.hwnd)).then(() => setTimeout(poll, 110));
+      });
       const closeWin = (e) => {
         e.preventDefault();
         e.stopPropagation();
