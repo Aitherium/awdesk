@@ -52,4 +52,8 @@ contextBridge.exposeInMainWorld("aitherShell", {
   onDictateMode: (cb) => ipcRenderer.on("aither-shell:dictate-mode", (_e, mode) => cb(mode)),
   onBubble: (cb) => ipcRenderer.on("aither-shell:bubble", (_e, payload) => cb(payload)),
   onHotbarLayer: (cb) => ipcRenderer.on("aither-shell:hotbar-layer", (_e, layer) => cb(layer)),
+  getMeshStatus: () => ipcRenderer.invoke("aither-shell:mesh-status"),
+  pingMeshPeer: (target) => ipcRenderer.invoke("aither-shell:mesh-ping", String(target || "")),
+  runMeshAction: (action) => ipcRenderer.invoke("aither-shell:mesh-action", String(action || "")),
+  onWinFxEvent: (cb) => ipcRenderer.on("aither-shell:winfx-event", (_e, ev) => cb(ev)),
 });

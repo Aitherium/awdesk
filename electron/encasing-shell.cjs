@@ -24,6 +24,7 @@ const { pathToFileURL } = require("node:url");
 const { createWinAppBar, ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM } = require("./win-appbar.cjs");
 const { createInputController } = require("./win-input-bridge.cjs");
 const fleetPower = require("./fleet-power.cjs");
+const winFx = require("./window-fx-win.cjs");
 
 const TOPBAR_HEIGHT = 30;
 const WINSTRIP_HEIGHT = 30;
@@ -719,6 +720,7 @@ function createEncasingShell({
   }
 
   function stopThemeWatcher() {
+    if (process.platform === "win32") { try { winFx.stopWinFxOverlay(); } catch { /* ignore */ } }
     if (themeWatchTimer) {
       clearTimeout(themeWatchTimer);
       themeWatchTimer = null;
@@ -790,6 +792,7 @@ function createEncasingShell({
   }
 
   function startThemeWatcher() {
+    if (process.platform === "win32") { try { winFx.startWinFxOverlay(); } catch { /* ignore */ } }
     if (platform !== "linux") return false;
     return attachThemeWatcher();
   }
@@ -1446,7 +1449,9 @@ function createEncasingShell({
     if (cmd === "app.gargbot") { openGargbot(); return; }
     if (cmd === "app.music") { openStandaloneApp("https://music.youtube.com/", /youtube music/i, { width: 1180, height: 800 }); return; }
     if (cmd === "app.bluetooth" && process.platform === "win32") { openExternalUrl("ms-settings:bluetooth"); return; }
-    if (cmd === "app.network" && process.platform === "win32") { openExternalUrl("ms-settings:network"); return; }
+    if (cmd === "app.mesh") { toggleMeshWindow(); return; }
+    if (cmd === "app.network-settings" && process.platform === "win32") { openExternalUrl("ms-settings:network"); return; }
+    if (cmd === "app.network" && process.platform === "win32") { toggleMeshWindow(); return; }
     if (cmd === "media.playpause") { void inputCtrl.sendKey("media_play_pause"); return; }
     if (cmd === "app.expeditions") { openExpeditionInspector(""); return; }
     if (cmd === "expedition.open") {
@@ -1569,6 +1574,95 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:workspaces", async () => {
       const hint = await getDetectedWorkspaceHint();
       return loadAitherWorkspaces({ detectedHint: hint });
+    });
+    ipcMain.handle("aither-shell:mesh-status", async () => {
+      const mesh = { installed: false, backend_state: "Unknown", self: null, peers: [], health: [] };
+      const runCmd = (bin, args, timeout = 4500) => new Promise((resolve) => {
+        execFile(bin, args, { timeout, windowsHide: true }, (err, stdout) => resolve(err ? "" : String(stdout || "")));
+      });
+      let rawTs = await runCmd("tailscale", ["status", "--json"]);
+      if (!rawTs && process.platform === "win32") {
+        rawTs = await runCmd("wsl.exe", ["-d", "awnix", "-u", "root", "--", "podman", "exec", "aitheros-mesh-subnet-router", "tailscale", "status", "--json"], 6000);
+      }
+      if (rawTs) {
+        try {
+          const ts = JSON.parse(rawTs);
+          mesh.installed = true;
+          mesh.backend_state = String(ts.BackendState || "Running");
+          mesh.health = Array.isArray(ts.Health) ? ts.Health.map(String) : [];
+          const s = ts.Self || {};
+          const sips = Array.isArray(s.TailscaleIPs) ? s.TailscaleIPs.map(String) : [];
+          mesh.self = {
+            hostname: String(s.HostName || os.hostname()),
+            ip4: sips.find((x) => x.includes(".")) || sips[0] || "",
+            os: String(s.OS || process.platform),
+            online: s.Online !== false,
+            tags: Array.isArray(s.Tags) ? s.Tags.map(String) : [],
+          };
+          const peers = [];
+          for (const p of Object.values(ts.Peer || {})) {
+            const pips = Array.isArray(p.TailscaleIPs) ? p.TailscaleIPs.map(String) : [];
+            const ip4 = pips.find((x) => x.includes(".")) || pips[0] || "";
+            const online = Boolean(p.Online);
+            const cur = String(p.CurAddr || "");
+            const rel = String(p.Relay || "");
+            peers.push({
+              hostname: String(p.HostName || "peer"),
+              ip4,
+              os: String(p.OS || ""),
+              online,
+              relay: rel,
+              link_mode: !online ? "offline" : (cur ? "direct" : (rel ? "relay" : "idle")),
+              rx_bytes: Number(p.RxBytes || 0),
+              tx_bytes: Number(p.TxBytes || 0),
+              tags: Array.isArray(p.Tags) ? p.Tags.map(String) : [],
+            });
+          }
+          peers.sort((a, b) => Number(b.online) - Number(a.online) || a.hostname.localeCompare(b.hostname));
+          mesh.peers = peers;
+        } catch { /* ignore */ }
+      }
+      const interfaces = [];
+      const nis = os.networkInterfaces();
+      for (const [name, list] of Object.entries(nis || {})) {
+        if (!Array.isArray(list)) continue;
+        const addrs = list.filter((a) => !a.internal).map((a) => a.cidr || a.address);
+        if (addrs.length) interfaces.push({ name, state: "UP", addrs });
+      }
+      const wsInfo = loadAitherWorkspaces();
+      return {
+        ok: true,
+        host: os.hostname(),
+        workspace: wsInfo.active || "Aitherium",
+        tenant_id: String(wsInfo.active || "").toLowerCase().includes("garg") ? "tnt_garg" : "aitherium",
+        mesh,
+        interfaces,
+      };
+    });
+    ipcMain.handle("aither-shell:mesh-ping", async (_e, target) => {
+      const ip = String(target || "").trim();
+      if (!/^[a-zA-Z0-9._:-]+$/.test(ip)) return { ok: false, error: "Invalid target" };
+      const bin = process.platform === "win32" ? "ping.exe" : "ping";
+      const args = process.platform === "win32" ? ["-n", "1", "-w", "2000", ip] : ["-c", "1", "-W", "2", ip];
+      return new Promise((resolve) => {
+        execFile(bin, args, { timeout: 4000, windowsHide: true }, (err, stdout, stderr) => {
+          const raw = String(stdout || stderr || "").trim();
+          const m = raw.match(/time[=<]\s*([0-9.]+)\s*ms/i);
+          resolve({ ok: !err, target: ip, rtt_ms: m ? Number(m[1]) : null, via: "icmp", raw: raw.slice(0, 220) });
+        });
+      });
+    });
+    ipcMain.handle("aither-shell:mesh-action", async (_e, action) => {
+      const act = String(action || "").trim();
+      if (act !== "ssh_sync" && act !== "join") return { ok: false, error: "Unsupported action" };
+      const sub = act === "ssh_sync" ? "ssh-sync" : "join";
+      const bin = process.platform === "win32" ? "wsl.exe" : "adk";
+      const args = process.platform === "win32" ? ["-d", "awnix", "-u", "root", "--", "adk", "mesh", sub] : ["mesh", sub];
+      return new Promise((resolve) => {
+        execFile(bin, args, { timeout: 25000, windowsHide: true }, (err, stdout, stderr) => {
+          resolve({ ok: !err, action: act, output: String((stdout || "") + "\n" + (stderr || "")).trim().slice(0, 800) });
+        });
+      });
     });
     ipcMain.handle("aither-shell:set-workspace", async (_e, nameOrId) => {
       const hint = await getDetectedWorkspaceHint();
@@ -2991,6 +3085,33 @@ function createEncasingShell({
     calendarWin.once("ready-to-show", () => { try { calendarWin?.show(); calendarWin?.focus(); } catch {} });
     calendarWin.on("blur", () => { setTimeout(() => closeCalendar(), 100); });
     calendarWin.on("closed", () => { calendarWin = null; });
+  }
+
+  let meshWin = null;
+  function toggleMeshWindow() {
+    if (!BrowserWindow || !screen) return;
+    if (meshWin && !meshWin.isDestroyed()) {
+      if (meshWin.isVisible()) { meshWin.hide(); return; }
+      meshWin.show(); meshWin.focus(); return;
+    }
+    const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const wa = disp.workArea || disp.bounds;
+    const w = Math.min(1080, Math.max(820, Math.round(wa.width * 0.72)));
+    const h = Math.min(720, Math.max(560, Math.round(wa.height * 0.78)));
+    meshWin = new BrowserWindow({
+      x: Math.round(wa.x + (wa.width - w) / 2),
+      y: Math.round(wa.y + (wa.height - h) / 2),
+      width: w, height: h,
+      frame: false, resizable: true, movable: true,
+      title: "AitherMesh & Network Manager",
+      backgroundColor: "#07080B",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true, nodeIntegration: false,
+      },
+    });
+    meshWin.loadFile(path.join(__dirname, "encasing-shell-mesh.html"));
+    meshWin.on("closed", () => { meshWin = null; });
   }
 
   function closeStratagem() {
