@@ -1922,6 +1922,15 @@ function sendBubble(slotId, text, { muted = false, durationMs = 0 } = {}) {
   // Never leave a disembodied SpeechBubbleView floating in empty space when slot0's
   // 3D avatar window is hidden or destroyed — route the visible fairy instead.
   if (targetSlot === "slot0") {
+    // When Aither's fairy is visibly on screen (and no Decision Card nudge is open),
+    // anchor the spoken caption right beside the fairy so text is never detached from her.
+    try {
+      if (orbWindow.orbVisible && orbWindow.orbVisible() && !(orbWindow.nudgeCard && orbWindow.nudgeCard())) {
+        if (typeof orbWindow.showSpeechCaption === "function") {
+          orbWindow.showSpeechCaption(body, durationMs);
+        }
+      }
+    } catch { /* cosmetic */ }
     const avatarShown = Boolean(avatarWindow && !avatarWindow.isDestroyed() && avatarWindow.isVisible());
     if (!avatarShown) {
       try {

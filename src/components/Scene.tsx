@@ -61,8 +61,6 @@ const clampScale = clampBodyScale;
  *  A bone is: normalized humanoid bones are in metres whatever the group scale,
  *  and parenting to it makes the caption follow a head tilt for free. */
 const BUBBLE_OVER_HEAD = 0.2;
-/** Only until the model has loaded and there is a head to anchor to. */
-const BUBBLE_FALLBACK_HEIGHT = 1.2;
 
 interface SceneProps {
   animation: AnimationType | string;
@@ -722,23 +720,22 @@ function PlacedAvatar({ slotId, transform, onDrag, onDragMove, onDropped, onScal
         </mesh>
       ) : null}
       <Avatar {...avatarProps} onReady={handleReady} onBroken={reportBodyBroken} />
-      {bubble ? (() => {
+      {bubble && headBone ? createPortal(
         // pointer-events are off end to end: the caption sits right where the
         // owner grabs an avatar, and one that eats the drag would make a talking
-        // agent impossible to move.
-        const html = (
-          <Html
-            key={bubble.seq}
-            position={[0, headBone ? BUBBLE_OVER_HEAD : BUBBLE_FALLBACK_HEIGHT, 0]}
-            center
-            zIndexRange={[30, 0]}
-            style={{ pointerEvents: 'none' }}
-          >
-            <SpeechBubbleView bubble={bubble} />
-          </Html>
-        );
-        return headBone ? createPortal(html, headBone) : html;
-      })() : null}
+        // agent impossible to move. Never render a disembodied bubble when no
+        // headBone is loaded in this window.
+        <Html
+          key={bubble.seq}
+          position={[0, BUBBLE_OVER_HEAD, 0]}
+          center
+          zIndexRange={[30, 0]}
+          style={{ pointerEvents: 'none' }}
+        >
+          <SpeechBubbleView bubble={bubble} />
+        </Html>,
+        headBone,
+      ) : null}
     </group>
   );
 }

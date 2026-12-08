@@ -2567,6 +2567,17 @@ function pushStatus(text, ttlMs, holdMs) {
   kick();
 }
 
+/** Show a short spoken caption anchored right beside the visible fairy orb
+ *  (never clobbers an active Decision Card nudge). */
+function showSpeechCaption(text, durationMs = 0) {
+  const clean = String(text == null ? "" : text).trim();
+  if (!clean || isOrbDisabled() || !alive(orbWindow) || !orbWindow.isVisible()) return false;
+  if (nudging && nudging.shown) return false;
+  const ttl = Math.max(4500, Math.min(14000, Number(durationMs) || Math.round(clean.length * 65 + 2200)));
+  pushStatus(clean.slice(0, 260), ttl, ttl);
+  return true;
+}
+
 function dropStatuses() {
   queue.items = queue.items.filter((x) => x.kind !== "status");
   if (queue.cur && queue.cur.kind === "status") {
@@ -7420,7 +7431,8 @@ module.exports = {
   NUDGE_SIZE, setAttentionCards, attentionTick, ownsAttention, carriesCards, nudgeAct, endNudge, isNudgeHovered,
   nudgeCard, chatAboutCard, setSounds,
   // the agent fairy (agent-fairy.cjs): whose colours, which companions
-  setSpeaker, peekCard, openFairyCard, fairyMenuFor, orbMenu, menuPick, showTip, hideTip,
+  setSpeaker,
+  showSpeechCaption, peekCard, openFairyCard, fairyMenuFor, orbMenu, menuPick, showTip, hideTip,
   // the companions (companion-menu.cjs): hidden by default, one set of rows everywhere
   openCompanionMenu, companionAction, companionTrayItems, companionsState, onCompanionsChange,
   setTenantCompanion, setQuiet, tenantCompanionVisible: () => Boolean(state.tenantCompanion),
