@@ -1836,6 +1836,22 @@ function createEncasingShell({
       }
       return;
     }
+    if (cmd === "app.nexus") {
+      const launcher = loadUiLauncher("nexus-desktop.cjs");
+      const fallbackUrl = "https://app.aitherium.com/workspace/one?tab=knowledge";
+      const re = /nexus|127\.0\.0\.1:8225|tab=knowledge/i;
+      const opts = { width: 1380, height: 880 };
+      if (launcher && typeof launcher.ensureNexusUrl === "function") {
+        launcher.ensureNexusUrl().then((url) => {
+          openStandaloneApp(url || fallbackUrl, re, opts);
+        }).catch(() => {
+          openStandaloneApp(fallbackUrl, re, opts);
+        });
+      } else {
+        openStandaloneApp(fallbackUrl, re, opts);
+      }
+      return;
+    }
     if (cmd === "app.agy") {
       if (process.platform === "win32" && appBar.isSupported()) {
         void listWindowsCached().then((wins) => {
@@ -1923,6 +1939,7 @@ function createEncasingShell({
       if (t === "darkmatters") { dispatchAction("app.darkmatters"); return; }
       if (t === "mediaforge") { dispatchAction("app.mediaforge"); return; }
       if (t === "aitherone") { dispatchAction("app.aitherone"); return; }
+      if (t === "nexus") { dispatchAction("app.nexus"); return; }
       if (t === "artcraft") { dispatchAction("app.artcraft"); return; }
       if (t === "saga") { dispatchAction("app.saga"); return; }
       if (t === "terminal") { dispatchAction("terminal.open"); return; }
