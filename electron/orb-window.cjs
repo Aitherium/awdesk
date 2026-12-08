@@ -1016,6 +1016,7 @@ function setSwarmVisible(on) {
   const next = on === true;
   // The swarm switch is the cluster's switch too (2026-11-16): off hides the cluster.
   if (state.swarm !== next || state.cluster !== next) { state.swarm = next; state.cluster = next; saveState(); }
+  applyDisplayLayers();
   sendFairy({ force: true });
   placeSwarm(swarmCompanions, { raise: true });
   return { ok: true, swarm: state.swarm === true };
@@ -1031,16 +1032,35 @@ function displayModeState() {
   return { ...display };
 }
 
-/** Put each window on the layers this mode allows, WITHOUT touching the owner's
- *  remembered `visible`: a mode switch is not a show/hide. `both`/`swarm` take the
- *  orb disc down and leave the cluster up beside the avatar; `avatar` takes both. */
-function applyDisplayLayers() {
+/** Whether this display mode keeps the singular Aither fairy orb visible.
+ *  `fairy` always shows it; `both` (Full 3D VRM Avatar + Singular Fairy) shows it
+ *  whenever multi-fairy swarm mode is off so the singular fairy never disappears. */
+function wantsSingularOrb() {
   const mk = displayMode.layers(display.mode);
+  if (mk.orb) return true;
+  if (display.mode === "both" && state.swarm !== true) return true;
+  return false;
+}
+
+/** Put each window on the layers this mode allows, WITHOUT touching the owner's
+ *  remembered `visible`: a mode switch is not a show/hide. `both` keeps the singular
+ *  orb visible beside the avatar when swarm is off; `swarm` replaces it with orbiting
+ *  agent orbs; `avatar` takes both down. */
+function applyDisplayLayers() {
+  const showOrbLayer = wantsSingularOrb();
   if (alive(orbWindow)) {
-    if (mk.orb && state.visible) { if (!orbWindow.isVisible()) orbWindow.showInactive(); }
-    else if (orbWindow.isVisible()) orbWindow.hide();
+    if (showOrbLayer && state.visible) {
+      if (display.mode === "both" && !dragging && !nudging && !flight && !manualPlacement) {
+        const c = clusterCenter();
+        if (c && (c.x || c.y)) setOrbCenter(c);
+      }
+      if (!orbWindow.isVisible()) orbWindow.showInactive();
+      try { orbWindow.setAlwaysOnTop(true, "floating"); } catch { /* older Electron */ }
+    } else if (!nudging && orbWindow.isVisible()) {
+      orbWindow.hide();
+    }
   }
-  if (!mk.orb && alive(bubbleWindow) && bubbleWindow.isVisible()) bubbleWindow.hide();
+  if (!showOrbLayer && !nudging && alive(bubbleWindow) && bubbleWindow.isVisible()) bubbleWindow.hide();
 }
 
 /**
@@ -5211,6 +5231,12 @@ function cancelNudgeHide() {
 function showWhisper() {
   if (isOrbDisabled() || !nudging) return;
   cancelNudgeHide();
+  // Always ensure Aither's fairy orb is visibly popped in beside the Decision Card
+  // (never leave a disembodied whisper card or voice line with a hidden fairy).
+  if (alive(orbWindow)) {
+    if (!orbWindow.isVisible()) orbWindow.showInactive();
+    try { orbWindow.setAlwaysOnTop(true, "screen-saver", 1); orbWindow.moveTop(); } catch { /* gone */ }
+  }
   const win = ensureNudge();
   const at = nudging.whisperAt || { x: 0, y: 0 };
   const size = cardWindowSize();
@@ -5229,9 +5255,6 @@ function showWhisper() {
   if (!win.isVisible()) win.showInactive();
   // Re-assert non-click-through AFTER showInactive() so Win32 clears WS_EX_TRANSPARENT cleanly.
   try { win.setIgnoreMouseEvents(false); } catch { /* gone */ }
-  if (alive(orbWindow)) {
-    try { orbWindow.setAlwaysOnTop(true, "floating"); } catch { /* gone */ }
-  }
   try { win.setAlwaysOnTop(true, "screen-saver", 2); win.moveTop(); } catch { /* gone */ }
   if (nudging.pendingFlash) {
     sendNudge("orb:nudge-flash", nudging.pendingFlash);
@@ -5320,6 +5343,12 @@ function startNudge(decision, { peek = false } = {}) {
     shown: false, timer: null, flutter: null,
   };
   const n = nudging;
+  // Surface Aither's fairy BEFORE flying so the arrival flight and Decision Card
+  // pop-in are visibly anchored to the fairy (even if orbWindow was hidden in both/avatar mode).
+  if (!orbWindow.isVisible()) {
+    try { orbWindow.showInactive(); } catch { /* gone */ }
+  }
+  try { orbWindow.setAlwaysOnTop(true, "screen-saver", 1); orbWindow.moveTop(); } catch { /* gone */ }
   ensureNudge();
   sendPanel();
   // The fairy wears the colours of the agent whose card it now carries.
@@ -5343,6 +5372,12 @@ function startNudge(decision, { peek = false } = {}) {
     // The clock starts when it ARRIVES: the flight is not reading time.
     const durationMs = decision.level >= fairyAttention.LEVEL.INSIST ? 620 : 860;
     n.until += durationMs;
+    // When speaking on arrival, pop the Decision Card visibly right away so voice
+    // never plays without the interactive card on screen; flight landing re-syncs flutter.
+    if (decision.arrival && decision.voice && !peek) {
+      n.until = Math.max(n.until, nowMs + 25_000);
+      showWhisper();
+    }
     void flyTo(place.orb, { durationMs }).then((r) => {
       if (nudging !== n) return;
       if (r && r.cancelled) return; // grabbed or re-routed mid-air: beginDrag ended it

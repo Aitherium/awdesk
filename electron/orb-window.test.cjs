@@ -3059,7 +3059,7 @@ function activePins() {
   return FakeWindow.all.filter((w) => !w.destroyed && String(w.opts.title || "").startsWith("Aither pin "));
 }
 
-test("display mode both: stays singular by default, and when swarm is toggled on the cluster parks beside the avatar while the orb steps down", () => {
+test("display mode both: shows singular fairy orb beside avatar by default, and switches to cluster when swarm is toggled on", () => {
   const AV = { x: 200, y: 150, width: 400, height: 600 };
   writeState({ visible: true, x: 2500, y: 300 });
   const hooks = { quiet: () => "", idleMs: () => 0, fullScreen: async () => "", avatarBounds: () => AV };
@@ -3071,10 +3071,12 @@ test("display mode both: stays singular by default, and when swarm is toggled on
     { agent: "lyra", state: "working" },
   ]);
   assert.equal(orbWindow.swarmWindow(), null, "both mode keeps singular-fairy default without forcing swarm:true");
-  assert.equal(orbWin().isVisible(), false, "the orb disc is down in both/swarm");
+  assert.equal(orbWin().isVisible(), true, "singular fairy orb stays visible beside the avatar in both mode");
+  assert.equal(intersectsRect(orbWin().getBounds(), AV), false, "singular fairy orb never overlaps the avatar");
   orbWindow.setSwarmVisible(true);
   const swarm = orbWindow.swarmWindow();
   assert.ok(swarm && swarm.isVisible(), "when swarm is toggled on, both draws the cluster");
+  assert.equal(orbWin().isVisible(), false, "the orb disc steps down once multi-fairy cluster takes over");
   assert.equal(intersectsRect(swarm.getBounds(), AV), false, "never painted over the avatar");
   // Back to fairy: singular-fairy normalizes swarm back off and the orb returns.
   orbWindow.setDisplayModeState({ mode: "fairy", swarm: 4 });

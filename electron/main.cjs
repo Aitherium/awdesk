@@ -1861,16 +1861,85 @@ function handleBridgeEvent(event) {
  *  renderer there is no audio to time against, so it paces by reading speed.
  *  Returns how many windows got it; never throws (a caption must not be able to
  *  fail a speak). */
+/**
+ * Match a spoken line from `/speak`, `mcp:speak`, or decision announcements against
+ * currently open Decision Cards and pop Aither's fairy + interactive Decision Card
+ * so the owner never gets a straight voice message with nothing to click or answer.
+ */
+function findMatchingOpenDecisionForSpeech(text) {
+  const clean = String(text || "").trim();
+  if (!clean || !Array.isArray(openDecisions) || !openDecisions.length) return null;
+  const idMatch = clean.match(/\bd-[a-z0-9]{3,12}\b/i);
+  if (idMatch) {
+    const byId = openDecisions.find((c) => c && String(c.id || "").toLowerCase() === idMatch[0].toLowerCase());
+    if (byId) return byId;
+  }
+  const lower = clean.toLowerCase();
+  let best = null;
+  let bestScore = 0;
+  for (const card of openDecisions) {
+    if (!card || !card.id) continue;
+    const title = String(card.title || "").trim().toLowerCase();
+    const summary = String(card.summary || "").trim().toLowerCase();
+    const subject = String(card.subject || "").trim().toLowerCase();
+    if (title.length >= 12 && lower.includes(title.slice(0, 48))) return card;
+    if (subject.length >= 4 && lower.includes(subject)) return card;
+    const hay = `${title} ${summary} ${String(card.detail || "").toLowerCase()}`;
+    const tokens = lower.split(/[^a-z0-9_-]+/).filter((w) => w.length >= 4 && !["decision", "waiting", "needs", "still", "this", "that", "with", "from", "session", "command", "approve"].includes(w));
+    let score = 0;
+    for (const tok of new Set(tokens)) {
+      if (hay.includes(tok)) score += 1;
+    }
+    if (score > bestScore) { bestScore = score; best = card; }
+  }
+  if (best && bestScore >= 2) return best;
+  if (/\b(a decision (is waiting|needs you)|decisions? (are )?waiting|approve this|needs your (approval|input|decision))\b/i.test(clean)) {
+    const actionable = openDecisions.filter((c) => c && c.id && String(c.kind || "").toLowerCase() !== "report");
+    const pool = actionable.length ? actionable : openDecisions;
+    return [...pool].sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))[0] || null;
+  }
+  return null;
+}
+
+function surfaceDecisionCardForSpeech(text, origin) {
+  const src = String(origin || "");
+  if (src !== "bridge:/speak" && src !== "service:awdesk-decisions" && src !== "mcp:speak") return false;
+  try {
+    if (orbWindow.nudgeCard && orbWindow.nudgeCard()) return false;
+    const match = findMatchingOpenDecisionForSpeech(text);
+    if (!match || !match.id) return false;
+    orbWindow.peekCard(match.id, { explicit: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function sendBubble(slotId, text, { muted = false, durationMs = 0 } = {}) {
   const body = String(text == null ? "" : text).trim();
   if (!body) return 0;
+  const targetSlot = slotId || "slot0";
+  // Never leave a disembodied SpeechBubbleView floating in empty space when slot0's
+  // 3D avatar window is hidden or destroyed — route the visible fairy instead.
+  if (targetSlot === "slot0") {
+    const avatarShown = Boolean(avatarWindow && !avatarWindow.isDestroyed() && avatarWindow.isVisible());
+    if (!avatarShown) {
+      try {
+        if (orbWindow.orbVisible && orbWindow.orbVisible()) {
+          orbWindow.setSpeaker("aither", body);
+          return 1;
+        }
+      } catch { /* cosmetic */ }
+      return 0;
+    }
+  }
   let delivered = 0;
   try {
     for (const win of BrowserWindow.getAllWindows()) {
       if (win.isDestroyed()) continue;
       win.webContents.send("desk:event", {
         type: "bubble",
-        slotId: slotId || "slot0",
+        slotId: targetSlot,
         text: body,
         muted: Boolean(muted),
         durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0,
@@ -2038,6 +2107,9 @@ async function speakAloudNow(
   try {
     orbWindow.setSpeaker((speaker && speaker.agent) || agentForSlot(slotId), text);
   } catch { /* the fairy is cosmetic: never let it stop a line being spoken */ }
+  // If this spoken line announces or references an open Decision Card and no card is
+  // currently popped up, surface Aither's fairy + interactive Decision Card alongside it.
+  surfaceDecisionCardForSpeech(text, origin);
   // THE SAFETY FUNNEL, speech half (`.AITHERIUM/CAPABILITY/AVATAR-FORGE-PIPELINE.md` stage
   // 6). The cast gate above decided WHETHER this origin may be heard; this decides WHAT is
   // said. AitherSafety filters rather than refusing, so a rewritten line is spoken in its
