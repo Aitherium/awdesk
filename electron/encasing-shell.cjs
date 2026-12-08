@@ -396,13 +396,16 @@ function createEncasingShell({
   liveThemePath = path.join(os.homedir(), ".config", "awnix", "theme", "darkglass-live.json"),
   watchDebounceMs = 50,
 } = {}) {
-  const { BrowserWindow, ipcMain, screen, shell, clipboard, Menu, globalShortcut } = electron || {};
+  const { BrowserWindow, WebContentsView, ipcMain, screen, shell, clipboard, Menu, globalShortcut } = electron || {};
   const appBar = createWinAppBar();
 
   let topWin = null;
   let winStripWin = null;
   let leftWin = null;
   let rightWin = null;
+  let rightDocked = true;
+  let missionCtrlWin = null;
+  const appWindows = new Map();
   let radialWin = null;
   let lastGpuLabel = "";
   let lastGpuAt = 0;
@@ -491,16 +494,16 @@ function createEncasingShell({
   });
   const notesPath = path.join(os.homedir(), ".aither", "notes.md");
   const rolodexPath = path.join(os.homedir(), ".aither", "rolodex.json");
-  const ROLODEX_SCHEMA_VERSION = 2;
+  const ROLODEX_SCHEMA_VERSION = 3;
   const DEFAULT_DESK_ROLODEX = [
     { id: "darkmatters", title: "Dark Matters", subtitle: "The Lattice Realm — private RPG & 3D world (local :8799 or fleet)", kind: "app", target: "darkmatters", deck: "Play", favorite: true, openMode: "window", adminOnly: true, order: 0 },
     { id: "saga-studio", title: "Saga + World Studio", subtitle: "Worlds, Play, DarkMatter × Iris × Genie 4", kind: "app", target: "saga", deck: "Play", favorite: true, openMode: "window", order: 1 },
     { id: "hearth", title: "Hearth 3D", subtitle: "Home agent, spatial twin, Wi-Fi/IoT & decision cards", kind: "app", target: "hearth", deck: "Play", favorite: true, openMode: "window", order: 2 },
     { id: "gobbonet", title: "GobboNet", subtitle: "World channel, companion hub & Elysium", kind: "app", target: "gobbonet", deck: "Play", favorite: true, openMode: "window", order: 3 },
     { id: "mediaforge", title: "Iris Media Studio", subtitle: "Generate, Gallery, Characters, Film & Audio — embedded Iris :8786", kind: "app", target: "mediaforge", deck: "Create", favorite: true, openMode: "window", adminOnly: true, order: 4 },
-    { id: "iris-media-web", title: "Media Studio (Full Tab)", subtitle: "Full-screen Iris / Eusyra Media Studio & local checkpoints/LoRAs", kind: "url", target: "https://app.aitherium.com/studio?mode=media", deck: "Create", favorite: true, openMode: "tab", adminOnly: true, order: 5 },
+    { id: "iris-media-web", title: "Media Studio (Full Tab)", subtitle: "Full-screen Iris / Eusyra Media Studio & local checkpoints/LoRAs", kind: "url", target: "https://app.aitherium.com/studio?mode=media", deck: "Create", favorite: true, openMode: "window", adminOnly: true, order: 5 },
     { id: "aitherone", title: "AitherOne", subtitle: "Unified docs, notebooks, knowledge, mail, CRM, slides & canvas", kind: "app", target: "aitherone", deck: "Create", favorite: true, openMode: "window", order: 6 },
-    { id: "artcraft", title: "ArtCraft Studio", subtitle: "Compose-first local 2D/3D AI creative studio", kind: "url", target: "https://getartcraft.com/", deck: "Create", favorite: true, openMode: "tab", order: 7 },
+    { id: "artcraft", title: "ArtCraft Studio", subtitle: "Sovereign local 2D/3D AI creative studio (Iris + ComfyUI)", kind: "app", target: "artcraft", deck: "Create", favorite: true, openMode: "window", order: 7 },
     { id: "world-studio-web", title: "World Studio", subtitle: "Compile Saga bibles -> 3D + Genie 4 live worlds", kind: "app", target: "studio", deck: "Create", favorite: true, openMode: "window", order: 8 },
     { id: "ide-copilot", title: "Copilot IDE", subtitle: "Code, Terminal, Git, Models & Research on your device", kind: "app", target: "ide", deck: "Ops", favorite: true, openMode: "window", order: 9 },
     { id: "aeon-shell", title: "AEON · AWSH", subtitle: "Chat, Messenger, Company Room & Shell workbench", kind: "app", target: "terminal", deck: "Ops", favorite: true, openMode: "window", order: 10 },
@@ -528,15 +531,21 @@ function createEncasingShell({
       let nextTitle = title;
       let nextSub = typeof r.subtitle === "string" ? r.subtitle.trim().slice(0, 140) : "";
       let nextTarget = target;
-      const kind = r.kind === "url" ? "url" : "app";
-      if (id === "mediaforge" || (kind === "url" && /mediaforge\.aitherium\.com/i.test(target))) {
+      let nextKind = r.kind === "url" ? "url" : "app";
+      if (id === "mediaforge" || (nextKind === "url" && /mediaforge\.aitherium\.com/i.test(target))) {
         if (nextTitle === "Media Forge") nextTitle = "Iris Media Studio";
         if (!nextSub || /private image, video/i.test(nextSub)) nextSub = "Generate, Gallery, Characters, Film & Audio — embedded Iris :8786";
-        if (kind === "url") nextTarget = "https://app.aitherium.com/studio?mode=media";
+        if (nextKind === "url") nextTarget = "https://app.aitherium.com/studio?mode=media";
+      }
+      if (id === "artcraft" || /getartcraft\.com/i.test(target)) {
+        nextTitle = "ArtCraft Studio";
+        nextSub = "Sovereign local 2D/3D AI creative studio (Iris + ComfyUI)";
+        nextKind = "app";
+        nextTarget = "artcraft";
       }
       const deck = ["Play", "Create", "Ops", "Custom"].includes(r.deck) ? r.deck : "Custom";
       out.push({
-        id, title: nextTitle, subtitle: nextSub, kind, target: nextTarget, deck,
+        id, title: nextTitle, subtitle: nextSub, kind: nextKind, target: nextTarget, deck,
         favorite: Boolean(r.favorite ?? true),
         openMode: r.openMode === "tab" ? "tab" : "window",
         adminOnly: Boolean(r.adminOnly),
@@ -1087,10 +1096,14 @@ function createEncasingShell({
 
   function withEmbedParam(rawUrl) {
     try {
-      const u = new URL(String(rawUrl || ""));
+      const cleaned = /getartcraft\.com/i.test(String(rawUrl || ""))
+        ? "https://app.aitherium.com/workspace/one?tab=craft"
+        : String(rawUrl || "");
+      const u = new URL(cleaned);
       const host = u.hostname.toLowerCase();
-      if ((host === "aitherium.com" || host.endsWith(".aitherium.com")) && !u.searchParams.has("embed")) {
-        u.searchParams.set("embed", "1");
+      if (host === "aitherium.com" || host.endsWith(".aitherium.com")) {
+        if (!u.searchParams.has("embed")) u.searchParams.set("embed", "1");
+        if (!u.searchParams.has("desk")) u.searchParams.set("desk", "1");
       }
       return u.toString();
     } catch {
@@ -1098,8 +1111,157 @@ function createEncasingShell({
     }
   }
 
-  function openStandaloneApp(url, matchRe = null, { width = 1280, height = 840 } = {}) {
+  function deriveAppMeta(rawUrl, fallbackTitle = "", explicitKey = "") {
+    let key = String(explicitKey || "").trim();
+    let title = String(fallbackTitle || "").trim();
+    try {
+      const u = new URL(String(rawUrl || ""));
+      const appParam = u.searchParams.get("app") || u.searchParams.get("tab") || u.searchParams.get("mode") || "";
+      if (!key) {
+        key = `${u.hostname}${u.pathname}${appParam ? `:${appParam}` : ""}`
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 64) || "aither-app";
+      }
+      if (!title) {
+        if (appParam) title = `AitherOS · ${appParam.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}`;
+        else if (u.hostname.startsWith("mail.")) title = "AitherMail";
+        else if (u.hostname.startsWith("relay.")) title = "AitherRelay";
+        else if (u.hostname.startsWith("pulse.")) title = "Fleet Pulse";
+        else if (u.hostname.startsWith("saga.")) title = "Saga Studio";
+        else if (u.hostname.includes("openaw.org")) title = "openAW";
+        else title = `AitherOS · ${u.pathname.replace(/^\/+/, "").split("/")[0] || u.hostname}`;
+      }
+    } catch {
+      if (!key) key = "aither-app";
+      if (!title) title = "AitherOS";
+    }
+    return { key, title };
+  }
+
+  const NATIVE_APP_DEDUP_FAIRY_CSS = [
+    "[data-aither-fairy-dock], [data-fairy-swarm], [data-testid='fairy-dock'],",
+    ".aither-fairy-dock, .fairy-swarm-overlay, .aither-fairy-fab, #aither-fairy-fab,",
+    "[aria-label='Aither Fairy'], [aria-label='Aither Spirit'], [aria-label*='fairy swarm' i] {",
+    "  display: none !important; visibility: hidden !important; pointer-events: none !important;",
+    "}",
+  ].join("\n");
+
+  function openNativeAppWindow(url, matchRe = null, { width = 1280, height = 840, title = "", key = "" } = {}) {
     const targetUrl = withEmbedParam(url);
+    const meta = deriveAppMeta(targetUrl, title, key);
+    const appKey = meta.key;
+    const appTitle = meta.title;
+
+    // Singleton focus-or-create for our own native Obsidian Electron app windows
+    const existing = appWindows.get(appKey);
+    if (existing && existing.win && !existing.win.isDestroyed()) {
+      try {
+        if (existing.win.isMinimized()) existing.win.restore();
+        existing.win.show();
+        existing.win.focus();
+        if (existing.url !== targetUrl && existing.view && !existing.view.webContents.isDestroyed()) {
+          existing.url = targetUrl;
+          void existing.view.webContents.loadURL(targetUrl);
+        }
+        return existing.win;
+      } catch { /* recreate below */ }
+    }
+
+    if (BrowserWindow && WebContentsView && screen) {
+      wireIpc();
+      const disp = screen.getPrimaryDisplay();
+      const wa = disp.workArea || disp.bounds || { x: 0, y: 0, width: 1600, height: 960 };
+      const w = Math.min(Math.max(820, width), Math.max(820, wa.width - 40));
+      const h = Math.min(Math.max(560, height), Math.max(560, wa.height - 40));
+      const x = Math.round(wa.x + (wa.width - w) / 2);
+      const y = Math.round(wa.y + (wa.height - h) / 2);
+      const win = new BrowserWindow({
+        x, y, width: w, height: h,
+        minWidth: 720, minHeight: 480,
+        frame: false,
+        resizable: true,
+        movable: true,
+        skipTaskbar: false,
+        alwaysOnTop: false,
+        title: appTitle,
+        backgroundColor: "#07080B",
+        webPreferences: {
+          preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+      const view = new WebContentsView({
+        webPreferences: {
+          partition: "persist:aither-browser",
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+      const HEADER_H = 32;
+      const layoutView = () => {
+        if (win.isDestroyed()) return;
+        const cb = win.getContentBounds();
+        view.setBounds({
+          x: 0,
+          y: HEADER_H,
+          width: Math.max(0, cb.width),
+          height: Math.max(0, cb.height - HEADER_H),
+        });
+      };
+      win.contentView.addChildView(view);
+      layoutView();
+      win.on("resize", layoutView);
+      win.on("maximize", () => setTimeout(layoutView, 40));
+      win.on("unmaximize", () => setTimeout(layoutView, 40));
+      win.on("show", () => setTimeout(layoutView, 20));
+
+      // Keep links inside native AitherOS windows for *.aitherium.com, external for third-party sites
+      view.webContents.setWindowOpenHandler(({ url: childUrl }) => {
+        const s = String(childUrl || "");
+        if (/^https?:\/\/([^/]+\.)?aitherium\.com(\/|$)/i.test(s)) {
+          openNativeAppWindow(s, null, { width: 1280, height: 840 });
+          return { action: "deny" };
+        }
+        if (/^https?:\/\//i.test(s)) openExternalUrl(s);
+        return { action: "deny" };
+      });
+
+      // Suppress duplicate web fairy widgets when Desk's native fairy orb is already running
+      view.webContents.on("dom-ready", () => {
+        try { void view.webContents.insertCSS(NATIVE_APP_DEDUP_FAIRY_CSS); } catch { /* ignore */ }
+      });
+      view.webContents.on("page-title-updated", (_ev, pageTitle) => {
+        if (win.isDestroyed()) return;
+        const clean = String(pageTitle || "").trim();
+        if (clean) {
+          win.setTitle(clean);
+          try {
+            void win.webContents.executeJavaScript(
+              `document.getElementById("appTitle") && (document.getElementById("appTitle").textContent = ${JSON.stringify(clean)})`,
+            );
+          } catch { /* ignore */ }
+        }
+      });
+
+      const entry = { key: appKey, win, view, url: targetUrl, title: appTitle };
+      appWindows.set(appKey, entry);
+      win.on("closed", () => {
+        appWindows.delete(appKey);
+        try { if (!view.webContents.isDestroyed()) view.webContents.close(); } catch { /* ignore */ }
+      });
+
+      void win.loadFile(path.join(__dirname, "encasing-shell-appframe.html"), {
+        query: { key: appKey, title: appTitle, url: targetUrl },
+      });
+      void view.webContents.loadURL(targetUrl).catch(() => {});
+      return win;
+    }
+
+    // Fallback (headless tests or missing WebContentsView)
     const launch = (wins = null) => {
       const exe = findChromiumAppExe(wins);
       if (exe) {
@@ -1116,9 +1278,65 @@ function createEncasingShell({
         if (hit && hit.hwnd) void appBar.focusWindow(hit.hwnd);
         else launch(wins);
       }).catch(() => launch(null));
-      return;
+      return null;
     }
     launch(null);
+    return null;
+  }
+
+  function openStandaloneApp(url, matchRe = null, opts = {}) {
+    return openNativeAppWindow(url, matchRe, opts);
+  }
+
+  function closeMissionControl() {
+    if (missionCtrlWin && !missionCtrlWin.isDestroyed()) {
+      missionCtrlWin.close();
+      missionCtrlWin = null;
+    }
+  }
+
+  function toggleMissionControl(initialBlade = "") {
+    if (!BrowserWindow || !screen) return;
+    wireIpc();
+    if (missionCtrlWin && !missionCtrlWin.isDestroyed()) {
+      if (missionCtrlWin.isVisible() && !initialBlade) {
+        missionCtrlWin.hide();
+      } else {
+        if (missionCtrlWin.isMinimized()) missionCtrlWin.restore();
+        missionCtrlWin.show();
+        missionCtrlWin.focus();
+      }
+      return;
+    }
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea || disp.bounds || { x: 0, y: 0, width: 1600, height: 960 };
+    const w = Math.min(1040, Math.max(860, Math.round(wa.width * 0.66)));
+    const h = Math.min(740, Math.max(600, Math.round(wa.height * 0.78)));
+    const x = Math.round(wa.x + (wa.width - w) / 2);
+    const y = Math.round(wa.y + (wa.height - h) / 2);
+    missionCtrlWin = new BrowserWindow({
+      x, y, width: w, height: h,
+      minWidth: 820, minHeight: 580,
+      frame: false,
+      transparent: true,
+      resizable: true,
+      movable: true,
+      skipTaskbar: false,
+      alwaysOnTop: false,
+      title: "AitherOS Mission Control",
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    const qs = initialBlade ? { blade: String(initialBlade) } : undefined;
+    void missionCtrlWin.loadFile(path.join(__dirname, "encasing-shell-mission-control.html"), qs ? { query: qs } : undefined);
+    missionCtrlWin.once("ready-to-show", () => {
+      try { missionCtrlWin?.show(); missionCtrlWin?.focus(); } catch { /* ignore */ }
+    });
+    missionCtrlWin.on("closed", () => { missionCtrlWin = null; });
   }
 
   function openExternalUrl(url) {
@@ -1368,7 +1586,26 @@ function createEncasingShell({
     if (cmd === "terminal.open" && process.platform === "win32") {
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
     }
-    if (cmd === "app.aitherone") { openStandaloneApp("https://app.aitherium.com/solo?app=aitherone", /aitherone/i, { width: 1320, height: 860 }); return; }
+    if (cmd === "app.aitherone") {
+      let ensureAitherOneUrl = null;
+      try {
+        ({ ensureAitherOneUrl } = require("D:\\aitheros-ui\\desktop\\windows\\aitherone-desktop.cjs"));
+      } catch (_) {
+        try {
+          ({ ensureAitherOneUrl } = require("/var/mnt/d/aitheros-ui/desktop/windows/aitherone-desktop.cjs"));
+        } catch (_) {}
+      }
+      if (typeof ensureAitherOneUrl === "function") {
+        ensureAitherOneUrl().then((url) => {
+          openStandaloneApp(url, /aitherone|127\.0\.0\.1:8224|one\.aitherium\.com/i, { width: 1440, height: 920 });
+        }).catch(() => {
+          openStandaloneApp("https://one.aitherium.com/", /aitherone|one\.aitherium\.com/i, { width: 1440, height: 920 });
+        });
+      } else {
+        openStandaloneApp("https://one.aitherium.com/", /aitherone|one\.aitherium\.com/i, { width: 1440, height: 920 });
+      }
+      return;
+    }
     if (cmd === "app.agy") {
       if (process.platform === "win32" && appBar.isSupported()) {
         void appBar.listWindows().then((wins) => {
@@ -1381,10 +1618,12 @@ function createEncasingShell({
       toggleLauncher();
       return;
     }
-    if (cmd === "app.cmdctr") { openStandaloneApp("https://app.aitherium.com/mission-control", /mission control|command center/i, { width: 1360, height: 880 }); return; }
-    if (cmd === "app.draw") { openStandaloneApp("https://app.aitherium.com/solo?app=image-studio", /image studio|draw/i, { width: 1320, height: 860 }); return; }
-    if (cmd === "app.openaw") { openStandaloneApp("https://openaw.org/", /openaw/i, { width: 1280, height: 840 }); return; }
-    if (cmd === "app.ctrlctr") { openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 }); return; }
+    if (cmd === "app.cmdctr") { toggleMissionControl(); return; }
+    if (cmd === "app.cmdctr.close") { closeMissionControl(); return; }
+    if (cmd === "app.cmdctr.web") { openNativeAppWindow("https://app.aitherium.com/mission-control", /mission control|command center/i, { width: 1360, height: 880, title: "Mission Control", key: "cmdctr-web" }); return; }
+    if (cmd === "app.draw") { openNativeAppWindow("https://app.aitherium.com/solo?app=image-studio", /image studio|draw/i, { width: 1320, height: 860, title: "Image Studio", key: "image-studio" }); return; }
+    if (cmd === "app.openaw") { openNativeAppWindow("https://openaw.org/", /openaw/i, { width: 1280, height: 840, title: "openAW", key: "openaw" }); return; }
+    if (cmd === "app.ctrlctr") { openNativeAppWindow("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800, title: "AitherOS Settings", key: "settings" }); return; }
     if (cmd === "app.audio") { try { runCommand("audio.settings"); } catch { /* ignore */ } return; }
     if (cmd === "app.notes") { try { runCommand("note.new"); } catch { /* ignore */ } return; }
     if (cmd === "app.clip") { toggleLauncher(); return; }
@@ -1418,8 +1657,9 @@ function createEncasingShell({
     if (cmd === "app.calendar") { toggleCalendar(); return; }
     if (cmd === "app.mail") { openStandaloneApp("https://mail.aitherium.com/", /aithermail|mail\.aitherium/i, { width: 1260, height: 840 }); return; }
     if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
-    if (cmd === "app.artcraft") { openStandaloneApp("https://getartcraft.com/", /artcraft/i, { width: 1360, height: 880 }); return; }
-    if (cmd === "app.pulse") { openStandaloneApp("https://pulse.aitherium.com/", /fleet pulse|pulse\.aitherium/i, { width: 1320, height: 860 }); return; }
+    if (cmd === "app.artcraft") { openNativeAppWindow("https://app.aitherium.com/workspace/one?tab=craft", /artcraft/i, { width: 1360, height: 880, title: "ArtCraft Studio", key: "artcraft" }); return; }
+    if (cmd === "app.pulse") { toggleMissionControl("pulse"); return; }
+    if (cmd === "app.pulse.web") { openNativeAppWindow("https://pulse.aitherium.com/", /fleet pulse|pulse\.aitherium/i, { width: 1320, height: 860, title: "Fleet Pulse", key: "pulse-web" }); return; }
     if (cmd === "app.darkmatters") { openStandaloneApp("https://aitherium.com/?app=darkmatters", /dark.?matters/i, { width: 1400, height: 900 }); return; }
     if (cmd === "app.mediaforge") { openStandaloneApp("https://app.aitherium.com/studio?mode=media", /media|iris|studio/i, { width: 1380, height: 880 }); return; }
     if (cmd === "app.fusion") { openStandaloneApp("https://app.aitherium.com/settings/fusion", /fusion/i, { width: 1280, height: 840 }); return; }
@@ -1467,7 +1707,11 @@ function createEncasingShell({
     if (cmd.startsWith("input.key.")) { void inputCtrl.sendKey(cmd.slice("input.key.".length)); return; }
     if (cmd.startsWith("input.layer.")) { void openHotbarOnLayer(cmd.slice("input.layer.".length)); return; }
     const spiritMap = SPIRIT_URLS;
-    if (spiritMap[cmd]) { openExternalUrl(spiritMap[cmd]); return; }
+    if (spiritMap[cmd]) {
+      const label = cmd.replace(/^spirit\./i, "").replace(/^\w/, (c) => c.toUpperCase());
+      openNativeAppWindow(spiritMap[cmd], new RegExp(label, "i"), { width: 1340, height: 860, title: `AitherOS · ${label}`, key: cmd });
+      return;
+    }
     try { runCommand(cmd); } catch { /* ignore */ }
   }
 
@@ -1727,8 +1971,155 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:pulse", () => fetchJson("https://pulse.aitherium.com/status", 3500));
     ipcMain.handle("aither-shell:input-state", () => { try { return getInputState(); } catch { return { mouse_mode: "browse" }; } });
     ipcMain.handle("aither-shell:list-windows", () => appBar.listWindows());
-    ipcMain.handle("aither-shell:focus-window", (_e, hwnd) => appBar.focusWindow(hwnd));
+    ipcMain.handle("aither-shell:focus-window", async (_e, hwnd) => {
+      const clean = String(hwnd || "").replace(/[^0-9]/g, "");
+      if (clean && BrowserWindow && typeof BrowserWindow.getAllWindows === "function") {
+        for (const w of BrowserWindow.getAllWindows()) {
+          if (!w || w.isDestroyed()) continue;
+          try {
+            const wh = appBar.hwndFromBuffer(w.getNativeWindowHandle());
+            if (wh === clean) {
+              if (w.isMinimized()) w.restore();
+              w.show();
+              w.focus();
+              break;
+            }
+          } catch { /* ignore */ }
+        }
+      }
+      return appBar.focusWindow(hwnd);
+    });
     ipcMain.handle("aither-shell:close-window", (_e, hwnd) => appBar.closeWindow(hwnd));
+    ipcMain.handle("aither-shell:app-window-ctl", (_e, { key, action } = {}) => {
+      const entry = appWindows.get(String(key || ""));
+      if (!entry || !entry.win || entry.win.isDestroyed()) return { ok: false };
+      const { win, view } = entry;
+      try {
+        if (action === "close") { win.close(); return { ok: true }; }
+        if (action === "minimize") { win.minimize(); return { ok: true }; }
+        if (action === "maximize") {
+          if (win.isMaximized()) win.unmaximize();
+          else win.maximize();
+          return { ok: true };
+        }
+        if (action === "reload" && view && !view.webContents.isDestroyed()) {
+          view.webContents.reload();
+          return { ok: true };
+        }
+        if (action === "back" && view && !view.webContents.isDestroyed() && view.webContents.canGoBack()) {
+          view.webContents.goBack();
+          return { ok: true };
+        }
+        if (action === "popout") {
+          const curUrl = (view && !view.webContents.isDestroyed() ? view.webContents.getURL() : "") || entry.url;
+          if (curUrl) openExternalUrl(curUrl);
+          return { ok: true };
+        }
+      } catch { /* ignore */ }
+      return { ok: false };
+    });
+    ipcMain.handle("aither-shell:mc-snapshot", async () => {
+      const [telem, pulse, exps] = await Promise.all([
+        Promise.resolve(readTelemetry()).catch(() => ({})),
+        fetchJson("https://pulse.aitherium.com/status", 2800).catch(() => ({})),
+        fetchLiveGenesisExpeditions(8).catch(() => []),
+      ]);
+      const decisions = (() => {
+        try {
+          return (getNeedsYou() || []).map((c) => ({
+            id: c.id || "",
+            title: c.title || c.summary || String(c),
+            summary: c.summary || c.title || "",
+            source: c.source || c.status || "waiting",
+          }));
+        } catch { return []; }
+      })();
+
+      const vramUsed = Number(telem?.vramUsed || 0) / 1024;
+      const vramTotal = Number(telem?.vramTot || 0) / 1024 || 32;
+      const p = pulse && typeof pulse === "object" ? pulse : {};
+      const hosts = Array.isArray(p.hosts) ? p.hosts : [];
+      const gpuUnits = [];
+      for (const h of hosts) {
+        const units = Array.isArray(h?.units) ? h.units : (Array.isArray(h?.services) ? h.services : []);
+        for (const u of units) {
+          if (u && (u.memory_gib != null || u.model || /awzeal|comfy|llama|vllm|bonsai/i.test(String(u.unit || u.name || "")))) {
+            gpuUnits.push({
+              unit: String(u.unit || u.name || "unit"),
+              state: String(u.state || u.status || u.now || "active"),
+              memGib: u.memory_gib ?? u.mem_gib ?? u.vram_gib ?? null,
+              model: String(u.model || u.model_served || ""),
+              detail: String(u.doing || u.detail || ""),
+            });
+          }
+        }
+      }
+      const rawAlerts = Array.isArray(p.alerts) ? p.alerts : (Array.isArray(p.todo) ? p.todo : []);
+      const todo = rawAlerts.slice(0, 10).map((a) => {
+        if (typeof a === "string") return { title: a, sub: "Fleet Pulse", crit: /crit|down|dead/i.test(a) };
+        return {
+          title: String(a.title || a.summary || a.name || "Alert"),
+          sub: String(a.detail || a.fix || a.severity || "Fleet Pulse"),
+          crit: /crit|error|down|dead/i.test(String(a.severity || a.level || a.title || "")),
+          cmd: typeof a.cmd === "string" ? a.cmd : "",
+        };
+      });
+      const servicesUp = Number(p.services_up ?? p.units_running ?? p.summary?.services_up ?? 0) || 0;
+      const servicesTotal = Number(p.services_total ?? p.units_total ?? p.summary?.services_total ?? 0) || 0;
+      const edgeUp = Number(p.edge_up ?? p.public_edge_up ?? p.summary?.edge_up ?? 0) || 0;
+      const edgeTotal = Number(p.edge_total ?? p.public_edge_total ?? p.summary?.edge_total ?? 0) || 0;
+      const alertsCount = Number(p.alerts_active ?? p.active_alerts ?? p.summary?.active_alerts ?? todo.length) || 0;
+      const diskNote = String(p.disk_summary || p.disks_note || (p.min_free_gb != null ? `${p.min_free_gb} GB min free` : ""));
+      return {
+        gpuName: telem?.gpuName || "RTX 5090",
+        gpuTemp: telem?.gpuTemp || 0,
+        gpuUtil: telem?.gpuUtil || 0,
+        vramUsed,
+        vramTotal,
+        posture: String(p.posture || p.model_posture || "awzeal-fusion"),
+        gpuUnits,
+        servicesUp,
+        servicesTotal,
+        edgeUp,
+        edgeTotal,
+        alertsCount,
+        diskNote,
+        pulseSummary: p.ok ? "online" : (telem?.awshOk ? "local awsh ok" : "checking"),
+        todo,
+        decisions,
+        expeditions: Array.isArray(exps) ? exps : [],
+        updatedLabel: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+      };
+    });
+    ipcMain.handle("aither-shell:mc-exec", async (_e, rawCmd) => {
+      const cmd = String(rawCmd || "").trim();
+      if (!cmd) return { ok: false, error: "empty command" };
+      const runShell = (file, args, timeout = 8000) => new Promise((resolve) => {
+        execFile(file, args, { timeout, windowsHide: true, maxBuffer: 256 * 1024 }, (err, stdout, stderr) => {
+          const out = [String(stdout || "").trim(), String(stderr || "").trim()].filter(Boolean).join("\n");
+          resolve({ ok: !err, output: out || (err ? String(err.message || err) : "(ok)") });
+        });
+      });
+      if (/^gpu$/i.test(cmd)) {
+        return runShell("nvidia-smi", [
+          "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw",
+          "--format=csv,noheader",
+        ], 4000);
+      }
+      if (/^(fleet|podman\s+ps|awtunnel\s+status|awsh\s+)/i.test(cmd)) {
+        if (process.platform === "win32") {
+          const linuxCmd = /^fleet$/i.test(cmd)
+            ? "podman ps --format '{{.Names}}\\t{{.Status}}' | head -n 25"
+            : cmd;
+          return runShell("wsl.exe", ["-d", "awnix", "--", "bash", "-lc", linuxCmd], 9000);
+        }
+        return runShell("bash", ["-lc", /^fleet$/i.test(cmd) ? "podman ps --format '{{.Names}}\\t{{.Status}}' | head -n 25" : cmd], 9000);
+      }
+      if (process.platform === "win32") {
+        return runShell("powershell.exe", ["-NoProfile", "-Command", cmd], 8000);
+      }
+      return runShell("bash", ["-lc", cmd], 8000);
+    });
     ipcMain.handle("aither-shell:inbox", () => {
       try {
         const items = getNeedsYou() || [];
@@ -2204,14 +2595,17 @@ function createEncasingShell({
     const bottomY = band.top + band.height;
     const height = Math.max(400, bottomY - topY);
     const rx = b.x + b.width - RIGHT_WIDTH;
+    rightDocked = true;
     rightWin = new BrowserWindow({
       x: rx,
       y: topY,
       width: RIGHT_WIDTH,
       height,
+      minWidth: 320,
+      minHeight: 420,
       frame: false,
-      resizable: false,
-      movable: false,
+      resizable: true,
+      movable: true,
       skipTaskbar: true,
       alwaysOnTop: true,
       title: "AitherOS awcopilot",
@@ -2221,6 +2615,23 @@ function createEncasingShell({
         contextIsolation: true,
         nodeIntegration: false,
       },
+    });
+    rightWin.on("moved", () => {
+      if (!rightWin || rightWin.isDestroyed() || !appBar.isSupported()) return;
+      try {
+        const cur = rightWin.getBounds();
+        const curDisp = screen.getDisplayMatching(cur) || screen.getPrimaryDisplay();
+        const edgeX = curDisp.bounds.x + curDisp.bounds.width;
+        const distFromRight = Math.abs((cur.x + cur.width) - edgeX);
+        if (rightDocked && distFromRight > 32) {
+          rightDocked = false;
+          void appBar.unregisterWindow(rightWin);
+        } else if (!rightDocked && distFromRight <= 24) {
+          rightDocked = true;
+          const phys = toPhysicalRect(rightWin, cur, curDisp);
+          void appBar.registerWindow(rightWin, { edge: ABE_RIGHT, ...phys });
+        }
+      } catch { /* ignore */ }
     });
     if (useRealCopilot && extId) {
       rightWin.webContents.setWindowOpenHandler(({ url }) => {
@@ -2909,6 +3320,11 @@ function createEncasingShell({
   async function toggleQwerty() {
     if (linuxDelegate("awnix-touch-keys", ["full"])) return;
     wireIpc();
+    closeMissionControl();
+    for (const entry of Array.from(appWindows.values())) {
+      try { if (entry?.win && !entry.win.isDestroyed()) entry.win.close(); } catch { /* ignore */ }
+    }
+    appWindows.clear();
     if (qwertyWin && !qwertyWin.isDestroyed()) {
       qwertyWin.close();
       qwertyWin = null;
@@ -3326,6 +3742,11 @@ function createEncasingShell({
       stratagemWin.close();
       stratagemWin = null;
     }
+    closeMissionControl();
+    for (const entry of Array.from(appWindows.values())) {
+      try { if (entry?.win && !entry.win.isDestroyed()) entry.win.close(); } catch { /* ignore */ }
+    }
+    appWindows.clear();
     if (qwertyWin && !qwertyWin.isDestroyed()) {
       qwertyWin.close();
       qwertyWin = null;
@@ -3360,6 +3781,9 @@ function createEncasingShell({
     toggleQwerty,
     showBubble,
     closeBubble,
+    openNativeAppWindow,
+    toggleMissionControl,
+    closeMissionControl,
     openGargbot,
     hideGargbot,
     openRight,
