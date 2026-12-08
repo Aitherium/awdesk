@@ -10,10 +10,12 @@ const {
   parseHyprClients,
   parseHyprWorkspaces,
   parseWpctlVolume,
+  parsePrimaryMonitor,
   createLinuxHyprAdapter,
 } = require("./platform/linux-hypr-adapter.cjs");
 const {
   resolveAwkitSurface,
+  isUnifiedLinuxShellEnabled,
   createEncasingShell,
 } = require("./encasing-shell.cjs");
 
@@ -216,4 +218,134 @@ test("D:\\desk vendor/awkit-shell matches canonical D:\\aitheros-ui\\packages\\a
   const syncTool = require(syncPath);
   const res = syncTool.runSync({ check: true, deskRoot: path.resolve(__dirname, "..") });
   assert.equal(res.ok, true, `Drift found: ${res.drifted.map((d) => d.dst).join(", ")}`);
+});
+
+test("linux-hypr-adapter computes scale-aware addreserved margins and syncs scoped Hyprland rules", async () => {
+  const mon = parsePrimaryMonitor(JSON.stringify([
+    { name: "eDP-1", width: 2560, height: 1600, scale: 1.333333, focused: true },
+  ]));
+  assert.equal(mon.name, "eDP-1");
+  assert.ok(Math.abs(mon.scale - 1.333333) < 1e-4);
+
+  const calls = [];
+  const adapter = createLinuxHyprAdapter({
+    execFn: async (cmd, args) => {
+      calls.push([cmd, args]);
+      if (args[0] === "monitors") {
+        return JSON.stringify([{ name: "eDP-1", width: 2560, height: 1600, scale: 1.333333, focused: true }]);
+      }
+      return "ok";
+    },
+  });
+
+  // Physical XWayland 60px top, 60px bottom, 236px left at 1.333333 scale -> logical 45, 45, 177, 0
+  const res = await adapter.reserveShellMargins({ top: 60, bottom: 60, left: 236, right: 0, physical: true });
+  assert.equal(res.spec, "eDP-1,addreserved,45,45,177,0");
+  assert.ok(calls.some(([, a]) => a[0] === "keyword" && a[2] === "eDP-1,addreserved,45,45,177,0"));
+
+  const cleared = await adapter.clearShellMargins();
+  assert.equal(cleared.spec, "eDP-1,addreserved,0,0,0,0");
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "awkit-hypr-rules-"));
+  const syncRes = await adapter.syncHyprWindowRules(null, { homeDir: tmpHome });
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.changed, true);
+  const rulesText = fs.readFileSync(syncRes.path, "utf8");
+  assert.match(rulesText, /AitherOS 2D MMO Hotbar/);
+  assert.match(rulesText, /AitherOS Top Bar/);
+  // Second sync is idempotent (no redundant hyprctl reload)
+  const syncRes2 = await adapter.syncHyprWindowRules(null, { homeDir: tmpHome });
+  assert.equal(syncRes2.ok, true);
+  assert.equal(syncRes2.changed, false);
+});
+
+test("Linux unified shell auto-opens full-width docked shell via restoreSavedState and reserves Hyprland margins", async () => {
+  const prevEnv = process.env.AWKIT_UNIFIED_SHELL;
+  process.env.AWKIT_UNIFIED_SHELL = "1";
+  try {
+    assert.equal(isUnifiedLinuxShellEnabled(), true);
+    const createdWindows = [];
+    const mockElectron = {
+      ipcMain: { handle: () => {}, on: () => {} },
+      BrowserWindow: class MockBW {
+        constructor(opts) {
+          this.opts = opts;
+          this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+          this.webContents = { send: () => {}, once: () => {}, isLoading: () => false };
+          createdWindows.push(this);
+        }
+        isDestroyed() { return false; }
+        isVisible() { return true; }
+        getBounds() { return this.bounds; }
+        setBounds(b) { this.bounds = b; }
+        setAlwaysOnTop() {}
+        loadFile() {}
+        on() {}
+        once() {}
+        show() {}
+        hide() {}
+        focus() {}
+        close() {}
+      },
+      screen: {
+        getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 2560, height: 1600 }, workArea: { x: 0, y: 0, width: 2560, height: 1600 }, scaleFactor: 1 }),
+        getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 2560, height: 1600 }, workArea: { x: 0, y: 0, width: 2560, height: 1600 }, scaleFactor: 1 }),
+        getCursorScreenPoint: () => ({ x: 1280, y: 800 }),
+      },
+    };
+    const marginCalls = [];
+    let rulesSynced = 0;
+    const mockLinuxAdapter = {
+      listWindows: async () => [],
+      focusWindow: async () => true,
+      minimizeWindow: async () => true,
+      maximizeWindow: async () => true,
+      closeWindow: async () => true,
+      controlActiveWindow: async () => true,
+      readVirtualDesktops: async () => ({ ok: true, count: 2, activeIndex: 0, current: "hypr-ws-1", desktops: [] }),
+      switchDesktop: async () => ({ ok: true, count: 2, activeIndex: 0 }),
+      newDesktop: async () => ({ ok: true, count: 3, activeIndex: 2 }),
+      readMasterVolume: async () => ({ ok: true, volume: 80, muted: false }),
+      reserveShellMargins: async (m) => { marginCalls.push(m); return { ok: true }; },
+      clearShellMargins: async () => { marginCalls.push({ cleared: true }); return { ok: true }; },
+      syncHyprWindowRules: async () => { rulesSynced += 1; return { ok: true, changed: false }; },
+      listInstalledApps: () => [],
+      playAudioBase64: async () => true,
+    };
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "awkit-linux-restore-"));
+    const shellInst = createEncasingShell({
+      electron: mockElectron,
+      platform: "linux",
+      linuxAdapter: mockLinuxAdapter,
+      statePath: path.join(tmpDir, "encasing-shell-state.json"),
+      themePath: path.join(tmpDir, "theme.json"),
+      liveThemePath: path.join(tmpDir, "live.json"),
+    });
+
+    const st = await shellInst.restoreSavedState();
+    assert.equal(st.active, true);
+    assert.equal(st.topBarOpen, true);
+    assert.equal(st.winStripOpen, true);
+    assert.equal(st.leftOpen, true);
+    assert.equal(st.hotbarOpen, true);
+    assert.equal(rulesSynced, 1);
+
+    const hotbar = createdWindows.find((w) => w.opts.title === "AitherOS 2D MMO Hotbar");
+    assert.ok(hotbar, "expected full-width docked hotbar BrowserWindow on Linux");
+    assert.equal(hotbar.opts.width, 2560, "Linux unified hotbar must span full display width");
+    assert.equal(hotbar.opts.y, 1600 - 60, "Linux unified hotbar must dock flush to display bottom");
+    assert.ok(marginCalls.some((m) => m.top === 60 && m.bottom === 60 && m.left === 236));
+
+    await shellInst.shutdown();
+    assert.ok(marginCalls.some((m) => m.cleared === true), "shutdown must clear Hyprland margins");
+  } finally {
+    if (prevEnv === undefined) delete process.env.AWKIT_UNIFIED_SHELL;
+    else process.env.AWKIT_UNIFIED_SHELL = prevEnv;
+  }
+});
+
+test("main.cjs restores encasingShell on Linux when isUnifiedLinuxShellEnabled() is true", () => {
+  const mainSrc = fs.readFileSync(path.resolve(__dirname, "main.cjs"), "utf8");
+  assert.match(mainSrc, /process\.platform === "linux" && encasingShell\.isUnifiedLinuxShellEnabled\(\)/);
 });

@@ -10704,7 +10704,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     if (process.argv.includes("--gargbot")) encasingShell.openGargbot();
     if (process.argv.includes("--hotbar")) void encasingShell.toggleHotbar();
     if (process.argv.includes("--encase")) void encasingShell.openShell();
-    else if (process.platform === "win32" && !smokeIsRequested && !deskPostureState.customer) {
+    else if ((process.platform === "win32" || (process.platform === "linux" && encasingShell.isUnifiedLinuxShellEnabled())) && !smokeIsRequested && !deskPostureState.customer) {
       void encasingShell.restoreSavedState();
     }
     if (process.argv.includes("--inference")) runCommand("inference.open");

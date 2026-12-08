@@ -12,7 +12,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 
 const IGNORED_CLASSES = new Set([
   "chrome-hlmfknhcfhjjngckfpacgleffckpmphe__sidepanel.html-Default",
@@ -145,6 +145,22 @@ function parseWpctlVolume(raw) {
   return { ok: true, volume: Math.min(100, vol), muted };
 }
 
+function parsePrimaryMonitor(monitorsRaw) {
+  let list = [];
+  try { list = JSON.parse(monitorsRaw || "[]"); } catch { list = []; }
+  if (!Array.isArray(list) || !list.length) {
+    return { name: "eDP-1", scale: 1, width: 1920, height: 1080 };
+  }
+  const focused = list.find((m) => m && m.focused) || list[0];
+  const scale = Number(focused?.scale);
+  return {
+    name: String(focused?.name || "eDP-1"),
+    scale: Number.isFinite(scale) && scale > 0.2 ? scale : 1,
+    width: Number(focused?.width || 1920),
+    height: Number(focused?.height || 1080),
+  };
+}
+
 function createLinuxHyprAdapter({ execFn = defaultExec } = {}) {
   async function listWindows() {
     const [clientsRaw, activeRaw] = await Promise.all([
@@ -240,6 +256,83 @@ function createLinuxHyprAdapter({ execFn = defaultExec } = {}) {
     return parseWpctlVolume(out);
   }
 
+  async function reserveShellMargins({ top = 0, bottom = 0, left = 0, right = 0, physical = true } = {}) {
+    const monRaw = await execFn("hyprctl", ["monitors", "-j"], 1200);
+    const mon = parsePrimaryMonitor(monRaw);
+    const div = physical ? mon.scale : 1;
+    const t = Math.max(0, Math.round(Number(top || 0) / div));
+    const b = Math.max(0, Math.round(Number(bottom || 0) / div));
+    const l = Math.max(0, Math.round(Number(left || 0) / div));
+    const r = Math.max(0, Math.round(Number(right || 0) / div));
+    const spec = `${mon.name},addreserved,${t},${b},${l},${r}`;
+    await execFn("hyprctl", ["keyword", "monitor", spec], 1200);
+    return { ok: true, monitor: mon.name, scale: mon.scale, reserved: { top: t, bottom: b, left: l, right: r }, spec };
+  }
+
+  async function clearShellMargins() {
+    return reserveShellMargins({ top: 0, bottom: 0, left: 0, right: 0, physical: false });
+  }
+
+  async function syncHyprWindowRules(sourcePath, { homeDir = os.homedir(), fsImpl = fs } = {}) {
+    const candidates = [
+      sourcePath,
+      path.join(__dirname, "..", "..", "vendor", "awkit-shell", "linux", "70-awkit-unified-shell.conf"),
+      path.join(__dirname, "..", "..", "..", "aitheros-ui", "packages", "awkit-shell", "linux", "70-awkit-unified-shell.conf"),
+    ].filter(Boolean);
+    const src = candidates.find((p) => { try { return fsImpl.existsSync(p); } catch { return false; } });
+    if (!src) return { ok: false, changed: false, reason: "missing-rules-template" };
+    const dst = path.join(homeDir, ".config", "hypr", "conf.d", "70-awkit-unified-shell.conf");
+    try {
+      const content = fsImpl.readFileSync(src, "utf8");
+      let prev = "";
+      try { prev = fsImpl.readFileSync(dst, "utf8"); } catch { prev = ""; }
+      if (prev === content) return { ok: true, changed: false, path: dst };
+      fsImpl.mkdirSync(path.dirname(dst), { recursive: true });
+      fsImpl.writeFileSync(dst, content, "utf8");
+      await execFn("hyprctl", ["reload"], 1500);
+      return { ok: true, changed: true, path: dst };
+    } catch (err) {
+      return { ok: false, changed: false, error: String(err?.message || err) };
+    }
+  }
+
+  function openTerminal() {
+    const env = resolveHyprEnv();
+    for (const [bin, args] of [
+      ["foot", []],
+      ["kitty", []],
+      ["alacritty", []],
+      ["x-terminal-emulator", []],
+    ]) {
+      try {
+        const child = spawn(bin, args, { detached: true, stdio: "ignore", env });
+        child.on("error", () => {});
+        child.unref();
+        return true;
+      } catch { /* try next */ }
+    }
+    return false;
+  }
+
+  async function openBrowser(url = "https://app.aitherium.com/os") {
+    const wins = await listWindows();
+    const hit = Array.isArray(wins)
+      ? wins.find((w) => w && /^(chromium|chromium-browser|google-chrome|brave-browser)$/i.test(String(w.className || "")))
+      : null;
+    if (hit && hit.hwnd) return focusWindow(hit.hwnd);
+    const env = resolveHyprEnv();
+    for (const bin of ["chromium-browser", "chromium", "google-chrome", "xdg-open"]) {
+      try {
+        const args = bin === "xdg-open" ? [url] : ["--ozone-platform=wayland", url];
+        const child = spawn(bin, args, { detached: true, stdio: "ignore", env });
+        child.on("error", () => {});
+        child.unref();
+        return true;
+      } catch { /* try next */ }
+    }
+    return false;
+  }
+
   async function playAudioBase64(audioBase64, format = "mp3") {
     if (!audioBase64 || typeof audioBase64 !== "string") return false;
     const buf = Buffer.from(audioBase64, "base64");
@@ -309,6 +402,11 @@ function createLinuxHyprAdapter({ execFn = defaultExec } = {}) {
     switchDesktop,
     newDesktop,
     readMasterVolume,
+    reserveShellMargins,
+    clearShellMargins,
+    syncHyprWindowRules,
+    openTerminal,
+    openBrowser,
     playAudioBase64,
     listInstalledApps,
   };
@@ -319,5 +417,6 @@ module.exports = {
   parseHyprClients,
   parseHyprWorkspaces,
   parseWpctlVolume,
+  parsePrimaryMonitor,
   createLinuxHyprAdapter,
 };

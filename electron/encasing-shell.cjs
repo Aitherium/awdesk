@@ -1715,6 +1715,10 @@ function createEncasingShell({
       // Owner 2026-12-07: Electron AitherBrowser was retired in favor of Pure Chromium + awcopilot;
       // prefer Chrome (not Edge!) pointed at the signed-in Living Desktop /os, or focus existing Chrome.
       const osUrl = "https://app.aitherium.com/os";
+      if (hyprAdapter && typeof hyprAdapter.openBrowser === "function") {
+        void hyprAdapter.openBrowser(osUrl);
+        return;
+      }
       if (process.platform === "win32") {
         const chromePaths = [
           "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
@@ -1757,7 +1761,7 @@ function createEncasingShell({
     }
     if (cmd === "app.dreams" || cmd === "dreams.open") {
       const launcher = loadUiLauncher("mission-control-desktop.cjs");
-      const fallbackUrl = "https://app.aitherium.com/workspace/brain";
+      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:9446/dreams" : "https://app.aitherium.com/workspace/brain";
       const opts = { width: 1420, height: 900, title: "Dreams · Daydream · Slumber · AitherSense", key: "dreams" };
       if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
         launcher.ensureMissionControlUrl({ route: "/dreams", fallbackUrl }).then((url) => {
@@ -1870,20 +1874,29 @@ function createEncasingShell({
         return;
       } catch { /* fall through */ }
     }
-    if (cmd === "explorer.open" && process.platform === "win32") {
-      try { require("./files-window.cjs").createFilesWindow(); return; } catch { /* fall through */ }
+    if (cmd === "explorer.open") {
+      if (process.platform === "win32") {
+        try { require("./files-window.cjs").createFilesWindow(); return; } catch { /* fall through */ }
+      } else {
+        openStandaloneApp("http://127.0.0.1:9445/", /strata|127\.0\.0\.1:9445/i, { width: 1360, height: 880, title: "AitherStrata Files", key: "strata" });
+        return;
+      }
     }
     if (cmd === "terminal.pwsh" && process.platform === "win32") {
       try { spawn("wt.exe", ["powershell.exe"], { detached: true, stdio: "ignore" }).unref(); return; } catch {
         try { spawn("powershell.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
       }
     }
-    if (cmd === "terminal.open" && process.platform === "win32") {
-      try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+    if (cmd === "terminal.open") {
+      if (process.platform === "win32") {
+        try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+      } else if (hyprAdapter && typeof hyprAdapter.openTerminal === "function") {
+        if (hyprAdapter.openTerminal()) return;
+      }
     }
     if (cmd === "app.pillars" || cmd === "app.brain") {
       const launcher = loadUiLauncher("mission-control-desktop.cjs");
-      const fallbackUrl = "https://app.aitherium.com/workspace/brain";
+      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:9446/brain" : "https://app.aitherium.com/workspace/brain";
       const opts = { width: 1380, height: 880, title: "Six Pillars Cognitive Spine", key: "pillars" };
       if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
         launcher.ensureMissionControlUrl({ route: "/brain", fallbackUrl }).then((url) => {
@@ -1898,7 +1911,7 @@ function createEncasingShell({
     }
     if (cmd === "app.aitherone") {
       const launcher = loadUiLauncher("aitherone-desktop.cjs");
-      const fallbackUrl = "https://one.aitherium.com/";
+      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:8224/" : "https://one.aitherium.com/";
       const opts = { width: 1440, height: 920 };
       if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
         launcher.ensureAitherOneUrl().then((url) => {
@@ -1913,7 +1926,7 @@ function createEncasingShell({
     }
     if (cmd === "app.strata" || cmd === "files.open" || cmd === "strata.open") {
       const launcher = loadUiLauncher("strata-desktop.cjs");
-      const fallbackUrl = "https://app.aitherium.com/workspace/storage";
+      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:9445/" : "https://app.aitherium.com/workspace/storage";
       const re = /strata|127\.0\.0\.1:9445|workspace\/storage/i;
       const opts = { width: 1360, height: 880, title: "AitherStrata Files", key: "strata" };
       if (launcher && typeof launcher.ensureStrataUrl === "function") {
@@ -1929,7 +1942,7 @@ function createEncasingShell({
     }
     if (cmd === "app.nexus") {
       const launcher = loadUiLauncher("nexus-desktop.cjs");
-      const fallbackUrl = "https://app.aitherium.com/workspace/one?tab=knowledge";
+      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:8225/" : "https://app.aitherium.com/workspace/one?tab=knowledge";
       const re = /nexus|127\.0\.0\.1:8225|tab=knowledge/i;
       const opts = { width: 1380, height: 880 };
       if (launcher && typeof launcher.ensureNexusUrl === "function") {
@@ -2044,9 +2057,8 @@ function createEncasingShell({
     if (cmd === "app.gargbot") { openGargbot(); return; }
     if (cmd === "app.music") { openStandaloneApp("https://music.youtube.com/", /youtube music/i, { width: 1180, height: 800 }); return; }
     if (cmd === "app.bluetooth" && process.platform === "win32") { openExternalUrl("ms-settings:bluetooth"); return; }
-    if (cmd === "app.mesh") { toggleMeshWindow(); return; }
+    if (cmd === "app.mesh" || cmd === "app.network") { toggleMeshWindow(); return; }
     if (cmd === "app.network-settings" && process.platform === "win32") { openExternalUrl("ms-settings:network"); return; }
-    if (cmd === "app.network" && process.platform === "win32") { toggleMeshWindow(); return; }
     if (cmd === "media.playpause") { void inputCtrl.sendKey("media_play_pause"); return; }
     if (cmd === "app.expeditions") { openExpeditionInspector(""); return; }
     if (cmd === "expedition.open") {
@@ -2868,14 +2880,29 @@ function createEncasingShell({
           ).join("\n");
         }
       } catch { /* non-fatal */ }
+      let reply = "";
+      // On awnix Linux, prefer persistent awsh-agent (:10001/chat with X-Aither-Local-Token) over stateless :10000
+      if (platform === "linux") {
+        try {
+          const tokPath = path.join(os.homedir(), ".aither", "daemon-token");
+          const localTok = fs.existsSync(tokPath) ? fs.readFileSync(tokPath, "utf8").trim() : "";
+          const headers = localTok ? { "X-Aither-Local-Token": localTok } : {};
+          const agentRes = await postJson("http://127.0.0.1:10001/chat", {
+            message: prompt,
+            session_id: "awkit-shell-copilot",
+          }, headers, 20000);
+          const ans = agentRes?.reply || agentRes?.response || agentRes?.text || agentRes?.message;
+          if (typeof ans === "string" && ans.trim()) reply = ans.trim();
+        } catch { /* fall through to local inference endpoints */ }
+      }
       const endpoints = [
         { url: "http://127.0.0.1:8126/v1/chat/completions", model: "aitherzeal-35b" },
         { url: "http://127.0.0.1:8098/v1/chat/completions", model: "bonsai2.5-27b-5090" },
         { url: "http://127.0.0.1:10000/v1/chat/completions", model: "bonsai-selfhost" },
         { url: "http://127.0.0.1:8000/v1/chat/completions", model: "aither-orchestrator" },
       ];
-      let reply = "";
       for (const ep of endpoints) {
+        if (reply) break;
         try {
           const data = await postJson(ep.url, {
             model: ep.model,
@@ -3398,17 +3425,33 @@ function createEncasingShell({
     }
   }
 
+  async function syncHyprShellMargins() {
+    if (!hyprAdapter || typeof hyprAdapter.reserveShellMargins !== "function") return;
+    if (!isUnifiedLinuxShellEnabled()) return;
+    const topPx = (topWin && !topWin.isDestroyed() ? TOPBAR_HEIGHT : 0)
+      + (winStripWin && !winStripWin.isDestroyed() ? WINSTRIP_HEIGHT : 0);
+    const bottomPx = (hotbarWin && !hotbarWin.isDestroyed() ? HOTBAR_HEIGHT : 0);
+    const leftPx = (leftWin && !leftWin.isDestroyed() && !autoHideLeft && !leftOverlay)
+      ? (leftMinimized ? LEFT_MINI_WIDTH : LEFT_WIDTH)
+      : 0;
+    try {
+      await hyprAdapter.reserveShellMargins({ top: topPx, bottom: bottomPx, left: leftPx, right: 0, physical: true });
+    } catch { /* ignore */ }
+  }
+
   async function openShell({ withRight = false } = {}) {
     if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; notifyState(); return getState(); }
     active = true;
     // Exact 1:1 awnix0 4-layer order:
     //   1. Top Status Bar (0, 0, fullW, 30)
-    //   2. Bottom 2D MMO Hotbar (0, bottom-52, fullW, 52)
+    //   2. Bottom 2D MMO Hotbar (0, bottom-60, fullW, 60)
     //   3. Left Rail (0, 30, 236, remainingH)
     //   4. Top Open-Window Strip (236, 30, fullW-236, 30)
     // Auto-hide Windows taskbar while AitherOS shell is active (hotbar tracks it cleanly if hovered up)
     if (appBar.isSupported()) {
       try { await appBar.setTaskbarAutoHide(true); } catch { /* ignore */ }
+    } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
+      try { await hyprAdapter.syncHyprWindowRules?.(); } catch { /* ignore */ }
     }
     await openTopBar();
     await new Promise((r) => setTimeout(r, 70));
@@ -3422,6 +3465,8 @@ function createEncasingShell({
       await new Promise((r) => setTimeout(r, 150));
       await appBar.refitWindows();
       schedulePinSettle();
+    } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
+      await syncHyprShellMargins();
     }
     // Pre-warm installed Windows apps cache asynchronously so Super Launcher returns Steam/Discord/etc. in 0ms
     const appsWarmT = setTimeout(() => { void listInstalledApps(false); }, 1500);
@@ -3447,6 +3492,8 @@ function createEncasingShell({
     await closeRight();
     if (appBar.isSupported()) {
       try { await appBar.setTaskbarAutoHide(false); } catch { /* ignore */ }
+    } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
+      try { await hyprAdapter.clearShellMargins?.(); } catch { /* ignore */ }
     }
     if (persist) notifyState();
     return getState();
@@ -3530,6 +3577,8 @@ function createEncasingShell({
         if (appBar.isSupported()) {
           await appBar.unregisterWindow(leftWin);
           await appBar.refitWindows();
+        } else {
+          await syncHyprShellMargins();
         }
         leftWin.hide();
         if (winStripWin && !winStripWin.isDestroyed()) {
@@ -3552,6 +3601,8 @@ function createEncasingShell({
           if (appBar.isSupported()) {
             await appBar.unregisterWindow(leftWin);
             await appBar.refitWindows();
+          } else {
+            await syncHyprShellMargins();
           }
         } else if (appBar.isSupported()) {
           const phys = toPhysicalRect(leftWin, dipRect, disp);
@@ -3563,6 +3614,11 @@ function createEncasingShell({
           }
           await appBar.refitWindows();
           schedulePinSettle();
+        } else {
+          if (winStripWin && !winStripWin.isDestroyed()) {
+            winStripWin.setBounds({ x: disp.bounds.x + LEFT_WIDTH, y: disp.bounds.y + TOPBAR_HEIGHT, width: disp.bounds.width - LEFT_WIDTH, height: WINSTRIP_HEIGHT });
+          }
+          await syncHyprShellMargins();
         }
       }
     }
@@ -3594,6 +3650,7 @@ function createEncasingShell({
           }
         }
         if (appBar.isSupported()) await appBar.refitWindows();
+        else await syncHyprShellMargins();
       } else {
         const dipRect = { x: disp.bounds.x, y: band.top, width: LEFT_WIDTH, height: band.height };
         leftWin.setBounds(dipRect);
@@ -3609,6 +3666,11 @@ function createEncasingShell({
           }
           await appBar.refitWindows();
           schedulePinSettle();
+        } else {
+          if (winStripWin && !winStripWin.isDestroyed()) {
+            winStripWin.setBounds({ x: disp.bounds.x + LEFT_WIDTH, y: disp.bounds.y + TOPBAR_HEIGHT, width: disp.bounds.width - LEFT_WIDTH, height: WINSTRIP_HEIGHT });
+          }
+          await syncHyprShellMargins();
         }
       }
     }
@@ -3659,18 +3721,22 @@ function createEncasingShell({
   }
 
   async function restoreSavedState() {
+    const unifiedLinux = platform === "linux" && isUnifiedLinuxShellEnabled();
     if (platform === "linux") startThemeWatcher();
-    if (process.platform !== "win32") return getState();
+    if (platform !== "win32" && !unifiedLinux) return getState();
+    const hasSavedFile = fs.existsSync(statePath);
     const saved = loadSavedShellState();
     autoHideLeft = Boolean(saved.autoHideLeft);
     leftOverlay = Boolean(saved.leftOverlay);
     autoHideRight = Boolean(saved.autoHideRight);
-    if (saved.active) {
+    const shouldOpenShell = hasSavedFile ? Boolean(saved.active) : unifiedLinux;
+    if (shouldOpenShell) {
       await openShell({ withRight: Boolean(saved.rightOpen) });
       if (autoHideLeft) await setAutoHideLeft(true);
       if (autoHideRight && saved.rightOpen) await setAutoHideRight(true);
     } else if (saved.hotbarOpen) {
       await openHotbar({ dockBottom: true });
+      await syncHyprShellMargins();
       notifyState();
     }
     return getState();
@@ -3775,7 +3841,7 @@ function createEncasingShell({
   }
 
   function prewarmRadial() {
-    if (process.platform === "linux" || !BrowserWindow || !screen) return;
+    if ((platform === "linux" && !isUnifiedLinuxShellEnabled()) || !BrowserWindow || !screen) return;
     try {
       wireIpc();
       const disp = screen.getPrimaryDisplay();
@@ -3829,6 +3895,8 @@ function createEncasingShell({
       const phys = toPhysicalRect(leftWin, dipRect, disp);
       await appBar.registerWindow(leftWin, { edge: ABE_LEFT, ...phys });
       await appBar.refitWindows();
+    } else {
+      await syncHyprShellMargins();
     }
   }
 
@@ -3847,11 +3915,12 @@ function createEncasingShell({
       return;
     }
     const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea;
-    const docked = Boolean(dockBottom && appBar.isSupported());
+    const wa = disp.workArea || disp.bounds;
+    const isUnifiedLinux = platform === "linux" && isUnifiedLinuxShellEnabled();
+    const docked = Boolean(dockBottom && (appBar.isSupported() || isUnifiedLinux));
     const w = docked ? disp.bounds.width : Math.min(HOTBAR_WIDTH, Math.max(460, wa.width - 40));
     const x = docked ? disp.bounds.x : wa.x + Math.round((wa.width - w) / 2);
-    const y = docked ? (wa.y + wa.height - HOTBAR_HEIGHT) : (wa.y + wa.height - HOTBAR_HEIGHT - 8);
+    const y = docked ? ((isUnifiedLinux ? (disp.bounds.y + disp.bounds.height) : (wa.y + wa.height)) - HOTBAR_HEIGHT) : (wa.y + wa.height - HOTBAR_HEIGHT - 8);
     const dipRect = { x, y, width: w, height: HOTBAR_HEIGHT };
     hotbarWin = new BrowserWindow({
       ...dipRect,
@@ -3874,12 +3943,14 @@ function createEncasingShell({
     });
     hotbarWin.setAlwaysOnTop(true, "screen-saver");
     hotbarWin.loadFile(resolveAwkitSurface("encasing-shell-hotbar.html"));
-    hotbarWin.on("moved", () => { if (docked) setTimeout(() => { void appBar.pinAll(); }, 30); });
+    hotbarWin.on("moved", () => { if (appBar.isSupported() && docked) setTimeout(() => { void appBar.pinAll(); }, 30); });
     hotbarWin.on("closed", () => { hotbarWin = null; });
-    if (docked) {
+    if (docked && appBar.isSupported()) {
       const phys = toPhysicalRect(hotbarWin, dipRect, disp);
       await appBar.registerWindow(hotbarWin, { edge: ABE_BOTTOM, ...phys });
       schedulePinSettle();
+    } else if (isUnifiedLinux) {
+      await syncHyprShellMargins();
     }
   }
 
@@ -4245,7 +4316,7 @@ function createEncasingShell({
   }
 
   function prewarmStratagem() {
-    if (process.platform === "linux" || !BrowserWindow || !screen) return;
+    if ((platform === "linux" && !isUnifiedLinuxShellEnabled()) || !BrowserWindow || !screen) return;
     try {
       wireIpc();
       ensureStratagemWindow();
@@ -4430,8 +4501,11 @@ function createEncasingShell({
 
   function notifyVirtualDesktopsChanged() {
     shellTelemetry.invalidateVirtualDesktops();
+    const reader = hyprAdapter && typeof hyprAdapter.readVirtualDesktops === "function"
+      ? () => hyprAdapter.readVirtualDesktops()
+      : readVirtualDesktopsWin32;
     const vdTimer = setTimeout(() => {
-      void shellTelemetry.readVirtualDesktops(readVirtualDesktopsWin32, { force: true }).then((vd) => {
+      void shellTelemetry.readVirtualDesktops(reader, { force: true }).then((vd) => {
         if (topWin && !topWin.isDestroyed()) {
           try { topWin.webContents.send("aither-shell:virtual-desktops-changed", vd); } catch { /* ignore */ }
         }
@@ -4447,6 +4521,7 @@ function createEncasingShell({
     dispatchAction,
     restoreSavedState,
     getState,
+    isUnifiedLinuxShellEnabled,
     notifyVirtualDesktopsChanged,
     toggleMinimizeLeft,
     setAutoHideLeft,
