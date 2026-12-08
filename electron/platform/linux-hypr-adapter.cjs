@@ -62,8 +62,8 @@ function defaultExec(cmd, args, timeoutMs = 2000) {
 }
 
 function parseHyprClients(clientsRaw, activeRaw) {
-  let clients = [];
-  let active = {};
+  let clients;
+  let active;
   try { clients = JSON.parse(clientsRaw || "[]"); } catch { clients = []; }
   try { active = JSON.parse(activeRaw || "{}"); } catch { active = {}; }
   if (!Array.isArray(clients)) return [];
@@ -103,8 +103,8 @@ function parseHyprClients(clientsRaw, activeRaw) {
 }
 
 function parseHyprWorkspaces(workspacesRaw, activeRaw) {
-  let list = [];
-  let active = {};
+  let list;
+  let active;
   try { list = JSON.parse(workspacesRaw || "[]"); } catch { list = []; }
   try { active = JSON.parse(activeRaw || "{}"); } catch { active = {}; }
 
@@ -146,7 +146,7 @@ function parseWpctlVolume(raw) {
 }
 
 function parsePrimaryMonitor(monitorsRaw) {
-  let list = [];
+  let list;
   try { list = JSON.parse(monitorsRaw || "[]"); } catch { list = []; }
   if (!Array.isArray(list) || !list.length) {
     return { name: "eDP-1", scale: 1, width: 1920, height: 1080 };
@@ -177,7 +177,7 @@ function createLinuxHyprAdapter({ execFn = defaultExec } = {}) {
       execFn("hyprctl", ["clients", "-j"], 1500),
       execFn("hyprctl", ["activeworkspace", "-j"], 1200),
     ]);
-    let activeWs = 1;
+    let activeWs;
     try { activeWs = Math.max(1, Number(JSON.parse(activeWsRaw || "{}").id || 1)); } catch { activeWs = 1; }
     let target = null;
     try {
@@ -222,7 +222,7 @@ function createLinuxHyprAdapter({ execFn = defaultExec } = {}) {
 
   async function controlActiveWindow(action) {
     const raw = await execFn("hyprctl", ["activewindow", "-j"], 1200);
-    let addr = "";
+    let addr;
     try { addr = String(JSON.parse(raw || "{}").address || ""); } catch { addr = ""; }
     if (!addr) return false;
     const act = String(action || "").trim().toLowerCase();
@@ -284,7 +284,7 @@ function createLinuxHyprAdapter({ execFn = defaultExec } = {}) {
     const dst = path.join(homeDir, ".config", "hypr", "conf.d", "70-awkit-unified-shell.conf");
     try {
       const content = fsImpl.readFileSync(src, "utf8");
-      let prev = "";
+      let prev;
       try { prev = fsImpl.readFileSync(dst, "utf8"); } catch { prev = ""; }
       if (prev === content) return { ok: true, changed: false, path: dst };
       fsImpl.mkdirSync(path.dirname(dst), { recursive: true });
@@ -371,7 +371,7 @@ function createLinuxHyprAdapter({ execFn = defaultExec } = {}) {
     ];
     const byName = new Map();
     for (const dir of dirs) {
-      let files = [];
+      let files;
       try { files = fs.readdirSync(dir); } catch { continue; }
       for (const f of files) {
         if (!f.endsWith(".desktop")) continue;
