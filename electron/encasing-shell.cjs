@@ -1446,6 +1446,18 @@ function createEncasingShell({
     expeditionWin.on("closed", () => { expeditionWin = null; });
   }
 
+  function loadUiLauncher(filename) {
+    try {
+      return require(`D:\\aitheros-ui\\desktop\\windows\\${filename}`);
+    } catch (_) {
+      try {
+        return require(`/var/mnt/d/aitheros-ui/desktop/windows/${filename}`);
+      } catch (_) {
+        return null;
+      }
+    }
+  }
+
   function dispatchAction(cmd, arg) {
     if (!cmd) return;
     if (cmd === "radial.open") { toggleRadial(); return; }
@@ -1587,22 +1599,33 @@ function createEncasingShell({
       try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
     }
     if (cmd === "app.aitherone") {
-      let ensureAitherOneUrl = null;
-      try {
-        ({ ensureAitherOneUrl } = require("D:\\aitheros-ui\\desktop\\windows\\aitherone-desktop.cjs"));
-      } catch (_) {
-        try {
-          ({ ensureAitherOneUrl } = require("/var/mnt/d/aitheros-ui/desktop/windows/aitherone-desktop.cjs"));
-        } catch (_) {}
-      }
-      if (typeof ensureAitherOneUrl === "function") {
-        ensureAitherOneUrl().then((url) => {
-          openStandaloneApp(url, /aitherone|127\.0\.0\.1:8224|one\.aitherium\.com/i, { width: 1440, height: 920 });
+      const launcher = loadUiLauncher("aitherone-desktop.cjs");
+      const fallbackUrl = "https://one.aitherium.com/";
+      const opts = { width: 1440, height: 920 };
+      if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
+        launcher.ensureAitherOneUrl().then((url) => {
+          openStandaloneApp(url || fallbackUrl, /aitherone|127\.0\.0\.1:8224|one\.aitherium\.com/i, opts);
         }).catch(() => {
-          openStandaloneApp("https://one.aitherium.com/", /aitherone|one\.aitherium\.com/i, { width: 1440, height: 920 });
+          openStandaloneApp(fallbackUrl, /aitherone|one\.aitherium\.com/i, opts);
         });
       } else {
-        openStandaloneApp("https://one.aitherium.com/", /aitherone|one\.aitherium\.com/i, { width: 1440, height: 920 });
+        openStandaloneApp(fallbackUrl, /aitherone|one\.aitherium\.com/i, opts);
+      }
+      return;
+    }
+    if (cmd === "app.strata") {
+      const launcher = loadUiLauncher("strata-desktop.cjs");
+      const fallbackUrl = "https://app.aitherium.com/workspace/storage";
+      const re = /strata|127\.0\.0\.1:9445|workspace\/storage/i;
+      const opts = { width: 1360, height: 880 };
+      if (launcher && typeof launcher.ensureStrataUrl === "function") {
+        launcher.ensureStrataUrl().then((url) => {
+          openStandaloneApp(url || fallbackUrl, re, opts);
+        }).catch(() => {
+          openStandaloneApp(fallbackUrl, re, opts);
+        });
+      } else {
+        openStandaloneApp(fallbackUrl, re, opts);
       }
       return;
     }
@@ -1621,7 +1644,6 @@ function createEncasingShell({
     if (cmd === "app.cmdctr") { toggleMissionControl(); return; }
     if (cmd === "app.cmdctr.close") { closeMissionControl(); return; }
     if (cmd === "app.cmdctr.web") { openNativeAppWindow("https://app.aitherium.com/mission-control", /mission control|command center/i, { width: 1360, height: 880, title: "Mission Control", key: "cmdctr-web" }); return; }
-    if (cmd === "app.draw") { openNativeAppWindow("https://app.aitherium.com/solo?app=image-studio", /image studio|draw/i, { width: 1320, height: 860, title: "Image Studio", key: "image-studio" }); return; }
     if (cmd === "app.openaw") { openNativeAppWindow("https://openaw.org/", /openaw/i, { width: 1280, height: 840, title: "openAW", key: "openaw" }); return; }
     if (cmd === "app.ctrlctr") { openNativeAppWindow("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800, title: "AitherOS Settings", key: "settings" }); return; }
     if (cmd === "app.audio") { try { runCommand("audio.settings"); } catch { /* ignore */ } return; }
@@ -1657,12 +1679,57 @@ function createEncasingShell({
     if (cmd === "app.calendar") { toggleCalendar(); return; }
     if (cmd === "app.mail") { openStandaloneApp("https://mail.aitherium.com/", /aithermail|mail\.aitherium/i, { width: 1260, height: 840 }); return; }
     if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
-    if (cmd === "app.artcraft") { openNativeAppWindow("https://app.aitherium.com/workspace/one?tab=craft", /artcraft/i, { width: 1360, height: 880, title: "ArtCraft Studio", key: "artcraft" }); return; }
+    if (cmd === "app.artcraft" || cmd === "app.draw") {
+      const launcher = loadUiLauncher("aitherone-desktop.cjs");
+      const fallbackUrl = "https://one.aitherium.com/?tab=craft";
+      const re = /artcraft|image studio|127\.0\.0\.1:8224/i;
+      const opts = { width: 1380, height: 880, title: "ArtCraft Studio", key: "artcraft" };
+      if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
+        launcher.ensureAitherOneUrl({ tab: "artcraft", fallbackUrl }).then((url) => {
+          openNativeAppWindow(url || fallbackUrl, re, opts);
+        }).catch(() => {
+          openNativeAppWindow(fallbackUrl, re, opts);
+        });
+      } else {
+        openNativeAppWindow(fallbackUrl, re, opts);
+      }
+      return;
+    }
     if (cmd === "app.pulse") { toggleMissionControl("pulse"); return; }
     if (cmd === "app.pulse.web") { openNativeAppWindow("https://pulse.aitherium.com/", /fleet pulse|pulse\.aitherium/i, { width: 1320, height: 860, title: "Fleet Pulse", key: "pulse-web" }); return; }
     if (cmd === "app.darkmatters") { openStandaloneApp("https://aitherium.com/?app=darkmatters", /dark.?matters/i, { width: 1400, height: 900 }); return; }
-    if (cmd === "app.mediaforge") { openStandaloneApp("https://app.aitherium.com/studio?mode=media", /media|iris|studio/i, { width: 1380, height: 880 }); return; }
-    if (cmd === "app.fusion") { openStandaloneApp("https://app.aitherium.com/settings/fusion", /fusion/i, { width: 1280, height: 840 }); return; }
+    if (cmd === "app.mediaforge" || cmd === "app.eusyra") {
+      const launcher = loadUiLauncher("aitherone-desktop.cjs");
+      const fallbackUrl = "https://app.aitherium.com/studio?mode=media";
+      const re = /media|iris|eusyra|127\.0\.0\.1:8224/i;
+      const opts = { width: 1380, height: 880 };
+      if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
+        launcher.ensureAitherOneUrl({ tab: "artcraft", fallbackUrl }).then((url) => {
+          openStandaloneApp(url || fallbackUrl, re, opts);
+        }).catch(() => {
+          openStandaloneApp(fallbackUrl, re, opts);
+        });
+      } else {
+        openStandaloneApp(fallbackUrl, re, opts);
+      }
+      return;
+    }
+    if (cmd === "app.fusion") {
+      const launcher = loadUiLauncher("aitherone-desktop.cjs");
+      const fallbackUrl = "https://app.aitherium.com/router";
+      const re = /fusion|router|127\.0\.0\.1:8224/i;
+      const opts = { width: 1360, height: 880 };
+      if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
+        launcher.ensureAitherOneUrl({ tab: "roadmap", fallbackUrl }).then((url) => {
+          openStandaloneApp(url || fallbackUrl, re, opts);
+        }).catch(() => {
+          openStandaloneApp(fallbackUrl, re, opts);
+        });
+      } else {
+        openStandaloneApp(fallbackUrl, re, opts);
+      }
+      return;
+    }
     if (cmd === "app.saga") { openStandaloneApp("https://saga.aitherium.com/?view=creative", /saga/i, { width: 1360, height: 880 }); return; }
     if (cmd === "rolodex.launch" && arg && typeof arg === "object") {
       const kind = String(arg.kind || "app");
@@ -1685,7 +1752,6 @@ function createEncasingShell({
       openStandaloneApp(`https://aitherium.com/?app=${encodeURIComponent(t)}`, new RegExp(t, "i"), { width: 1320, height: 860 });
       return;
     }
-    if (cmd === "app.eusyra") { openStandaloneApp("https://app.aitherium.com/solo?app=eusyra", /eusyra/i, { width: 1320, height: 860 }); return; }
     if (cmd === "app.gargbot") { openGargbot(); return; }
     if (cmd === "app.music") { openStandaloneApp("https://music.youtube.com/", /youtube music/i, { width: 1180, height: 800 }); return; }
     if (cmd === "app.bluetooth" && process.platform === "win32") { openExternalUrl("ms-settings:bluetooth"); return; }
