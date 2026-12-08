@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld("aitherShell", {
   getVirtualDesktops: (force = false) => ipcRenderer.invoke("aither-shell:virtual-desktops", Boolean(force)),
   switchDesktop: (index) => ipcRenderer.invoke("aither-shell:switch-desktop", Number(index) || 1),
   newDesktop: () => ipcRenderer.invoke("aither-shell:new-desktop"),
+  onVirtualDesktopsChanged: (cb) => {
+    const fn = (_e, data) => cb(data);
+    ipcRenderer.on("aither-shell:virtual-desktops-changed", fn);
+    return () => ipcRenderer.removeListener("aither-shell:virtual-desktops-changed", fn);
+  },
   getWorkspaces: () => ipcRenderer.invoke("aither-shell:workspaces"),
   setWorkspace: (nameOrId) => ipcRenderer.invoke("aither-shell:set-workspace", String(nameOrId || "")),
   openWorkspaceMenu: () => ipcRenderer.invoke("aither-shell:workspace-menu"),

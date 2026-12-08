@@ -155,6 +155,17 @@ function orbItems({
 } = {}) {
   const n = Math.max(0, Number(waiting) || 0);
   const items = [];
+  // Owner 2026-12-07: collapse the avatar's side bead rail cleanly into the Orb Radial Menu
+  // so Chat, Open Aither, Mission Control, Dreams & Sense, Decisions, and Talk all live in
+  // one radial wheel while the 3D avatar stays completely free to grab and drag anywhere.
+  items.push({ id: "chat", label: "Chat with Aither", hint: "Open awcopilot straight onto Chat" });
+  items.push({ id: "console", label: "Open Aither", hint: "Launch AitherOne unified workspace" });
+  items.push({ id: "cmdctr", label: "Mission Control", hint: "Visual Fleet Pulse & attached awsh" });
+  items.push({ id: "dreams", label: "Dreams & Sense", hint: "Live Dream, Daydream, Slumber & AitherSense viewer" });
+  items.push({ id: "talk", label: "Talk (Open Mic)", hint: "Toggle voice listening (Ctrl+Shift+Space)" });
+  items.push({ id: "inbox", label: n ? `Decisions (${n})` : "Decisions", hint: "The Inbox, where every card is answered" });
+  if (n) items.push({ id: "queue", label: "Answer window", hint: "Every waiting card in one list" });
+  items.push({ sep: true });
   // Owner 2026-11-15: "when I click the fairy or right-click and select an option I want
   // it to expand into that avatar". `avatar` is null when this build has no body to
   // expand into (no row: never a dead item), else "fairy" | "expanded".
@@ -171,9 +182,6 @@ function orbItems({
       });
     }
   }
-  items.push({ id: "inbox", label: "Open inbox", hint: "The Inbox, where every card is answered" });
-  // Nothing waiting: no list to open, so no row (never a dead item).
-  if (n) items.push({ id: "queue", label: "Answer window", hint: "Every waiting card in one list" });
   items.push({ sep: true });
   items.push(...companionMenu.items({
     target: "fairy", fairyVisible, tenantVisible,

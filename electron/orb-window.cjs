@@ -6548,6 +6548,26 @@ async function answerRecommended(card, what) {
 }
 
 function orbPick(what) {
+  if (what === "chat") {
+    if (runCommandImpl) void runCommandImpl("chat.open");
+    return { ok: true, ran: "chat.open" };
+  }
+  if (what === "console") {
+    if (runCommandImpl) void runCommandImpl("console.open");
+    return { ok: true, ran: "console.open" };
+  }
+  if (what === "cmdctr") {
+    if (runCommandImpl) void runCommandImpl("app.cmdctr");
+    return { ok: true, ran: "app.cmdctr" };
+  }
+  if (what === "dreams") {
+    if (runCommandImpl) void runCommandImpl("dreams.open");
+    return { ok: true, ran: "dreams.open" };
+  }
+  if (what === "talk") {
+    if (runCommandImpl) void runCommandImpl("voice.talk");
+    return { ok: true, ran: "voice.talk" };
+  }
   if (what === "inbox" || what === "queue") {
     if (nudging) endNudge("seen", { stay: true });
     if (what === "queue") openQueue();

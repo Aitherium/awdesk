@@ -97,7 +97,9 @@ internal static class DeskMouseHook
 
     private static readonly IntPtr AITHER_EXTRA = new IntPtr(0x41495448);
 
-    private const int SWIPE_THRESHOLD = 42;
+    private const int SWIPE_THRESHOLD = 72;
+    private const int DESKTOP_STEP_PX = 120;
+    private const int DESKTOP_STEP_COOLDOWN_MS = 180;
     private const int HOLD_MS = 420;
     private const int HOLD_MAX_MOVE = 26;
     private const int PAN_DEADZONE = 14;
@@ -225,7 +227,7 @@ internal static class DeskMouseHook
     private static bool _x1Down, _x2Down, _x1Swallowed, _x2Swallowed;
     private static bool _x1Fired, _x2Fired, _x1Super, _x2Super, _m4m5Chorded;
     private static POINT _x1Start, _x2Start;
-    private static int _x1StartTick, _x2StartTick;
+    private static int _x1StartTick, _x2StartTick, _x1LastStepTick;
 
     // Middle-button 2D pan
     private static bool _midPanMode, _midPanUsed;
@@ -321,32 +323,52 @@ internal static class DeskMouseHook
 
     private static void SendKeyCombo(params ushort[] vks)
     {
+        if (vks == null || vks.Length == 0) return;
         int n = vks.Length;
-        var down = new INPUT[n];
-        var up = new INPUT[n];
-        for (int i = 0; i < n; i++)
+        if (n == 1)
+        {
+            var single = new INPUT[2];
+            uint ext = IsExtendedKey(vks[0]) ? KEYEVENTF_EXTENDEDKEY : 0u;
+            ushort scan = (ushort)MapVirtualKey(vks[0], 0);
+            single[0].type = INPUT_KEYBOARD; single[0].u.ki.wVk = vks[0]; single[0].u.ki.wScan = scan; single[0].u.ki.dwFlags = ext; single[0].u.ki.dwExtraInfo = AITHER_EXTRA;
+            single[1].type = INPUT_KEYBOARD; single[1].u.ki.wVk = vks[0]; single[1].u.ki.wScan = scan; single[1].u.ki.dwFlags = ext | KEYEVENTF_KEYUP; single[1].u.ki.dwExtraInfo = AITHER_EXTRA;
+            SendInput(2, single, Marshal.SizeOf(typeof(INPUT)));
+            return;
+        }
+        // Windows 11 reliable chord sequencing: press modifiers first -> pause -> tap final key -> pause -> release modifiers.
+        int modCount = n - 1;
+        var modDown = new INPUT[modCount];
+        var modUp = new INPUT[modCount];
+        for (int i = 0; i < modCount; i++)
         {
             ushort vk = vks[i];
             uint ext = IsExtendedKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0u;
-            down[i].type = INPUT_KEYBOARD;
-            down[i].u.ki.wVk = vk;
-            down[i].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
-            down[i].u.ki.dwFlags = ext;
-            down[i].u.ki.dwExtraInfo = AITHER_EXTRA;
+            ushort scan = (ushort)MapVirtualKey(vk, 0);
+            modDown[i].type = INPUT_KEYBOARD; modDown[i].u.ki.wVk = vk; modDown[i].u.ki.wScan = scan; modDown[i].u.ki.dwFlags = ext; modDown[i].u.ki.dwExtraInfo = AITHER_EXTRA;
         }
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < modCount; i++)
         {
-            ushort vk = vks[n - 1 - i];
+            ushort vk = vks[modCount - 1 - i];
             uint ext = IsExtendedKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0u;
-            up[i].type = INPUT_KEYBOARD;
-            up[i].u.ki.wVk = vk;
-            up[i].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
-            up[i].u.ki.dwFlags = ext | KEYEVENTF_KEYUP;
-            up[i].u.ki.dwExtraInfo = AITHER_EXTRA;
+            ushort scan = (ushort)MapVirtualKey(vk, 0);
+            modUp[i].type = INPUT_KEYBOARD; modUp[i].u.ki.wVk = vk; modUp[i].u.ki.wScan = scan; modUp[i].u.ki.dwFlags = ext | KEYEVENTF_KEYUP; modUp[i].u.ki.dwExtraInfo = AITHER_EXTRA;
         }
-        SendInput((uint)down.Length, down, Marshal.SizeOf(typeof(INPUT)));
-        Thread.Sleep(25);
-        SendInput((uint)up.Length, up, Marshal.SizeOf(typeof(INPUT)));
+        ushort actVk = vks[n - 1];
+        uint actExt = IsExtendedKey(actVk) ? KEYEVENTF_EXTENDEDKEY : 0u;
+        ushort actScan = (ushort)MapVirtualKey(actVk, 0);
+        var actDown = new INPUT[1];
+        actDown[0].type = INPUT_KEYBOARD; actDown[0].u.ki.wVk = actVk; actDown[0].u.ki.wScan = actScan; actDown[0].u.ki.dwFlags = actExt; actDown[0].u.ki.dwExtraInfo = AITHER_EXTRA;
+        var actUp = new INPUT[1];
+        actUp[0].type = INPUT_KEYBOARD; actUp[0].u.ki.wVk = actVk; actUp[0].u.ki.wScan = actScan; actUp[0].u.ki.dwFlags = actExt | KEYEVENTF_KEYUP; actUp[0].u.ki.dwExtraInfo = AITHER_EXTRA;
+
+        int cb = Marshal.SizeOf(typeof(INPUT));
+        SendInput((uint)modDown.Length, modDown, cb);
+        Thread.Sleep(16);
+        SendInput(1, actDown, cb);
+        Thread.Sleep(24);
+        SendInput(1, actUp, cb);
+        Thread.Sleep(16);
+        SendInput((uint)modUp.Length, modUp, cb);
     }
 
     private static void FlushQueue()
@@ -474,12 +496,9 @@ internal static class DeskMouseHook
         string gest = prefix + fingers + "f_" + dir;
         if (!sup && fingers == 3)
         {
-            if (dir == "right") EnqueueInput(() =>
-            {
-                if (IsOnLastVirtualDesktop()) SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_D);
-                else SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_RIGHT);
-            });
-            else if (dir == "left") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_LEFT));
+            // Never auto-spawn new virtual desktops on swipe right (owner 2026-12-07: caused 8 stray desktops).
+            if (dir == "right") EnqueueInput(() => { SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_RIGHT); Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}"); });
+            else if (dir == "left") EnqueueInput(() => { SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_LEFT); Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}"); });
             else if (dir == "up") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_UP));
             else if (dir == "down") EnqueueInput(() => SendKeyCombo(VK_LWIN, VK_DOWN));
         }
@@ -772,31 +791,51 @@ internal static class DeskMouseHook
             // --- Mouse Move: instant M4/M5 swipe fire, coalesced Super+Drag, Middle 2D pan ---
             if (msg == WM_MOUSEMOVE)
             {
-                if (mode > 0 && _x1Down && !_x1Fired && !_m4m5Chorded)
+                if (mode > 0 && _x1Down && !_m4m5Chorded)
                 {
                     int dx = info.pt.X - _x1Start.X;
                     int dy = info.pt.Y - _x1Start.Y;
-                    if (Math.Abs(dx) >= SWIPE_THRESHOLD && Math.Abs(dx) >= Math.Abs(dy))
+                    int adx = Math.Abs(dx);
+                    int ady = Math.Abs(dy);
+                    int nowTick = Environment.TickCount;
+                    if (!_x1Fired)
                     {
-                        _x1Fired = true;
-                        FireThumbGesture(3, _x1Super, dx > 0 ? "right" : "left");
+                        // Require crisp 1.4x axis dominance so slight diagonal hand drift never misfires U/D vs L/R.
+                        if (adx >= SWIPE_THRESHOLD && adx * 10 >= ady * 14)
+                        {
+                            _x1Fired = true;
+                            _x1Start = info.pt;
+                            _x1LastStepTick = nowTick;
+                            FireThumbGesture(3, _x1Super, dx > 0 ? "right" : "left");
+                        }
+                        else if (ady >= SWIPE_THRESHOLD && ady * 10 >= adx * 14)
+                        {
+                            _x1Fired = true;
+                            _x1Start = info.pt;
+                            _x1LastStepTick = nowTick;
+                            FireThumbGesture(3, _x1Super, dy < 0 ? "up" : "down");
+                        }
                     }
-                    else if (Math.Abs(dy) >= SWIPE_THRESHOLD && Math.Abs(dy) > Math.Abs(dx))
+                    else if (!_x1Super && adx >= DESKTOP_STEP_PX && adx * 10 >= ady * 16 && unchecked(nowTick - _x1LastStepTick) >= DESKTOP_STEP_COOLDOWN_MS)
                     {
-                        _x1Fired = true;
-                        FireThumbGesture(3, _x1Super, dy < 0 ? "up" : "down");
+                        // Allow smooth multi-desktop scrubbing while holding M4 without releasing between desktops.
+                        _x1Start = info.pt;
+                        _x1LastStepTick = nowTick;
+                        FireThumbGesture(3, false, dx > 0 ? "right" : "left");
                     }
                 }
                 else if (mode > 0 && _x2Down && !_x2Fired && !_m4m5Chorded)
                 {
                     int dx = info.pt.X - _x2Start.X;
                     int dy = info.pt.Y - _x2Start.Y;
-                    if (Math.Abs(dx) >= SWIPE_THRESHOLD && Math.Abs(dx) >= Math.Abs(dy))
+                    int adx = Math.Abs(dx);
+                    int ady = Math.Abs(dy);
+                    if (adx >= SWIPE_THRESHOLD && adx * 10 >= ady * 14)
                     {
                         _x2Fired = true;
                         FireThumbGesture(4, _x2Super, dx > 0 ? "right" : "left");
                     }
-                    else if (Math.Abs(dy) >= SWIPE_THRESHOLD && Math.Abs(dy) > Math.Abs(dx))
+                    else if (ady >= SWIPE_THRESHOLD && ady * 10 >= adx * 14)
                     {
                         _x2Fired = true;
                         FireThumbGesture(4, _x2Super, dy < 0 ? "up" : "down");
@@ -940,6 +979,32 @@ internal static class DeskMouseHook
                         Emit("{\"type\":\"probe\",\"x\":" + px + ",\"y\":" + py + ",\"class\":\"" + cls.Replace("\"", "'") + "\",\"empty\":" + (IsEmptyDesktop(pt) ? "true" : "false") + "}");
                     }
                     else Emit("{\"type\":\"error\",\"error\":\"probe needs x y\"}");
+                }
+                else if (what.StartsWith("switch_desktop "))
+                {
+                    int delta;
+                    if (int.TryParse(what.Substring(15).Trim(), out delta) && delta != 0)
+                    {
+                        int steps = Math.Min(12, Math.Abs(delta));
+                        ushort arrow = delta > 0 ? VK_RIGHT : VK_LEFT;
+                        EnqueueInput(() =>
+                        {
+                            for (int i = 0; i < steps; i++)
+                            {
+                                SendKeyCombo(VK_LWIN, VK_LCONTROL, arrow);
+                                if (i + 1 < steps) Thread.Sleep(135);
+                            }
+                            Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}");
+                        });
+                    }
+                }
+                else if (what == "new_desktop")
+                {
+                    EnqueueInput(() =>
+                    {
+                        SendKeyCombo(VK_LWIN, VK_LCONTROL, VK_D);
+                        Emit("{\"type\":\"hand\",\"gesture\":\"desktop_switched\"}");
+                    });
                 }
                 else if (what == "quit") { PostThreadMessage(threadId, 0x0012, IntPtr.Zero, IntPtr.Zero); return; }
             }

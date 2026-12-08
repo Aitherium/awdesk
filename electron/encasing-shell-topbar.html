@@ -233,6 +233,8 @@
       btn.textContent = String(d.index || idx + 1);
       btn.title = `${d.name || `Desktop ${idx + 1}`}${idx === activeIdx ? " (Active)" : " — click to switch"}`;
       btn.addEventListener("click", async () => {
+        // Optimistic highlight immediately while Windows switches virtual desktop
+        grp.querySelectorAll(".ws").forEach((el, j) => el.classList.toggle("on", j === idx));
         const next = await api.switchDesktop?.(d.index || idx + 1);
         if (next) renderVirtualDesktops(next);
       });
@@ -269,6 +271,7 @@
     api.run?.("settings.open");
   });
   api.onWorkspaceChanged?.(renderWorkspace);
+  api.onVirtualDesktopsChanged?.(renderVirtualDesktops);
 
   async function refresh() {
     try {

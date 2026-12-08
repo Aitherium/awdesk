@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld("deskBridge", {
   // below is suppressed for avatar hits via a dataset flag the renderer sets on the
   // canvas at pointerdown — the deck opening behind the avatar menu reads as a bug.
   avatarContextMenu: (slotId) => ipcRenderer.send("desk:avatar-context-menu", slotId),
+  openRadialMenu: () => ipcRenderer.send("desk:avatar-radial-menu"),
+  startWindowDrag: (mode = "move") => ipcRenderer.send("desk:drag-start", { mode: mode === "resize" ? "resize" : "move" }),
+  moveWindowDrag: () => ipcRenderer.send("desk:drag-move"),
+  endWindowDrag: () => ipcRenderer.send("desk:drag-end"),
   // Stages by direct manipulation (src/stage/stage-direct.ts): drop a body on another to join it,
   // drag a stage's handle to move the group. Main applies both through the swarm host.
   stageDrop: (slotId, targetSlotId) => ipcRenderer.send("desk:stage-drop", String(slotId || ""), String(targetSlotId || "")),

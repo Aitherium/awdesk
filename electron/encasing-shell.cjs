@@ -32,7 +32,7 @@ const LEFT_WIDTH = 236;
 const LEFT_MINI_WIDTH = 8;
 const RIGHT_WIDTH = 416;
 const HOTBAR_WIDTH = 860;
-const HOTBAR_HEIGHT = 56;
+const HOTBAR_HEIGHT = 60;
 const DICTATE_WIDTH = 560;
 const DICTATE_HEIGHT = 44;
 const QWERTY_WIDTH = 820;
@@ -389,6 +389,8 @@ function createEncasingShell({
   onStateChange = () => {},
   onThemeChange = null,
   onReadContext = null,
+  switchVirtualDesktop = null,
+  newVirtualDesktop = null,
   readTelemetry = readHostTelemetry,
   platform = process.platform,
   statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
@@ -1567,23 +1569,67 @@ function createEncasingShell({
       openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 });
       return;
     }
-    if (cmd === "console.open" || cmd === "browser.open") {
-      if (process.platform === "win32" && appBar.isSupported()) {
-        void appBar.listWindows().then((wins) => {
-          const re = /google chrome|microsoft.{0,2}edge|brave|mozilla firefox|chromium|vivaldi|opera/i;
-          const existing = Array.isArray(wins) ? wins.find((w) => w && re.test(String(w.title || ""))) : null;
-          if (existing && existing.hwnd) {
-            void appBar.focusWindow(existing.hwnd);
-          } else {
-            openExternalUrl("https://app.aitherium.com/");
-          }
-        }).catch(() => openExternalUrl("https://app.aitherium.com/"));
-        return;
+    if (cmd === "console.open") {
+      // Owner 2026-12-07: "Open Aither" launches AitherOne unified workspace — NEVER the public marketing page.
+      cmd = "app.aitherone";
+    }
+    if (cmd === "browser.open") {
+      // Owner 2026-12-07: Electron AitherBrowser was retired in favor of Pure Chromium + awcopilot;
+      // prefer Chrome (not Edge!) pointed at the signed-in Living Desktop /os, or focus existing Chrome.
+      const osUrl = "https://app.aitherium.com/os";
+      if (process.platform === "win32") {
+        const chromePaths = [
+          "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+          "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+          path.join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "Application", "chrome.exe"),
+        ].filter((p) => { try { return Boolean(p) && fs.existsSync(p); } catch { return false; } });
+        if (appBar.isSupported()) {
+          void appBar.listWindows().then((wins) => {
+            const existing = Array.isArray(wins) ? wins.find((w) => w && /google chrome|chromium|brave/i.test(String(w.title || ""))) : null;
+            if (existing && existing.hwnd) {
+              void appBar.focusWindow(existing.hwnd);
+            } else if (chromePaths[0]) {
+              try { spawn(chromePaths[0], [osUrl], { detached: true, stdio: "ignore" }).unref(); } catch { openExternalUrl(osUrl); }
+            } else {
+              openExternalUrl(osUrl);
+            }
+          }).catch(() => {
+            if (chromePaths[0]) { try { spawn(chromePaths[0], [osUrl], { detached: true, stdio: "ignore" }).unref(); return; } catch {} }
+            openExternalUrl(osUrl);
+          });
+          return;
+        }
+        if (chromePaths[0]) {
+          try { spawn(chromePaths[0], [osUrl], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+        }
       }
-      openExternalUrl("https://app.aitherium.com/");
+      openExternalUrl(osUrl);
       return;
     }
-    if (cmd === "chat.open") { void toggleRight("connect"); return; }
+    if (cmd === "chat.open" || cmd === "spirit.aither" || cmd === "app.chat") {
+      // Owner 2026-12-07: consolidate Chat directly into awcopilot Chat tab — never spawn duplicate /embed/chat window.
+      void openRight("connect", { focusTab: "chat" });
+      return;
+    }
+    if (cmd === "app.messenger" || cmd === "messenger.open") {
+      void openRight("connect", { focusTab: "messenger" });
+      return;
+    }
+    if (cmd === "app.dreams" || cmd === "dreams.open") {
+      const launcher = loadUiLauncher("mission-control-desktop.cjs");
+      const fallbackUrl = "https://app.aitherium.com/workspace/brain";
+      const opts = { width: 1420, height: 900, title: "Dreams · Daydream · Slumber · AitherSense", key: "dreams" };
+      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
+        launcher.ensureMissionControlUrl({ route: "/dreams", fallbackUrl }).then((url) => {
+          openNativeAppWindow(url || fallbackUrl, /dreams|127\.0\.0\.1:9446\/dreams/i, opts);
+        }).catch(() => {
+          openNativeAppWindow(fallbackUrl, /dreams|brain/i, opts);
+        });
+      } else {
+        openNativeAppWindow(fallbackUrl, /dreams|brain/i, opts);
+      }
+      return;
+    }
     if (cmd === "inbox.open" || cmd === "app.decisions") { openStandaloneApp("https://app.aitherium.com/decisions", /decisions|inbox.*aither/i, { width: 1120, height: 780 }); return; }
     if (cmd === "settings.open" || cmd === "app.profile") { openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 }); return; }
     if (cmd === "app.awsettings" && process.platform === "win32") {
@@ -1829,18 +1875,25 @@ function createEncasingShell({
       const cur = await getVirtualDesktopsCached(true);
       const curOneBased = (cur?.activeIndex || 0) + 1;
       const delta = target - curOneBased;
-      const steps = Math.min(8, Math.abs(delta));
-      const key = delta > 0 ? "desktop_next" : "desktop_prev";
-      for (let i = 0; i < steps; i += 1) {
-        await inputCtrl.sendKey(key);
-        if (i + 1 < steps) await new Promise((r) => setTimeout(r, 70));
+      if (delta === 0) return cur;
+      const steps = Math.min(12, Math.abs(delta));
+      let sent = false;
+      try {
+        if (typeof switchVirtualDesktop === "function") sent = Boolean(switchVirtualDesktop(delta));
+      } catch { sent = false; }
+      if (!sent) {
+        await sendWinCtrlArrowWin32(delta > 0 ? "right" : "left", steps);
       }
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, Math.max(220, steps * 165 + 140)));
       return getVirtualDesktopsCached(true);
     });
     ipcMain.handle("aither-shell:new-desktop", async () => {
-      await sendWinCtrlD();
-      await new Promise((r) => setTimeout(r, 220));
+      let sent = false;
+      try {
+        if (typeof newVirtualDesktop === "function") sent = Boolean(newVirtualDesktop());
+      } catch { sent = false; }
+      if (!sent) await sendWinCtrlD();
+      await new Promise((r) => setTimeout(r, 260));
       return getVirtualDesktopsCached(true);
     });
     const getDetectedWorkspaceHint = async () => {
@@ -2618,15 +2671,40 @@ function createEncasingShell({
     return "";
   }
 
-  async function openRight(tab = "connect") {
+  function focusAwcopilotTab(wc, tabName) {
+    if (!wc || wc.isDestroyed() || !tabName) return;
+    const want = String(tabName).trim().toLowerCase();
+    const js = `(function(){
+      try {
+        var want = ${JSON.stringify(want)};
+        var tabs = Array.from(document.querySelectorAll('[role="tab"], button.awc-tab, nav button'));
+        var hit = tabs.find(function(el){ return (el.textContent || '').trim().toLowerCase() === want; });
+        if (hit) hit.click();
+        setTimeout(function(){
+          var inp = document.querySelector('textarea, input[type="text"], [contenteditable="true"]');
+          if (inp && typeof inp.focus === 'function') inp.focus();
+        }, 80);
+      } catch (e) {}
+    })();`;
+    try { void wc.executeJavaScript(js, true).catch(() => {}); } catch { /* ignore */ }
+  }
+
+  async function openRight(tab = "connect", opts = {}) {
     if (linuxDelegate("awnix-shell-mode", [tab === "connect" ? "copilot" : tab])) return;
-    const useRealCopilot = (tab === "connect");
+    const focusTab = opts && opts.focusTab ? String(opts.focusTab) : (tab === "chat" ? "chat" : "");
+    const useRealCopilot = (tab === "connect" || tab === "chat");
     const extId = useRealCopilot ? await ensureAwcopilotExtension() : "";
     if (rightWin && !rightWin.isDestroyed()) {
       rightWin.show();
+      rightWin.focus();
       if (useRealCopilot && extId) {
         const target = `chrome-extension://${extId}/sidepanel.html`;
-        if (rightWin.webContents.getURL() !== target) void rightWin.loadURL(target);
+        if (rightWin.webContents.getURL() !== target) {
+          if (focusTab) rightWin.webContents.once("did-finish-load", () => focusAwcopilotTab(rightWin.webContents, focusTab));
+          void rightWin.loadURL(target);
+        } else if (focusTab) {
+          focusAwcopilotTab(rightWin.webContents, focusTab);
+        }
       } else {
         rightWin.webContents.send("aither-shell:tab", tab);
       }
@@ -2687,6 +2765,11 @@ function createEncasingShell({
         if (/^https?:\/\//i.test(String(url || ""))) openExternalUrl(url);
         return { action: "deny" };
       });
+      if (focusTab) {
+        rightWin.webContents.once("did-finish-load", () => {
+          setTimeout(() => focusAwcopilotTab(rightWin?.webContents, focusTab), 180);
+        });
+      }
       void rightWin.loadURL(`chrome-extension://${extId}/sidepanel.html`);
     } else {
       rightWin.loadFile(path.join(__dirname, "encasing-shell-right.html"));
@@ -3267,7 +3350,8 @@ function createEncasingShell({
       ...dipRect,
       frame: false,
       transparent: !docked,
-      resizable: false,
+      resizable: true,
+      minHeight: HOTBAR_HEIGHT,
       movable: !docked,
       focusable: false,
       skipTaskbar: true,
@@ -3807,6 +3891,17 @@ function createEncasingShell({
     startThemeWatcher();
   }
 
+  function notifyVirtualDesktopsChanged() {
+    vdeskCache = { ts: 0, data: null };
+    setTimeout(() => {
+      void readVirtualDesktopsWin32().then((vd) => {
+        if (topWin && !topWin.isDestroyed()) {
+          try { topWin.webContents.send("aither-shell:virtual-desktops-changed", vd); } catch { /* ignore */ }
+        }
+      }).catch(() => {});
+    }, 180);
+  }
+
   return {
     openShell,
     closeShell,
@@ -3814,6 +3909,7 @@ function createEncasingShell({
     dispatchAction,
     restoreSavedState,
     getState,
+    notifyVirtualDesktopsChanged,
     toggleMinimizeLeft,
     setAutoHideLeft,
     toggleAutoHideLeft,
@@ -4087,13 +4183,22 @@ function readVirtualDesktopsWin32() {
     .catch(() => parseVirtualDesktopsRegistry(null));
 }
 
+function sendWinCtrlArrowWin32(dir, steps = 1) {
+  if (process.platform !== "win32") return Promise.resolve(false);
+  const vk = dir === "left" ? "0x25" : "0x27";
+  const n = Math.max(1, Math.min(12, Number(steps) || 1));
+  const ps = [
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class AwVds { [DllImport(\"user32.dll\")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); }'",
+    `$ext = [UIntPtr]::new(0x41495448); for ($i=0; $i -lt ${n}; $i++) { [AwVds]::keybd_event(0x5B,0,1,$ext); [AwVds]::keybd_event(0xA2,0,0,$ext); Start-Sleep -Milliseconds 16; [AwVds]::keybd_event(${vk},0,1,$ext); Start-Sleep -Milliseconds 24; [AwVds]::keybd_event(${vk},0,3,$ext); Start-Sleep -Milliseconds 16; [AwVds]::keybd_event(0xA2,0,2,$ext); [AwVds]::keybd_event(0x5B,0,3,$ext); if ($i + 1 -lt ${n}) { Start-Sleep -Milliseconds 135 } }`,
+  ].join("; ");
+  return runCmdAsync("powershell.exe", ["-NoProfile", "-Command", ps], 3500).then(() => true).catch(() => false);
+}
+
 function sendWinCtrlD() {
   if (process.platform !== "win32") return Promise.resolve(false);
   const ps = [
     "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class AwVdk { [DllImport(\"user32.dll\")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); }'",
-    "[AwVdk]::keybd_event(0x5B,0,0,[UIntPtr]::Zero); [AwVdk]::keybd_event(0xA2,0,0,[UIntPtr]::Zero); [AwVdk]::keybd_event(0x44,0,0,[UIntPtr]::Zero)",
-    "Start-Sleep -Milliseconds 30",
-    "[AwVdk]::keybd_event(0x44,0,2,[UIntPtr]::Zero); [AwVdk]::keybd_event(0xA2,0,2,[UIntPtr]::Zero); [AwVdk]::keybd_event(0x5B,0,2,[UIntPtr]::Zero)",
+    "$ext = [UIntPtr]::new(0x41495448); [AwVdk]::keybd_event(0x5B,0,1,$ext); [AwVdk]::keybd_event(0xA2,0,0,$ext); Start-Sleep -Milliseconds 16; [AwVdk]::keybd_event(0x44,0,0,$ext); Start-Sleep -Milliseconds 24; [AwVdk]::keybd_event(0x44,0,2,$ext); Start-Sleep -Milliseconds 16; [AwVdk]::keybd_event(0xA2,0,2,$ext); [AwVdk]::keybd_event(0x5B,0,3,$ext)",
   ].join("; ");
   return runCmdAsync("powershell.exe", ["-NoProfile", "-Command", ps], 2500).then(() => true).catch(() => false);
 }

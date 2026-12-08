@@ -293,6 +293,27 @@ function createDesktopRightHook({
     return { ...bindings, mouse_mode: handMode, scrollAxis, running: Boolean(child) };
   }
 
+  function switchVirtualDesktop(delta) {
+    const n = Math.trunc(Number(delta) || 0);
+    if (!n || !child || !child.stdin) return false;
+    try {
+      child.stdin.write(`switch_desktop ${n}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function newVirtualDesktop() {
+    if (!child || !child.stdin) return false;
+    try {
+      child.stdin.write("new_desktop\n");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function cycleHandMode() {
     const next = handMode === "browse" ? "touchpad" : (handMode === "touchpad" ? "off" : "browse");
     return setHandMode(next);
@@ -306,6 +327,7 @@ function createDesktopRightHook({
     start, stop, stats, handleLine, compile,
     setHandMode, cycleHandMode, toggleHandMode,
     setInputBindings, getInputBindings,
+    switchVirtualDesktop, newVirtualDesktop,
     handMode: () => handMode,
     isHandEnabled: () => handMode !== "off",
     scrollAxis: () => scrollAxis,

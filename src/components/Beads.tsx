@@ -232,6 +232,12 @@ export function Beads() {
 
   const deck = bridgeDeck();
   if (rows.length === 0) return null;
+  // Owner 2026-12-07: collapse the 6-button vertical bead wall into the Orb Radial Menu
+  // (right-click the avatar or click the fairy orb) so the 3D Avatar floats clean and
+  // can be picked up and dragged freely anywhere on screen without fighting a side rail.
+  if (typeof window !== 'undefined' && Boolean((window as unknown as { deskBridge?: unknown }).deskBridge)) {
+    return null;
+  }
   return (
     <div className="beads" aria-label="Aither beads">
       {rows.map((row) => {

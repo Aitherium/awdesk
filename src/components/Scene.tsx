@@ -575,31 +575,20 @@ function PlacedAvatar({ slotId, transform, onDrag, onDragMove, onDropped, onScal
                 x: event.nativeEvent.clientX,
                 y: event.nativeEvent.clientY,
               };
-              if (slotId === 'slot0') {
-                holdingTalkRef.current = false;
-                if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-                holdTimerRef.current = setTimeout(() => {
-                  holdTimerRef.current = null;
-                  if (!clickStartRef.current) return; // already released -> was a tap, not a hold
-                  holdingTalkRef.current = true;
-                  void window.deskBridge?.runCommand?.('voice.talk'); // toggle idle -> listening
-                }, TALK_HOLD_MS);
-              }
             }
             if (event.button !== 0 && event.button !== 2) return;
-            // Gestures, v5 (2026-09-18, owner: the right-click move was
-            // broken and confusing; make it intuitive). No
-            // mode, no modifier: each button means ONE thing on a body.
-            //   left-drag  = MOVE this body      right-drag = TURN this body
-            //   wheel      = size this body      right-CLICK = its menu
-            // Empty space: left-drag orbits the camera. Camera pan is OFF
-            // (OrbitControls enablePan=false) -- a right-drag that shoved the
-            // whole scene sideways was what read as "moving one moves all".
+            // Gestures v6 (owner 2026-12-07):
+            //   left-drag          = pick up & MOVE the 3D Avatar window freely across monitors
+            //   Shift + left-drag  = reposition body inside multi-avatar 3D stage
+            //   right-drag         = TURN (yaw) this body
+            //   wheel              = resize this body
+            //   right-CLICK        = open the Orb Radial Menu at cursor
+            // NEVER toggle Open Mic on body click/hold (caused accidental mic spam while dragging).
             const { controls } = getThreeState();
             const orbit = controls as { enabled?: boolean } | null;
             if (event.button === 2) {
               // Right-DRAG turns THIS avatar (yaw). A right-click that never
-              // travels reaches onContextMenu below and opens the menu instead.
+              // travels reaches onContextMenu below and opens the radial menu instead.
               event.stopPropagation();
               suspendOrbit(orbit);
               draggingRef.current = true;
@@ -632,6 +621,43 @@ function PlacedAvatar({ slotId, transform, onDrag, onDragMove, onDropped, onScal
             event.stopPropagation();
             suspendOrbit(orbit);
             draggingRef.current = true;
+            const bridge = window.deskBridge as unknown as {
+              startWindowDrag?: (mode?: string) => void;
+              moveWindowDrag?: () => void;
+              endWindowDrag?: () => void;
+            } | undefined;
+            if (!event.nativeEvent.shiftKey && bridge?.startWindowDrag && bridge?.moveWindowDrag && bridge?.endWindowDrag) {
+              // Pick up & move the whole 3D avatar window anywhere on screen (no invisible box wall).
+              const startX = event.nativeEvent.clientX;
+              const startY = event.nativeEvent.clientY;
+              let winDragActive = false;
+              let ended = false;
+              let stopAbort: () => void = () => {};
+              const onWinMove = (move: PointerEvent) => {
+                if (!winDragActive) {
+                  if (Math.hypot(move.clientX - startX, move.clientY - startY) < 4) return;
+                  winDragActive = true;
+                  document.body.style.cursor = 'grabbing';
+                  bridge.startWindowDrag?.('move');
+                }
+                bridge.moveWindowDrag?.();
+              };
+              const onWinUp = () => {
+                if (ended) return;
+                ended = true;
+                window.removeEventListener('pointermove', onWinMove);
+                window.removeEventListener('pointerup', onWinUp);
+                stopAbort();
+                if (winDragActive) bridge.endWindowDrag?.();
+                document.body.style.cursor = '';
+                draggingRef.current = false;
+                resumeOrbit(orbit);
+              };
+              window.addEventListener('pointermove', onWinMove);
+              window.addEventListener('pointerup', onWinUp);
+              stopAbort = onDragAbort(onWinUp, onWinMove);
+              return;
+            }
             beginDrag(event.nativeEvent.clientX, event.nativeEvent.clientY, () => {
               draggingRef.current = false;
               resumeOrbit(orbit);
@@ -661,55 +687,30 @@ function PlacedAvatar({ slotId, transform, onDrag, onDragMove, onDropped, onScal
             onScale(clampScale(transformRef.current.scale - event.nativeEvent.deltaY * 0.001));
           }}
           onPointerUp={(event) => {
-            // 🚩 A LEFT-CLICK DOES NOTHING TO THE CAMERA (2026-09-19, owner: "with
-            // multiple avatars on stage, clicking or interacting suddenly makes
-            // one or more of them completely disappear"). Until today a click
-            // that travelled <6px was "Focus camera here": FullBodyCamera then
-            // framed ONLY that body, and every other body fell out of the frame.
-            // Reproduced over CDP with three bodies -- one synthetic left click,
-            // two bodies gone. A vanish with no undo the owner can find ("Frame
-            // everyone" lives in a menu) is not a gesture; focus stays available
-            // where it is explicit, the per-avatar context menu.
             if (event.button !== 0 || !clickStartRef.current) return;
-            if (slotId === 'slot0') {
-              if (holdTimerRef.current) {
-                clearTimeout(holdTimerRef.current);
-                holdTimerRef.current = null;
-              }
-              const start = clickStartRef.current;
-              const travel = Math.hypot(
-                event.nativeEvent.clientX - start.x,
-                event.nativeEvent.clientY - start.y,
-              );
-              if (holdingTalkRef.current) {
-                // A completed hold ALWAYS stops on release, even if the
-                // avatar also moved -- the mic must never be left stuck open.
-                holdingTalkRef.current = false;
-                void window.deskBridge?.runCommand?.('voice.talk');
-              } else if (travel <= TALK_CLICK_PX) {
-                // A quick tap that never triggered the hold timer: toggle,
-                // same as the hotkey.
-                void window.deskBridge?.runCommand?.('voice.talk');
-              }
-              // travel > TALK_CLICK_PX with no completed hold: a genuine
-              // drag, already handled by beginDrag/onDrag -- no talk action.
+            // Owner 2026-12-07: clicking or grabbing Aither's body never toggles Open Mic.
+            // Voice lives cleanly on Ctrl+Shift+Space or the Radial Menu.
+            if (holdTimerRef.current) {
+              clearTimeout(holdTimerRef.current);
+              holdTimerRef.current = null;
             }
+            holdingTalkRef.current = false;
             clickStartRef.current = null;
           }}
           onContextMenu={(event) => {
-            // OrbitControls preventDefault()s contextmenu (right-drag pans), which kills
-            // Electron's own menu event — so the per-avatar menu goes through the bridge,
-            // same pattern the deck trigger uses. A plain right-CLICK lands here; a
-            // right-DRAG turns the body (pointerdown above) and never does.
             const press = rightPress && Date.now() - rightPress.at < RIGHT_PRESS_TTL_MS ? rightPress : null;
             if (press) {
-              // The press decided: only the body it landed on opens its menu, whoever is in front now.
               if (press.slot !== slotId) return;
               rightPress = null;
             } else if (!isMine(event)) return;
             event.stopPropagation();
             if (rightTravelRef.current >= 6) return;
-            window.deskBridge?.avatarContextMenu(slotId);
+            const bridge = window.deskBridge as unknown as {
+              openRadialMenu?: () => void;
+              avatarContextMenu?: (slot: string) => void;
+            } | undefined;
+            if (bridge?.openRadialMenu) bridge.openRadialMenu();
+            else bridge?.avatarContextMenu?.(slotId);
           }}
         >
           {/* Generous on purpose: this box only DELIVERS the event to the body. WHICH body takes it is

@@ -288,6 +288,8 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   dispatchCardWork: (card, directive, opts) => dispatchCardWork(card, directive, opts),
   getInputState: () => ensureDesktopRightHook().getInputBindings(),
   cycleMouseMode: () => { ensureDesktopRightHook().cycleHandMode(); if (tray) refreshTrayMenu(); },
+  switchVirtualDesktop: (delta) => ensureDesktopRightHook().switchVirtualDesktop(delta),
+  newVirtualDesktop: () => ensureDesktopRightHook().newVirtualDesktop(),
   onReadContext: (opts) => orbWindow.readActiveContext(opts),
   speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
   openUrl: (url) => {
@@ -347,6 +349,8 @@ function ensureDesktopRightHook() {
         void encasingShell.toggleShell().then(() => refreshTrayMenu());
       } else if (g === "4f_left") {
         void encasingShell.toggleAutoHideLeft().then(() => refreshTrayMenu());
+      } else if (g === "desktop_switched") {
+        try { encasingShell.notifyVirtualDesktopsChanged?.(); } catch { /* ignore */ }
       } else if (g === "4f_right") {
         void encasingShell.toggleRight("connect");
       }
@@ -1520,9 +1524,17 @@ function createWindow() {
   // handler too as a fallback. All the old submenus (decisions, talk, models,
   // Aitheros Online, avatar slots, size) are now deck sections, one click deep
   // instead of three.
-  avatarWindow.webContents.on("context-menu", () => createDeckWindow());
+  avatarWindow.webContents.on("context-menu", () => {
+    try { orbWindow.orbMenu({ at: screen.getCursorScreenPoint() }); } catch { createDeckWindow(); }
+  });
   ipcMain.removeAllListeners("desk:context-menu");
-  ipcMain.on("desk:context-menu", () => createDeckWindow());
+  ipcMain.on("desk:context-menu", () => {
+    try { orbWindow.orbMenu({ at: screen.getCursorScreenPoint() }); } catch { createDeckWindow(); }
+  });
+  ipcMain.removeAllListeners("desk:avatar-radial-menu");
+  ipcMain.on("desk:avatar-radial-menu", () => {
+    try { orbWindow.orbMenu({ at: screen.getCursorScreenPoint() }); } catch { popupAvatarMenu("slot0"); }
+  });
 
   // Measured: middle-mouse-drag moves the window, Shift+middle-drag resizes it
   // (preload.cjs sends these). Both start and move sample Electron's own DIP
@@ -1902,9 +1914,11 @@ function speechArbiter() {
   }
   return speechArbiterInstance;
 }
+const AITHER_DEFAULT_VOICE = "chatterbox:aither";
+
 async function speakAloud(
   text,
-  voice = "nova",
+  voice = AITHER_DEFAULT_VOICE,
   speed = undefined,
   slotId = "slot0",
   origin = "service:awdesk",
@@ -1931,7 +1945,7 @@ async function speakAloud(
 
 async function speakAloudNow(
   text,
-  voice = "nova",
+  voice = AITHER_DEFAULT_VOICE,
   speed = undefined,
   slotId = "slot0",
   origin = "service:awdesk",
@@ -1943,7 +1957,7 @@ async function speakAloudNow(
   // over then would start the victim AFTER the alarm (or on top of it).
   const cutOff = () => Boolean(options && typeof options.isCut === "function" && options.isCut());
   const cutResult = () => ({ ok: false, refused: "arbiter", reason: "cut by a P0", captioned: false });
-  let effectiveVoice = voice || "nova";
+  let effectiveVoice = voice || AITHER_DEFAULT_VOICE;
   let effectiveSpeed = speed;
   let effectiveMaxChars = 2000;
   // cast.json's master x actor fader. It is NEVER a caller argument: a request
@@ -1972,6 +1986,13 @@ async function speakAloudNow(
     if (gate) {
       // An authored voice beats the caller; a HASH-derived one does not (voice-resolve.effectiveVoice).
       effectiveVoice = effectiveVoiceFor(voice, gate, effectiveVoice);
+      // Owner 2026-12-07: never let unconfigured desk/slot0 voice announcements hash to "fable"
+      // (en-GB-RyanNeural British male) or stock "nova" — Aither always speaks with chatterbox:aither.
+      const isAitherOrigin = (slotId || "slot0") === "slot0" || String(origin || "").startsWith("service:awdesk");
+      const fromHash = gate.provenance && gate.provenance.voiceFrom === "hash";
+      if (isAitherOrigin && (fromHash || effectiveVoice === "nova" || effectiveVoice === "fable")) {
+        effectiveVoice = AITHER_DEFAULT_VOICE;
+      }
       if (gate.speed != null) effectiveSpeed = gate.speed;
       if (gate.maxChars != null) effectiveMaxChars = gate.maxChars;
       if (typeof gate.volume === "number" && Number.isFinite(gate.volume)) effectiveVolume = gate.volume;
@@ -2259,10 +2280,14 @@ function openModelBrowser() {
  *  there". One chat surface, in the app, no terminal. */
 function openTalkWindow() {
   if (encasingShell && typeof encasingShell.openRight === "function") {
-    void encasingShell.openRight("connect");
+    void encasingShell.openRight("connect", { focusTab: "chat" });
     return;
   }
-  shell.openExternal("https://app.aitherium.com/");
+  if (encasingShell && typeof encasingShell.openNativeAppWindow === "function") {
+    encasingShell.openNativeAppWindow("https://app.aitherium.com/solo?app=aither", null, { width: 1120, height: 780, title: "Chat with Aither", key: "chat-aither" });
+    return;
+  }
+  shell.openExternal("https://app.aitherium.com/os");
 }
 
 /** The ONE way to the inbox (decision cards + agent messages): the detached
@@ -4242,7 +4267,7 @@ function setOpenMic(on, { announce = false } = {}) {
   if (next && (!avatarWindow || avatarWindow.isDestroyed())) showOverlay();
   sendToAvatar("open-mic", { on: next });
   if (changed && announce) {
-    void speakAloud(next ? "Open mic is on. Just talk." : "Open mic is off.", undefined, undefined, "slot0", "service:awdesk-voice");
+    void speakAloud(next ? "Open mic is on. Say Aither to talk to me." : "Open mic is off.", AITHER_DEFAULT_VOICE, undefined, "slot0", "service:awdesk-voice");
   }
   syncOrbVoiceState();
   refreshTrayMenu();
@@ -4352,6 +4377,10 @@ async function handleVoiceHeard(text, provenance) {
       if (voiceAsk.waiting || orbWindow.nudgeCard()) {
         try {
           orbWindow.flashNudge(`Heard "${raw.trim().slice(0, 60)}" (ignored: ${verdict.reasons[0]}) — try again or click`, { error: true });
+        } catch { /* cosmetic */ }
+      } else if (kind === "open-mic" && verdict.reasons.length === 1 && /wake word/i.test(verdict.reasons[0])) {
+        try {
+          sendBubble("slot0", `Heard "${raw.trim().slice(0, 56)}" — say "Aither, …"`, { muted: true, durationMs: 2400 });
         } catch { /* cosmetic */ }
       }
       return { ok: true, rejected: true, ignored: verdict.reasons[0], reasons: verdict.reasons };
@@ -5876,6 +5905,9 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
   }
   switch (id) {
     case "console.open": return void openConsole();
+    case "app.cmdctr": return void (encasingShell && typeof encasingShell.toggleMissionControl === "function" ? encasingShell.toggleMissionControl("") : openConsole("cmdctr"));
+    case "dreams.open":
+    case "app.dreams": return void openConsole("dreams");
     case "strata.open": return void openConsole("strata");
     case "device.connect": return void (deviceConnect && deviceConnect.open());
     case "device.nearby": return void (nearbyDevices && nearbyDevices.open());
@@ -7495,7 +7527,13 @@ function openConsole(pane = null, param = null) {
   }
   if (pane === "chat") {
     if (encasingShell && typeof encasingShell.openRight === "function") {
-      void encasingShell.openRight("connect");
+      void encasingShell.openRight("connect", { focusTab: "chat" });
+      return true;
+    }
+  }
+  if (pane === "dreams" || pane === "sense" || pane === "daydream" || pane === "slumber") {
+    if (encasingShell && typeof encasingShell.run === "function") {
+      encasingShell.run("app.dreams");
       return true;
     }
   }
@@ -7505,14 +7543,22 @@ function openConsole(pane = null, param = null) {
       return true;
     }
   }
+  if (!pane) {
+    // Owner 2026-12-07: "Open Aither" must open AitherOne / Living Workspace — NEVER the public marketing landing page.
+    if (encasingShell && typeof encasingShell.run === "function") {
+      encasingShell.run("app.aitherone");
+      return true;
+    }
+  }
   const map = {
     cards: { url: "https://app.aitherium.com/decisions", title: "AitherOS Decisions", key: "decisions" },
     settings: { url: "https://app.aitherium.com/workspace/settings", title: "AitherOS Settings", key: "settings" },
     fleet: { url: "https://pulse.aitherium.com/", title: "Fleet Pulse", key: "pulse-web" },
     spend: { url: "https://app.aitherium.com/workspace/spend", title: "AitherOS Spend", key: "spend" },
     sessions: { url: "https://app.aitherium.com/solo?app=demi", title: "AitherOS Agents", key: "agents" },
+    dreams: { url: "http://127.0.0.1:9446/dreams", title: "Dreams · Daydream · Slumber · AitherSense", key: "dreams" },
   };
-  const entry = map[pane] || { url: "https://app.aitherium.com/", title: "AitherOS", key: `console-${pane || "home"}` };
+  const entry = map[pane] || { url: "https://app.aitherium.com/os", title: "AitherOS Living Desktop", key: `console-${pane || "home"}` };
   if (encasingShell && typeof encasingShell.openNativeAppWindow === "function") {
     encasingShell.openNativeAppWindow(entry.url, null, { width: 1320, height: 860, title: entry.title, key: entry.key });
     return true;
