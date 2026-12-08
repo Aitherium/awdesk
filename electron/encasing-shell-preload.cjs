@@ -18,5 +18,8 @@ contextBridge.exposeInMainWorld("aitherShell", {
   onTab: (cb) => ipcRenderer.on("aither-shell:tab", (_e, tab) => cb(tab)),
   onDictateMode: (cb) => ipcRenderer.on("aither-shell:dictate-mode", (_e, mode) => cb(mode)),
   onBubble: (cb) => ipcRenderer.on("aither-shell:bubble", (_e, payload) => cb(payload)),
+  getMeshStatus: () => ipcRenderer.invoke("aither-shell:mesh-status"),
+  meshAction: (action, arg) => ipcRenderer.invoke("aither-shell:mesh-action", { action: String(action || ""), arg }),
+  onWinFx: (cb) => ipcRenderer.on("aither-shell:winfx", (_e, ev) => cb(ev)),
   onHotbarLayer: (cb) => ipcRenderer.on("aither-shell:hotbar-layer", (_e, layer) => cb(layer)),
 });

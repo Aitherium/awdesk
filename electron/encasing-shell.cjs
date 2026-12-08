@@ -22,6 +22,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const { createWinAppBar, ABE_LEFT, ABE_RIGHT } = require("./win-appbar.cjs");
+const { createWinFxMonitor } = require("./window-fx-win.cjs");
 const { createInputController } = require("./win-input-bridge.cjs");
 
 const LEFT_WIDTH = 236;
@@ -182,6 +183,9 @@ function createEncasingShell({
   let rightWin = null;
   let radialWin = null;
   let hotbarWin = null;
+  let meshWin = null;
+  let winFxWin = null;
+  let winFxMonitor = null;
   let gargbotWin = null;
   let dictateWin = null;
   let qwertyWin = null;
@@ -232,6 +236,7 @@ function createEncasingShell({
     if (cmd === "shell.sidecar-close") { void closeRight(); return; }
     if (cmd === "shell.spirits") { void openRight("spirits"); return; }
     if (cmd === "shell.system") { void openRight("system"); return; }
+    if (cmd === "shell.mesh") { openMesh(); return; }
     if (cmd === "app.aitherone") { openExternalUrl("https://app.aitherium.com/solo?app=aitherone"); return; }
     if (cmd === "app.mail") { openExternalUrl("https://mail.aitherium.com/"); return; }
     if (cmd === "app.relay") { openExternalUrl("https://relay.aitherium.com/"); return; }
@@ -296,6 +301,26 @@ function createEncasingShell({
     });
     ipcMain.handle("aither-shell:avatar-url", () => findAvatarPortrait(rootDir));
     ipcMain.handle("aither-shell:theme-get", () => loadSavedTheme());
+    ipcMain.handle("aither-shell:mesh-status", async () => {
+      try {
+        const tsRaw = await runCmdAsync("tailscale.exe", ["status", "--json"], 3500).catch(() => "");
+        const ts = tsRaw ? JSON.parse(tsRaw) : null;
+        return { ok: Boolean(ts), tailscale: ts };
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:mesh-action", async (_e, { action } = {}) => {
+      if (action === "reconnect") {
+        await runCmdAsync("tailscale.exe", ["up"], 8000).catch(() => "");
+        return { ok: true };
+      }
+      if (action === "open-settings") {
+        shell?.openExternal?.("ms-settings:network");
+        return { ok: true };
+      }
+      return { ok: false, error: "unknown action" };
+    });
     ipcMain.handle("aither-shell:theme-set", (_e, partial = {}) => {
       const merged = { ...loadSavedTheme(), ...(partial && typeof partial === "object" ? partial : {}) };
       try {
@@ -771,6 +796,36 @@ function createEncasingShell({
     gargbotWin.on("closed", () => { gargbotWin = null; });
   }
 
+  function openMesh() {
+    if (!BrowserWindow) return;
+    if (meshWin && !meshWin.isDestroyed()) { meshWin.show(); meshWin.focus(); return; }
+    meshWin = new BrowserWindow({
+      width: 560, height: 640, frame: false, resizable: true, backgroundColor: "#07080B",
+      title: "AitherMesh & Network Manager",
+      webPreferences: { preload: path.join(__dirname, "encasing-shell-preload.cjs"), contextIsolation: true, nodeIntegration: false },
+    });
+    meshWin.loadFile(path.join(__dirname, "encasing-shell-mesh.html"));
+    meshWin.on("closed", () => { meshWin = null; });
+  }
+
+  function startWinFx() {
+    if (!BrowserWindow || process.platform !== "win32" || winFxWin) return;
+    const primary = screen.getPrimaryDisplay();
+    const { x, y, width, height } = primary.bounds;
+    winFxWin = new BrowserWindow({
+      x, y, width, height, frame: false, transparent: true, alwaysOnTop: true,
+      skipTaskbar: true, focusable: false, hasShadow: false, resizable: false,
+      webPreferences: { preload: path.join(__dirname, "encasing-shell-preload.cjs"), contextIsolation: true, nodeIntegration: false },
+    });
+    winFxWin.setIgnoreMouseEvents(true, { forward: true });
+    winFxWin.loadFile(path.join(__dirname, "encasing-shell-winfx.html"));
+    winFxWin.on("closed", () => { winFxWin = null; });
+    winFxMonitor = createWinFxMonitor((ev) => {
+      try { if (winFxWin && !winFxWin.isDestroyed()) winFxWin.webContents.send("aither-shell:winfx", ev); } catch {}
+    });
+    winFxMonitor.start();
+  }
+
   function hideGargbot() {
     if (gargbotWin && !gargbotWin.isDestroyed()) gargbotWin.hide();
   }
@@ -795,6 +850,9 @@ function createEncasingShell({
       qwertyWin.close();
       qwertyWin = null;
     }
+    if (meshWin && !meshWin.isDestroyed()) { meshWin.close(); meshWin = null; }
+    if (winFxMonitor) { try { winFxMonitor.stop(); } catch {} winFxMonitor = null; }
+    if (winFxWin && !winFxWin.isDestroyed()) { winFxWin.close(); winFxWin = null; }
     await appBar.unregisterAll();
   }
 
@@ -811,6 +869,8 @@ function createEncasingShell({
     showBubble,
     closeBubble,
     openGargbot,
+    openMesh,
+    startWinFx,
     hideGargbot,
     openRight,
     closeRight,
