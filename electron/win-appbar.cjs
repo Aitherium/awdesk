@@ -185,10 +185,21 @@ public static class AitherAppBar {
             if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow" || (cls == "ApplicationFrameWindow" && title == "Settings")) return true;
             RECT r;
             if (!GetWindowRect(h, out r)) return true;
-            if (!IsIconic(h) && ((r.right - r.left) < 140 || (r.bottom - r.top) < 80)) return true;
-            bool act = (h == fg);
-            items.Add("{" + q + "hwnd" + q + ":" + q + hv + q + "," + q + "title" + q + ":" + q + EscJson(title) + q + "," + q + "active" + q + ":" + (act ? "true" : "false") + "}");
-            return items.Count < 16;
+            bool iconic = IsIconic(h);
+            if (!iconic && ((r.right - r.left) < 140 || (r.bottom - r.top) < 80)) return true;
+            bool act = (h == fg) && !iconic;
+            string procName = "";
+            try {
+                uint pid = 0;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid != 0) {
+                    using (var pr = System.Diagnostics.Process.GetProcessById((int)pid)) {
+                        procName = pr.ProcessName ?? "";
+                    }
+                }
+            } catch {}
+            items.Add("{" + q + "hwnd" + q + ":" + q + hv + q + "," + q + "title" + q + ":" + q + EscJson(title) + q + "," + q + "className" + q + ":" + q + EscJson(procName) + q + "," + q + "process" + q + ":" + q + EscJson(procName) + q + "," + q + "active" + q + ":" + (act ? "true" : "false") + "," + q + "minimized" + q + ":" + (iconic ? "true" : "false") + "}");
+            return items.Count < 20;
         }, IntPtr.Zero);
         return "[" + string.Join(",", items.ToArray()) + "]";
     }

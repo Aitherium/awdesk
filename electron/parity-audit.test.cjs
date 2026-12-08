@@ -344,7 +344,7 @@ test("voice-client.cjs postBase64Stt keeps timeout >= 50000ms and transcribeHost
   const srv = http.createServer((req, res) => {
     req.resume();
     req.on("end", () => {
-      res.writeHead(200, { "Content-Type": "application/json" });
+      res.writeHead(200, { "Content-Type": "application/json", Connection: "close" });
       res.end(JSON.stringify({ text: "" }));
     });
   });
@@ -358,7 +358,7 @@ test("voice-client.cjs postBase64Stt keeps timeout >= 50000ms and transcribeHost
       [
         "-e",
         `const vc = require(${JSON.stringify(path.join(ELECTRON_DIR, "voice-client.cjs"))});` +
-        `vc.transcribeHostFile(${JSON.stringify(tmpWav)}).then((r) => { console.log(JSON.stringify({ r })); });`,
+        `vc.transcribeHostFile(${JSON.stringify(tmpWav)}).then((r) => { console.log(JSON.stringify({ r })); process.exit(0); });`,
       ],
       {
         env: {
@@ -434,7 +434,7 @@ test("drop-router.cjs tries transcribeHostFile(hostPath) ahead of MCP transcribe
   const srv = http.createServer((req, res) => {
     req.resume();
     req.on("end", () => {
-      res.writeHead(200, { "Content-Type": "application/json" });
+      res.writeHead(200, { "Content-Type": "application/json", Connection: "close" });
       res.end(JSON.stringify({ text: "host local transcript" }));
     });
   });
@@ -450,7 +450,7 @@ test("drop-router.cjs tries transcribeHostFile(hostPath) ahead of MCP transcribe
         `const dr = require(${JSON.stringify(path.join(ELECTRON_DIR, "drop-router.cjs"))});` +
         `const gm = require(${JSON.stringify(path.join(ELECTRON_DIR, "gateway-mcp.cjs"))});` +
         `dr.transcribeAudio("/app/AitherOS/Library/tmp/missing.wav", gm.callTool, ${JSON.stringify(tmpWav)})` +
-        `.then((t) => console.log(JSON.stringify({ t })));`,
+        `.then((t) => { console.log(JSON.stringify({ t })); process.exit(0); });`,
       ],
       {
         env: {
