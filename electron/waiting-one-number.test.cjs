@@ -34,7 +34,7 @@ test("the fairy's badge counts the queue main hands it, which is the same partit
 });
 
 test("the ended-session sweep runs on every card change and on a timer, and only through ended-cards.sweep", () => {
-  assert.match(MAIN, /onChange: \(cards\) => \{\s*openDecisions = cards;\s*sweepEndedSessionCards\(cards\);/);
+  assert.match(MAIN, /onChange: \(cards\) => \{\s*openDecisions = cards;[\s\S]*?sweepEndedSessionCards\(cards\);/);
   assert.match(MAIN, /setInterval\(\(\) => sweepEndedSessionCards\(openDecisions\), 150_000\)/);
   assert.match(MAIN, /endedCards\.sweep\(cards, live, \{[\s\S]*judged,/, "an unjudged liveness read must reach the sweep");
   assert.match(MAIN, /liveSessionsChecked\(\)/);

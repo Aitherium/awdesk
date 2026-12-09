@@ -80,7 +80,7 @@ function createRoomEar({
 
   function broadcast(claiming, rms = -30, noiseFloor = -55, arrivalTsMs = 0, bioVerified = false) {
     if (!sock) return { snrDb: 0, estDistM: 12 };
-    let idle_s = 0;
+    let idle_s;
     try { idle_s = Math.max(0, Number(getIdleSeconds()) || 0); } catch { idle_s = 0; }
     const est = estimateSpeakerDistance(rms, noiseFloor, micGainOffsetDb);
     const payload = Buffer.from(JSON.stringify({

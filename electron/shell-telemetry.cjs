@@ -101,7 +101,7 @@ function createShellTelemetry({
   let vdGen = 0;
 
   function computeCpuPct() {
-    let cpus = [];
+    let cpus;
     try { cpus = osImpl.cpus() || []; } catch { cpus = []; }
     const cur = sampleCpuTotals(cpus);
     if (!cur) return { count: 0, cpuPct: 0 };

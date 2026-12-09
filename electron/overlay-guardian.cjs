@@ -130,10 +130,9 @@ async function inspectSingleWindow(win, { probeDom = true, probeTimeoutMs = 450 
   const isPersistentChrome = PERSISTENT_CHROME_TITLES.has(title) && Boolean(url && url !== "about:blank");
 
   let isEmptyOrFaded = opacity <= 0.02 || !url || url === "about:blank";
-  let domProbe = null;
 
   if (probeDom && visible && alwaysOnTop && !ignoringMouse && !isPersistentChrome && !isEmptyOrFaded) {
-    domProbe = await probeWindowDom(win, probeTimeoutMs);
+    const domProbe = await probeWindowDom(win, probeTimeoutMs);
     if (domProbe.probed && domProbe.emptyOrFaded) {
       isEmptyOrFaded = true;
     }

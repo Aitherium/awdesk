@@ -133,7 +133,7 @@ test("main.cjs routes desk:deck-answer through signed-approval before awask", ()
 
 test("a spoken answer (voice card, the fairy's Talk) goes through answerDeckCard, never awask directly", () => {
   const src = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
-  const i = src.indexOf("async function answerCardByVoice(card)");
+  const i = src.indexOf("async function answerCardByVoice(card");
   assert.ok(i > 0, "the voice card flow exists");
   const end = src.indexOf("function toggleMicMute", i);
   assert.ok(end > i);

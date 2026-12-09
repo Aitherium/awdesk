@@ -281,7 +281,7 @@ test("encasing-shell-left, encasing-shell-right, and radial-constellation route 
 
   // Behavioral check for chat / messenger -> connect tab + focus chatInput
   let tabCb = null;
-  let focused = false;
+  let focused;
   const connectTab = { dataset: { tab: "connect" }, classList: { _on: false, toggle(_c, v) { this._on = v; } }, addEventListener() {} };
   const spiritsTab = { dataset: { tab: "spirits" }, classList: { _on: false, toggle(_c, v) { this._on = v; } }, addEventListener() {} };
   const connectPane = { id: "pane-connect", classList: { _on: false, toggle(_c, v) { this._on = v; } }, appendChild() {} };

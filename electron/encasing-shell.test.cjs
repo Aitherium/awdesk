@@ -5,6 +5,12 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const prevUnifiedLinuxShell = process.env.AWDESK_UNIFIED_LINUX_SHELL;
+process.env.AWDESK_UNIFIED_LINUX_SHELL = "1";
+test.after(() => {
+  if (prevUnifiedLinuxShell === undefined) delete process.env.AWDESK_UNIFIED_LINUX_SHELL;
+  else process.env.AWDESK_UNIFIED_LINUX_SHELL = prevUnifiedLinuxShell;
+});
 const { createWinAppBar, hwndFromBuffer, ABE_LEFT, ABE_RIGHT, ABE_BOTTOM } = require("./win-appbar.cjs");
 const {
   LEFT_WIDTH,

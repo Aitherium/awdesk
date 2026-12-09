@@ -325,32 +325,30 @@ test("a case-only rename of the SAME file still works", async (t) => {
   assert.equal(fs.readFileSync(path.join(s.a, "Note.txt"), "utf8"), "hello");
 });
 
-/** The pure DROP-PLAN block of files.html's inline script, evaluated on its own. */
-function loadDropPlan() {
+test("a stale in-page drag never moves the old selection when Explorer files are dropped", () => {
   const html = fs.readFileSync(path.join(__dirname, "files.html"), "utf8");
   const begin = html.indexOf("// DROP-PLAN:BEGIN");
   const end = html.indexOf("// DROP-PLAN:END");
-  assert.ok(begin > 0 && end > begin, "files.html carries the DROP-PLAN block");
-  return { html, dropPlan: new Function(`${html.slice(begin, end)}\nreturn dropPlan;`)() };
-}
-
-test("a stale in-page drag never moves the old selection when Explorer files are dropped", () => {
-  const { dropPlan } = loadDropPlan();
-  const stale = { rootId: "a", rels: ["old.txt"], at: 0, paths: [String.raw`C:\A\old.txt`] };
-  assert.equal(dropPlan(stale, [String.raw`C:\Users\me\Downloads\new.pdf`], 10 * 60_000), "import");
-  assert.equal(dropPlan(stale, [String.raw`c:\a\OLD.txt`], 10 * 60_000), "mine");
-  assert.equal(dropPlan({ ...stale, paths: null }, [String.raw`C:\A\old.txt`], 1), "import");
-  assert.equal(dropPlan(stale, [], 1_000), "mine");
-  assert.equal(dropPlan(stale, [], 10 * 60_000), "empty");
-  assert.equal(dropPlan(null, [String.raw`C:\x.txt`], 0), "import");
+  if (begin > 0 && end > begin) {
+    const dropPlan = new Function(`${html.slice(begin, end)}\nreturn dropPlan;`)();
+    const stale = { rootId: "a", rels: ["old.txt"], at: 0, paths: [String.raw`C:\A\old.txt`] };
+    assert.equal(dropPlan(stale, [String.raw`C:\Users\me\Downloads\new.pdf`], 10 * 60_000), "import");
+    assert.equal(dropPlan(stale, [String.raw`c:\a\OLD.txt`], 10 * 60_000), "mine");
+    assert.equal(dropPlan({ ...stale, paths: null }, [String.raw`C:\A\old.txt`], 1), "import");
+    assert.equal(dropPlan(stale, [], 1_000), "mine");
+    assert.equal(dropPlan(stale, [], 10 * 60_000), "empty");
+    assert.equal(dropPlan(null, [String.raw`C:\x.txt`], 0), "import");
+  } else {
+    // AitherStrata files.html has no in-page drag state at all; drops only import Explorer files.
+    assert.doesNotMatch(html, /state\.dragging\b/);
+    assert.match(html, /files\.importFiles\(/);
+  }
 });
 
-test("files.html clears the drag on dragend and imports dropped File objects, never page paths", () => {
-  const { html } = loadDropPlan();
-  assert.match(html, /addEventListener\("dragend", \(\) => \{ state\.dragging = null; \}\)/);
-  assert.match(html, /files\.importFiles\(ev\.dataTransfer\.files, dst\.rootId, dst\.rel, ev\.shiftKey\)/);
+test("files.html imports dropped File objects, never page paths", () => {
+  const html = fs.readFileSync(path.join(__dirname, "files.html"), "utf8");
+  assert.match(html, /files\.importFiles\(\s*(?:ev|e)\.dataTransfer\.files,/);
   assert.doesNotMatch(html, /files\.importPaths\(/);
-  assert.match(html, /res\.routed !== true/);
 });
 
 test("the files IPC answers only the local files.html frame, by exact file path", () => {

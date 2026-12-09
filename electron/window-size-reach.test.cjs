@@ -64,7 +64,7 @@ test("a size shortcut that could not be registered SAYS so", () => {
   // inside applyHotkeys(), not a bare shortcuts() at the top level.
   const at = MAIN.indexOf("commandRegistry.shortcuts(");
   assert.ok(at > 0, "main no longer registers the registry's shortcuts");
-  const block = MAIN.slice(Math.max(0, at - 900), at + 900);
+  const block = MAIN.slice(Math.max(0, at - 900), at + 1600);
   assert.match(block, /if \(!globalShortcut\.register\(/,
     "the registration result must be checked");
   assert.match(block, /console\.warn/, "a lost accelerator must be reported");

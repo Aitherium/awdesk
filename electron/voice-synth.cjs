@@ -122,7 +122,7 @@ function postJson(urlString, bodyObj, {
           });
           return;
         }
-        let parsed = null;
+        let parsed;
         try {
           parsed = JSON.parse(buf.toString("utf8"));
         } catch {

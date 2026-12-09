@@ -263,7 +263,7 @@ async function dispatchCardWork(card, directive, { emit = () => {} } = {}) {
   }
   emit({ text: "[backend] harness :8362 unavailable — falling back to CommandAgent", phase: "run" });
   try {
-    const cmdRes = await commandWindow.getAgent(fleetControl).run(prompt, { source: "decision-card" });
+    const cmdRes = await getCommandAgent(getFleetControl()).run(prompt, { source: "decision-card" });
     return {
       ok: Boolean(cmdRes && cmdRes.ok !== false),
       reply: String((cmdRes && (cmdRes.reply || cmdRes.text)) || "Dispatched to CommandAgent."),
@@ -1561,7 +1561,7 @@ function createWindow() {
       setTimeout(() => {
         if (avatarWindow && !avatarWindow.isDestroyed()) {
           debugLog("RENDERER AUTO-RELOAD", rendererCrashTimes.length);
-          avatarWindow.loadURL(avatarRendererUrl()).catch(() => {});
+          avatarWindow.loadURL(rendererUrl()).catch(() => {});
         }
       }, 1200 * rendererCrashTimes.length);
     } else {
@@ -5690,9 +5690,10 @@ function trayTemplateNow() {
     ...(otherGroup.length ? [{ type: "separator" }, ...otherGroup] : []),
   ];
   const { isLinuxZenLayout, findLinuxBinary } = require("./encasing-shell.cjs");
+  const { spawn } = require("node:child_process");
   const linuxLayoutRow = (() => {
     if (process.platform !== "linux") return null;
-    const cfgPath = path.join(os.homedir(), ".config", "awnix", "desktop.json");
+    const cfgPath = path.join(require("node:os").homedir(), ".config", "awnix", "desktop.json");
     let isZen = false;
     try {
       if (fs.existsSync(cfgPath)) {
@@ -6273,7 +6274,7 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     case "chat.open":
       return void (encasingShell && typeof encasingShell.dispatchAction === "function"
         ? encasingShell.dispatchAction("chat.open", arg)
-        : openTalkWindow());
+        : openConsole("chat"));
     // AitherOS Online. `desktop.shell.*` is data on the record (default branch).
     case "desktop.overlay.toggle": return void toggleLivingDesktop();
     case "desktop.app.open": return void showDesktopApp();
@@ -7723,6 +7724,9 @@ async function commandAction(text, { source = "unknown" } = {}) {
  * @returns truthy when a surface is showing that pane
  */
 function openConsole(pane = null, param = null) {
+  const legacy = browserInternal.legacyConsole();
+  wireConsoleHost(legacy);
+  if (legacy) return pane ? focusConsolePane(pane, param) : true;
   if (pane === "files" || pane === "strata") {
     createFilesWindow();
     return true;
@@ -7760,13 +7764,12 @@ function openConsole(pane = null, param = null) {
     sessions: { url: "https://app.aitherium.com/solo?app=demi", title: "AitherOS Agents", key: "agents" },
     dreams: { url: "http://127.0.0.1:9446/dreams", title: "Dreams · Daydream · Slumber · AitherSense", key: "dreams" },
   };
-  const entry = map[pane] || { url: "https://app.aitherium.com/os", title: "AitherOS Living Desktop", key: `console-${pane || "home"}` };
-  if (encasingShell && typeof encasingShell.openNativeAppWindow === "function") {
+  const entry = map[pane];
+  if (entry && encasingShell && typeof encasingShell.openNativeAppWindow === "function") {
     encasingShell.openNativeAppWindow(entry.url, null, { width: 1320, height: 860, title: entry.title, key: entry.key });
     return true;
   }
-  shell.openExternal(entry.url);
-  return true;
+  return browserWindow.openInternal(pane || "cards", param, { askAgent: browserAskAgent });
 }
 
 function wireConsoleHost(legacy) {

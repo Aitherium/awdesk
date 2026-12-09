@@ -51,7 +51,8 @@ test("the orb's menu: inbox, answer window, then every companion row, then more 
   const now = 1_000_000;
   const m = menu.orbItems({ waiting: 3, quietUntil: 0, nowMs: now });
   assert.equal(m.header, "Aither · 3 waiting on you");
-  assert.deepEqual(m.items.filter((i) => !i.sep).map((i) => i.id), ["inbox", "queue",
+  assert.deepEqual(m.items.filter((i) => !i.sep).map((i) => i.id), [
+    "chat", "console", "cmdctr", "dreams", "talk", "inbox", "queue",
     "hide-this", "hide-all", "show-all", "open-desktop", "open-spaces", "open-chat", "settings",
     "quiet-1h", "quiet-4h", "quit", "more"]);
   const quiet = menu.orbItems({ waiting: 0, quietUntil: now + 10, tenantVisible: true, nowMs: now });
@@ -97,11 +98,13 @@ test("copy link: the card's page on Online", () => {
   assert.equal(menu.cardLink("d-abc"), "https://aitherium.com/decide?id=d-abc");
 });
 
-test("the orb's menu leads with the body: Show Aither, or Back to the fairy; none without one", () => {
+test("the orb's menu carries the body toggle: Show Aither, or Back to the fairy; none without one", () => {
   const now = 1_000_000;
-  assert.equal(menu.orbItems({ nowMs: now, avatar: "fairy" }).items[0].id, "expand");
-  assert.equal(menu.orbItems({ nowMs: now, avatar: "fairy" }).items[0].label, "Show Aither");
-  assert.equal(menu.orbItems({ nowMs: now, avatar: "expanded" }).items[0].id, "collapse");
+  const fairyExpand = menu.orbItems({ nowMs: now, avatar: "fairy" }).items.find((i) => i.id === "expand");
+  assert.ok(fairyExpand, "Show Aither row present in fairy mode");
+  assert.equal(fairyExpand.label, "Show Aither");
+  const expandedCollapse = menu.orbItems({ nowMs: now, avatar: "expanded" }).items.find((i) => i.id === "collapse");
+  assert.ok(expandedCollapse, "Back to the fairy row present in expanded mode");
   const none = menu.orbItems({ nowMs: now }).items.map((i) => i.id);
   assert.ok(!none.includes("expand") && !none.includes("collapse"), "no body: no dead row");
 });

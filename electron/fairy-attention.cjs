@@ -428,6 +428,7 @@ function fairySummary(card) {
  * (never options-only).
  */
 function readCard(card, nowMs = Date.now(), { more = 0 } = {}) {
+  void nowMs;
   if (!card || typeof card !== "object") return "";
   const rawTitle = String(card.title || "a decision")
     .replace(/^Claude Code needs you:\s*/i, "")

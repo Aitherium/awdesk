@@ -24,7 +24,7 @@ function fakeHttpModule(handler) {
         ended = true;
         const bodyRaw = Buffer.concat(bodyChunks).toString("utf8");
         let parsed = null;
-        try { parsed = JSON.parse(bodyRaw); } catch {}
+        try { parsed = JSON.parse(bodyRaw); } catch { /* ignore */ }
         requests.push({ opts, body: parsed });
         handler(opts, parsed, req, (status, headers, payload) => {
           const res = new EventEmitter();

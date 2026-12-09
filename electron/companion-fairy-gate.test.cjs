@@ -40,7 +40,6 @@ function harness(saved) {
     const deskPostureState = { customer: false };
     let avatarGrowing = false;
     const ensureAvatarOnScreen = () => {};
-    const deskPostureState = { customer: false };
     const avatarDock = { isDocked: () => false };
     const orbWindow = injectedOrb;
     ${grab("readCompanionFile")}

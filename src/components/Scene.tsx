@@ -432,8 +432,6 @@ function PlacedAvatar({ slotId, transform, onDrag, onDragMove, onDropped, onScal
   // avatar is a future "steer that session" gesture, not this one.
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdingTalkRef = useRef(false);
-  const TALK_HOLD_MS = 260;
-  const TALK_CLICK_PX = 8;
   // How far a right-button press travelled: a right-DRAG turns the body and
   // must not also open the menu on release; a right-CLICK (no travel) does.
   const rightTravelRef = useRef(0);

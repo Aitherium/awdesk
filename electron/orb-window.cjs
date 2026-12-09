@@ -1771,22 +1771,6 @@ function pinAgent(agent, at = null) {
 // A companion dropped over a real window docks to that window's nearest corner and
 // follows it: moves and resizes move the fairy, a minimise hides it with the window,
 // and a close sends it home (back into the ring).
-const PIN_DOCK_MS = 250;
-
-/** Snap a freshly pinned fairy to the window under the drop, and remember that window. */
-async function snapPinToWindow(agent, point) {
-  const t = await probeTargetAt(point);
-  if (!t || t.kind !== "window" || !t.hwnd) return null;
-  const pins = { ...state.swarmView.pins };
-  if (!pins[agent]) return null; // unpinned while the probe was out
-  const dock = fairyDrop.dockFor(t.bounds, PIN_SIZE, { dropPoint: point });
-  pins[agent] = clampPin({ x: dock.x, y: dock.y });
-  pinDocks.set(agent, { hwnd: t.hwnd, corner: dock.corner });
-  setView({ pins });
-  ensurePinDockTimer();
-  return dock;
-}
-
 /** "Stay N seconds" for a companion: back into the ring after N. */
 function schedulePinReturn(agent, ms) {
   const timer = setTimeout(() => {
@@ -1797,50 +1781,6 @@ function schedulePinReturn(agent, ms) {
     setView({ pins });
   }, Math.max(0, Number(ms) || 0));
   if (timer.unref) timer.unref();
-}
-
-function unpinToRing(agent) {
-  const pins = { ...state.swarmView.pins };
-  delete pins[agent];
-  pinDocks.delete(agent);
-  setView({ pins });
-}
-
-function ensurePinDockTimer() {
-  if (pinDockTimer || pinDocks.size === 0) return;
-  pinDockTimer = setInterval(() => { void refreshPinDocks(); }, PIN_DOCK_MS);
-  if (pinDockTimer.unref) pinDockTimer.unref();
-}
-
-async function refreshPinDocks() {
-  if (quitting) return;
-  for (const [agent, info] of [...pinDocks]) {
-    if (!state.swarmView.pins[agent]) { pinDocks.delete(agent); continue; }
-    if (!probe) probe = spiritProbe.createWindowProbe();
-    let now;
-    try { now = await probe.rectOf(info.hwnd, { excludePid: process.pid }); } catch { now = null; }
-    if (!now) {
-      unpinToRing(agent); // the window closed: home, back into the ring
-      continue;
-    }
-    const win = ensurePin(agent);
-    if (!alive(win)) continue;
-    const minimised = now.minimised || fairyDrop.windowState(now.bounds, { visible: now.visible }) === "minimised";
-    if (minimised) {
-      try { if (win.isVisible()) win.hide(); } catch { /* gone */ }
-      continue;
-    }
-    const at = clampPin(fairyDrop.cornerAnchor(now.bounds, info.corner, PIN_SIZE));
-    const cur = win.getBounds();
-    if (cur.x !== at.x || cur.y !== at.y) win.setBounds({ ...at, ...PIN_SIZE });
-    if (!win.isVisible() && orbVisible()) { try { win.showInactive(); } catch { /* gone */ } }
-    const stored = state.swarmView.pins[agent];
-    if (stored && (stored.x !== at.x || stored.y !== at.y)) setView({ pins: { ...state.swarmView.pins, [agent]: at } });
-  }
-  if (pinDocks.size === 0 && pinDockTimer) {
-    clearInterval(pinDockTimer);
-    pinDockTimer = null;
-  }
 }
 
 // -- menu picks -------------------------------------------------------------------
@@ -2316,7 +2256,7 @@ function showOrb({ auto = false } = {}) {
  * cursor) and raise them above every maximized window (including unified app windows).
  * Clears stand-down, owner-hide, and minimized-attach locks so fairies are NEVER stuck invisible.
  */
-function summonFairies({ at = null, swarm = false } = {}) {
+function summonFairies({ at = null } = {}) {
   if (isOrbDisabled()) {
     return { ok: false, visible: false, swarm: false, companions: 0, disabled: true, error: "orb disabled by AWDESK_DISABLE_ORB" };
   }
@@ -4607,13 +4547,6 @@ function currentQuietReason(nowMs = Date.now()) {
 /** The orb badge: the cards that need the owner. With none, the answers left to read.
  *  `label` is the ONE visible count's name (owner 2026-11-22: "each number must say
  *  what it counts"); every other number is behind the hover/ring, never a raw badge. */
-function currentQuietReason(nowMs = Date.now()) {
-  const muted = Number(state.muteUntil) > nowMs ? "nudges muted from the fairy's menu" : "";
-  return !state.visible
-    ? "the fairy is hidden"
-    : (stoodDownForAvatar ? "the body is carrying the cards" : muted || String(hookValue("quiet") || ""));
-}
-
 function badgeView(counts = currentCounts()) {
   if (counts.needYou > 0) {
     const q = currentQuietReason();
@@ -5988,25 +5921,6 @@ function clearDropReturn() {
   }
 }
 
-/** "Stay N seconds": fly home (to where it rested before the drop) unless something
- *  else attaches first. A null delay is "pin": no timer at all. */
-function scheduleReturnAfter(ms, homeSpot = null) {
-  clearDropReturn();
-  if (ms == null) return;
-  dropReturnTimer = setTimeout(() => {
-    dropReturnTimer = null;
-    if (quitting || !state.visible) return;
-    if (attach) detach({ silent: true });
-    if (homeSpot && homeSpot.x != null && homeSpot.y != null) {
-      state.x = homeSpot.x;
-      state.y = homeSpot.y;
-      saveState();
-    }
-    void flyHome(520);
-  }, Math.max(0, Number(ms) || 0));
-  if (dropReturnTimer.unref) dropReturnTimer.unref();
-}
-
 /** Settings: set the GLOBAL default for new drops. */
 function setDropDefault(patch) {
   const next = fairyDrop.normalizeDrop({ ...(state.drop || {}), ...(patch && typeof patch === "object" ? patch : {}) });
@@ -6147,9 +6061,6 @@ function beginDrag() {
 async function endDrag() {
   if (!dragging) return { ok: true, click: false };
   const moved = dragging.moved > CLICK_SLOP_PX;
-  // Where it rested BEFORE this drop: a "return" goes back there, not to where it
-  // was let go.
-  const restBefore = { x: state.x, y: state.y };
   let dropPoint;
   try {
     const { screen } = electron();
@@ -6181,7 +6092,6 @@ async function endDrag() {
       state.freeRoam = !(target && target.kind === "avatar");
       saveState();
       clearDropReturn();
-      const verdict = fairyDrop.decideDrop(dropBehaviorFor("orb"));
       if (target && target.kind === "avatar") {
         // A body is not a window: the fairy orbits it, as it always has.
         await attachTo(target, { dropPoint });

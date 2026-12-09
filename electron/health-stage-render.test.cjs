@@ -19,7 +19,7 @@ test("main publishes the renderer frame stats on GET /health as stage.render", (
   // The bridge serves `stage` from that provider.
   const bridge = read("bridge-server.cjs");
   assert.match(bridge, /stage = stageStatusProvider \? stageStatusProvider\(\) : null/);
-  assert.match(bridge, /JSON\.stringify\(\{ ok: true, lastState: .*?, avatar, stage, memory \}\)/);
+  assert.match(bridge, /JSON\.stringify\(\{\s*ok: true,\s*lastState: .*?,\s*avatar,\s*stage,\s*memory[\s\S]*?\}\)/);
 });
 
 test("main publishes its own memory numbers on GET /health as memory", () => {

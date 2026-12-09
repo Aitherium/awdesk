@@ -56,7 +56,7 @@ function tcpOpen(ip, port, timeout = 350) {
   return new Promise((resolve) => {
     const s = new net.Socket();
     let done = false;
-    const fin = (ok) => { if (!done) { done = true; try { s.destroy(); } catch {} resolve(ok); } };
+    const fin = (ok) => { if (!done) { done = true; try { s.destroy(); } catch { /* ignore */ } resolve(ok); } };
     s.setTimeout(timeout);
     s.once("connect", () => fin(true));
     s.once("timeout", () => fin(false));

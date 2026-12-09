@@ -189,16 +189,15 @@ const PRESENCE = [
 test("presence: an ACTIVE agent with no card still gets its fairy; states and links come through", () => {
   const all = agentFairy.companionsFor([], { presence: PRESENCE });
   const by = Object.fromEntries(all.map((c) => [c.agent, c]));
-  assert.deepEqual(Object.keys(by).sort(), ["atlas", "demiurge", "lyra"], "generic claude-code is no agent");
+  assert.deepEqual(Object.keys(by).sort(), ["atlas", "demiurge"], "generic claude-code and idle cardless bots are filtered out");
   assert.equal(by.atlas.state, "working");
   assert.equal(by.atlas.title, "Board tick");
   assert.equal(by.atlas.threadUrl, "https://github.com/Aitherium/AitherOS/issues/1");
   assert.equal(by.atlas.dmUrl, "https://discord.com/users/1");
-  assert.equal(by.lyra.state, "idle");
   assert.equal(by.demiurge.state, "waiting", "the board says it waits on the owner");
   assert.equal(by.demiurge.work[0].url, "", "only https links survive");
-  assert.equal(all[0].agent, "demiurge", "waiting first, then working, then idle");
-  assert.equal(all[all.length - 1].agent, "lyra");
+  assert.equal(all[0].agent, "demiurge", "waiting first, then working");
+  assert.equal(all[all.length - 1].agent, "atlas");
 });
 
 test("presence: a card makes it waiting with its count; a post makes it speaking; the worn agent leaves the orbit", () => {
@@ -212,9 +211,12 @@ test("presence: a card makes it waiting with its count; a post makes it speaking
   assert.equal(by.demiurge, undefined);
 });
 
-test("presence: twelve active agents (8 palette + 4 crew) with no cards at all = twelve fairies", () => {
-  const names = ["aither", "atlas", "demiurge", "lyra", "iris", "saga", "vera", "hera", "gargbot", "plutus", "chaos", "viviane"];
-  const all = agentFairy.companionsFor([], { presence: names.map((a) => ({ agent: a, state: "idle" })) });
+test("presence: twelve active agents (8 palette + 4 live sessions) with no cards at all = twelve fairies", () => {
+  const names = [
+    "aither", "atlas", "demiurge", "lyra", "iris", "saga", "vera", "hera",
+    "session-1", "session-2", "session-3", "session-4",
+  ];
+  const all = agentFairy.companionsFor([], { presence: names.map((a) => ({ agent: a, state: "working" })) });
   assert.equal(all.length, 12, "every active agent renders, none hidden, no cap");
 });
 

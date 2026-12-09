@@ -13,7 +13,6 @@ const { EventEmitter } = require("node:events");
 const { execFile } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
-const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
@@ -64,7 +63,7 @@ function makeFakeElectron({ createdWindows = [], createdViews = [], openedExtern
       isDestroyed: () => false,
       once: (ev, fn) => { if (ev === "did-finish-load") setImmediate(fn); },
       on: () => {},
-      send: (ch, payload) => { },
+      send: () => { },
       getURL: function () { return this.url; },
       loadURL: function (u) { this.url = u; return Promise.resolve(); },
       setWindowOpenHandler: () => {},
@@ -588,8 +587,11 @@ test("TopBar, WinStrip, shell-telemetry.cjs, and 8-way M5 DeskMouseHook contract
 
 // ── 5. Repo Sync Contract (D:\aitheros-ui\desktop\windows <-> D:\desk\electron)
 
-test("all 13 canonical Windows shell files are byte-identical between D:\\desk\\electron and D:\\aitheros-ui\\desktop\\windows", () => {
-  assert.ok(fs.existsSync(UI_WIN_DIR), `D:\\aitheros-ui\\desktop\\windows directory not found at ${UI_WIN_DIR}`);
+test("all 13 canonical Windows shell files are byte-identical between D:\\desk\\electron and D:\\aitheros-ui\\desktop\\windows", (t) => {
+  if (!fs.existsSync(UI_WIN_DIR)) {
+    t.skip(`sibling aitheros-ui repo not present at ${UI_WIN_DIR} (CI standalone checkout)`);
+    return;
+  }
   const canonicalShared = [
     "encasing-shell-hotbar.html",
     "encasing-shell-left.html",

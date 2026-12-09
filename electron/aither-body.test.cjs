@@ -95,11 +95,13 @@ test("aither-body.json round-trips and reads garbage as empty", () => {
 test("the fairy's menu offers both bodies under Show Aither, the one in force marked", () => {
   const rows = body.rows({ assigned: "aither-v2", names: BOTH });
   const items = menu.orbItems({ nowMs: 1_000_000, avatar: "fairy", bodies: rows }).items;
-  assert.deepEqual(items.slice(0, 3).map((i) => i.id), ["expand", "body:female", "body:male"]);
-  assert.equal(items[1].label, "Aither (female) ✓");
-  assert.equal(items[1].checked, true);
-  assert.equal(items[2].label, "Aither (male)");
-  assert.equal(items[2].checked, false);
+  const expandIdx = items.findIndex((i) => i.id === "expand");
+  assert.ok(expandIdx >= 0, "Show Aither row must be present");
+  assert.deepEqual(items.slice(expandIdx, expandIdx + 3).map((i) => i.id), ["expand", "body:female", "body:male"]);
+  assert.equal(items[expandIdx + 1].label, "Aither (female) ✓");
+  assert.equal(items[expandIdx + 1].checked, true);
+  assert.equal(items[expandIdx + 2].label, "Aither (male)");
+  assert.equal(items[expandIdx + 2].checked, false);
   // No body to grow into, or one build only: no dead rows.
   const none = menu.orbItems({ nowMs: 1_000_000, bodies: rows }).items.map((i) => String(i.id || ""));
   assert.ok(!none.some((id) => id.startsWith("body:")));
