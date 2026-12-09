@@ -208,19 +208,124 @@ function decisionsReadOriginAllowed(origin) {
   return deskOriginAllowed(origin) || DECISIONS_READ_ORIGINS.has(origin);
 }
 
-function hostAllowed(hostHeader) {
+function hostAllowed(hostHeader, extraHosts = null) {
   if (typeof hostHeader !== "string" || hostHeader.length === 0) return false;
   try {
     const url = new URL(`http://${hostHeader}`);
+    const hostname = url.hostname.toLowerCase();
     return (
       url.username === "" &&
       url.password === "" &&
       url.pathname === "/" &&
-      LOOPBACK_HOSTS.has(url.hostname.toLowerCase())
+      (LOOPBACK_HOSTS.has(hostname) || (extraHosts instanceof Set && extraHosts.has(hostname)))
     );
   } catch {
     return false;
   }
+}
+
+function normalizeIp(raw) {
+  const s = String(raw || "").trim();
+  if (s.startsWith("::ffff:")) return s.slice(7);
+  return s;
+}
+
+function parseIpv4(raw) {
+  const s = normalizeIp(raw);
+  const parts = s.split(".");
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    num = ((num << 8) | n) >>> 0;
+  }
+  return num;
+}
+
+function isPrivateIpv4(raw) {
+  const n = parseIpv4(raw);
+  if (n == null) return false;
+  const a = (n >>> 24) & 0xff;
+  const b = (n >>> 16) & 0xff;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function ipInSubnet(remoteIp, ifaceIp, netmask) {
+  const r = parseIpv4(remoteIp);
+  const a = parseIpv4(ifaceIp);
+  const m = parseIpv4(netmask);
+  if (r == null || a == null || m == null) return false;
+  return ((r & m) >>> 0) === ((a & m) >>> 0);
+}
+
+function remoteAllowedForInterface(remoteAddress, wslIface) {
+  const norm = normalizeIp(remoteAddress);
+  if (norm === "127.0.0.1" || norm === "::1") return true;
+  if (!wslIface || !wslIface.address || !wslIface.netmask) return false;
+  return ipInSubnet(norm, wslIface.address, wslIface.netmask);
+}
+
+// Detect Windows Hyper-V WSL virtual switch IPv4 adapter(s) (e.g. `vEthernet (WSL (Hyper-V firewall))`)
+// so WSL2 NAT guests can reach the local Desk bridge over the host-only WSL virtual switch
+// without EVER binding 0.0.0.0 or exposing LAN/Wi-Fi interfaces.
+function detectWslHostInterfaces({
+  platform = process.platform,
+  networkInterfaces = () => os.networkInterfaces(),
+  env = process.env,
+} = {}) {
+  const rawOverride = env && env.DESK_BRIDGE_WSL_HOST != null
+    ? String(env.DESK_BRIDGE_WSL_HOST).trim()
+    : "";
+  if (rawOverride) {
+    if (/^(0|false|off|none|no)$/i.test(rawOverride)) return [];
+    if (!isPrivateIpv4(rawOverride)) return [];
+    let matchedMask = null;
+    try {
+      const all = networkInterfaces() || {};
+      for (const addrs of Object.values(all)) {
+        for (const item of Array.isArray(addrs) ? addrs : []) {
+          if (item && (item.family === "IPv4" || item.family === 4) && item.address === rawOverride && item.netmask) {
+            matchedMask = item.netmask;
+            break;
+          }
+        }
+        if (matchedMask) break;
+      }
+    } catch { /* fallback netmask below */ }
+    const firstOctet = (parseIpv4(rawOverride) >>> 24) & 0xff;
+    return [{
+      name: "env",
+      address: rawOverride,
+      netmask: matchedMask || (firstOctet === 172 ? "255.255.240.0" : "255.255.255.0"),
+    }];
+  }
+  if (platform !== "win32") return [];
+  let ifaces;
+  try {
+    ifaces = networkInterfaces() || {};
+  } catch {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const [name, addrs] of Object.entries(ifaces)) {
+    if (!/^vEthernet\s*\(WSL\b/i.test(String(name || ""))) continue;
+    for (const item of Array.isArray(addrs) ? addrs : []) {
+      if (!item || item.internal) continue;
+      if (item.family !== "IPv4" && item.family !== 4) continue;
+      const address = String(item.address || "").trim();
+      const netmask = String(item.netmask || "").trim();
+      if (!isPrivateIpv4(address) || parseIpv4(netmask) == null || seen.has(address)) continue;
+      seen.add(address);
+      out.push({ name, address, netmask });
+    }
+  }
+  return out;
 }
 
 function jsonRpcError(response, status, code, message) {
@@ -335,14 +440,58 @@ function createBridgeServer({
   rosterCaptureHandler = null,
   // undefined = resolve from env/file at start; null = none configured (mutators 503).
   bridgeToken = undefined,
+  // "auto" binds Windows vEthernet (WSL) adapter(s) alongside 127.0.0.1 (never 0.0.0.0/LAN);
+  // false disables WSL binding; an explicit array of {name, address, netmask} overrides for tests.
+  wslHost = "auto",
+  platform = process.platform,
+  networkInterfaces = () => os.networkInterfaces(),
+  env = process.env,
 }) {
   const token = bridgeToken === undefined ? readBridgeToken() : bridgeToken;
   let lastStateEvent = null;
-  const server = http.createServer((request, response) => {
+
+  const wslInterfaces = (() => {
+    if (host !== "127.0.0.1" || wslHost === false) return [];
+    if (Array.isArray(wslHost)) {
+      return wslHost.filter((i) => i && typeof i.address === "string" && parseIpv4(i.address) != null && parseIpv4(i.netmask) != null);
+    }
+    if (typeof wslHost === "string" && wslHost !== "auto") {
+      return detectWslHostInterfaces({
+        platform,
+        networkInterfaces,
+        env: { ...env, DESK_BRIDGE_WSL_HOST: wslHost },
+      });
+    }
+    // Avoid spawning extra host-interface listeners during ephemeral-port unit tests unless explicitly requested.
+    if (port === 0 && !(env && env.DESK_BRIDGE_WSL_HOST)) return [];
+    return detectWslHostInterfaces({ platform, networkInterfaces, env });
+  })();
+
+  const allowedExtraHosts = new Set(wslInterfaces.map((i) => i.address.toLowerCase()));
+  const activeWslServers = [];
+
+  function handleRequest(request, response, wslIface = null) {
     const origin = request.headers.origin;
-    if (!hostAllowed(request.headers.host)) {
+    if (wslIface && !remoteAllowedForInterface(request.socket?.remoteAddress, wslIface)) {
       response.writeHead(403);
       response.end();
+      return;
+    }
+    if (!hostAllowed(request.headers.host, wslIface ? allowedExtraHosts : null)) {
+      response.writeHead(403);
+      response.end();
+      return;
+    }
+    // Fail-closed auth on the WSL vEthernet socket: GET/HEAD/OPTIONS read probes stay reachable
+    // from the local WSL subnet, while EVERY non-read mutation/command/speak/MCP call requires
+    // the shared harness bearer token (never unauthenticated cross-VM mutations).
+    if (
+      wslIface
+      && request.method !== "GET"
+      && request.method !== "HEAD"
+      && request.method !== "OPTIONS"
+      && denyUnlessBearer(request, response, token)
+    ) {
       return;
     }
 
@@ -370,7 +519,15 @@ function createBridgeServer({
       } catch {
         memory = null;
       }
-      response.end(JSON.stringify({ ok: true, lastState: lastStateEvent?.state ?? null, avatar, stage, memory }));
+      const wslHosts = activeWslServers.map((s) => s.address);
+      response.end(JSON.stringify({
+        ok: true,
+        lastState: lastStateEvent?.state ?? null,
+        avatar,
+        stage,
+        memory,
+        ...(wslHosts.length ? { wslHosts } : {}),
+      }));
       return;
     }
 
@@ -1340,22 +1497,56 @@ function createBridgeServer({
         response.writeHead(error?.code === "BODY_TOO_LARGE" ? 413 : 400);
         response.end();
       });
-  });
+  }
+
+  const server = http.createServer((request, response) => handleRequest(request, response, null));
 
   return {
     getLastStateEvent: () => lastStateEvent,
+    getWslListeners: () => activeWslServers.map((s) => ({ address: s.address, port: s.port, name: s.name })),
     listen: () =>
       new Promise((resolve, reject) => {
         server.once("error", reject);
         server.listen(port, host, () => {
           server.off("error", reject);
-          resolve(server.address());
+          const primaryAddr = server.address();
+          const boundPort = primaryAddr && typeof primaryAddr === "object" ? primaryAddr.port : port;
+          if (wslInterfaces.length === 0) {
+            resolve(primaryAddr);
+            return;
+          }
+          // Fail-soft secondary bind on Windows vEthernet (WSL) interface(s) so WSL2 NAT guests
+          // can reach the bridge on the same port without ever risking primary 127.0.0.1 startup.
+          Promise.all(wslInterfaces.map((iface) => new Promise((done) => {
+            const extra = http.createServer((req, res) => handleRequest(req, res, iface));
+            const onErr = () => {
+              try { extra.close(); } catch { /* ignore */ }
+              done();
+            };
+            extra.once("error", onErr);
+            extra.listen(boundPort, iface.address, () => {
+              extra.off("error", onErr);
+              const addr = extra.address();
+              activeWslServers.push({
+                server: extra,
+                name: iface.name,
+                address: iface.address,
+                port: addr && typeof addr === "object" ? addr.port : boundPort,
+              });
+              done();
+            });
+          }))).then(() => resolve(primaryAddr));
         });
       }),
     close: () =>
-      new Promise((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
+      Promise.all([
+        new Promise((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        }),
+        ...activeWslServers.splice(0).map((entry) => new Promise((resolve) => {
+          entry.server.close(() => resolve());
+        })),
+      ]).then(() => undefined),
   };
 }
 
@@ -1364,7 +1555,12 @@ module.exports = {
   DEFAULT_PORT,
   bearerOk,
   createBridgeServer,
+  detectWslHostInterfaces,
+  ipInSubnet,
+  isPrivateIpv4,
+  parseIpv4,
   readBridgeToken,
+  remoteAllowedForInterface,
   decisionsReadOriginAllowed,
   deskOriginAllowed,
   extensionOriginAllowed,

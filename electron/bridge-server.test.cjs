@@ -10,7 +10,11 @@ const {
   bearerOk,
   createBridgeServer,
   decisionsReadOriginAllowed,
+  detectWslHostInterfaces,
+  ipInSubnet,
+  isPrivateIpv4,
   readBridgeToken,
+  remoteAllowedForInterface,
   hostAllowed,
   normalizeEvent,
   originAllowed,
@@ -20,7 +24,7 @@ function requestServer(address, { path, method = "GET", headers = {}, body = "" 
   return new Promise((resolve, reject) => {
     const request = http.request(
       {
-        hostname: "127.0.0.1",
+        hostname: (address && address.address) || "127.0.0.1",
         port: address.port,
         path,
         method,
@@ -929,4 +933,108 @@ test("space verb route: 404 until the console host wired the space handlers", as
   const res = await requestServer(address, { path: "/space/verb", method: "POST", body: "{}",
     headers: { authorization: "Bearer test-token" } });
   assert.equal(res.status, 404);
+});
+
+test("detectWslHostInterfaces picks only Windows vEthernet (WSL) private IPv4 and never LAN/0.0.0.0", () => {
+  const fakeIfaces = () => ({
+    Ethernet: [{ address: "192.168.1.122", netmask: "255.255.255.0", family: "IPv4", internal: false }],
+    "vEthernet (Default Switch)": [{ address: "172.24.80.1", netmask: "255.255.240.0", family: "IPv4", internal: false }],
+    "vEthernet (WSL (Hyper-V firewall))": [
+      { address: "fe80::1", netmask: "ffff:ffff:ffff:ffff::", family: "IPv6", internal: false },
+      { address: "172.20.176.1", netmask: "255.255.240.0", family: "IPv4", internal: false },
+    ],
+    "Loopback Pseudo-Interface 1": [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", internal: true }],
+  });
+
+  // Auto-detects vEthernet (WSL ...) on win32 only
+  const detected = detectWslHostInterfaces({ platform: "win32", networkInterfaces: fakeIfaces, env: {} });
+  assert.deepEqual(detected, [{
+    name: "vEthernet (WSL (Hyper-V firewall))",
+    address: "172.20.176.1",
+    netmask: "255.255.240.0",
+  }]);
+  assert.deepEqual(detectWslHostInterfaces({ platform: "linux", networkInterfaces: fakeIfaces, env: {} }), []);
+
+  // Explicit opt-out and fail-closed non-private overrides
+  assert.deepEqual(detectWslHostInterfaces({ platform: "win32", networkInterfaces: fakeIfaces, env: { DESK_BRIDGE_WSL_HOST: "off" } }), []);
+  assert.deepEqual(detectWslHostInterfaces({ platform: "win32", networkInterfaces: fakeIfaces, env: { DESK_BRIDGE_WSL_HOST: "0.0.0.0" } }), []);
+  assert.deepEqual(detectWslHostInterfaces({ platform: "win32", networkInterfaces: fakeIfaces, env: { DESK_BRIDGE_WSL_HOST: "8.8.8.8" } }), []);
+
+  // Subnet + Host header enforcement
+  assert.equal(isPrivateIpv4("172.20.176.1"), true);
+  assert.equal(isPrivateIpv4("0.0.0.0"), false);
+  assert.equal(ipInSubnet("172.20.176.68", "172.20.176.1", "255.255.240.0"), true);
+  assert.equal(ipInSubnet("::ffff:172.20.176.68", "172.20.176.1", "255.255.240.0"), true);
+  assert.equal(ipInSubnet("192.168.1.50", "172.20.176.1", "255.255.240.0"), false);
+  assert.equal(remoteAllowedForInterface("172.20.176.68", detected[0]), true);
+  assert.equal(remoteAllowedForInterface("192.168.1.50", detected[0]), false);
+  assert.equal(hostAllowed("172.20.176.1:47931", new Set(["172.20.176.1"])), true);
+  assert.equal(hostAllowed("172.20.176.1:47931"), false);
+});
+
+test("WSL listener allows GET /health from WSL subnet and requires bearer on POST routes", async (context) => {
+  const ran = [];
+  const bridge = createBridgeServer({
+    port: 0,
+    onEvent: () => {},
+    bridgeToken: "wsl-secret-token",
+    wslHost: [{ name: "vEthernet (WSL)", address: "127.0.0.2", netmask: "255.0.0.0" }],
+    commandsHandler: {
+      list: () => [{ id: "desktop.overlay", label: "Overlay" }],
+      run: async (id) => { ran.push(id); return { ok: true, id }; },
+    },
+  });
+  const address = await bridge.listen();
+  context.after(() => bridge.close());
+
+  const wslListeners = bridge.getWslListeners();
+  assert.equal(wslListeners.length, 1);
+  assert.equal(wslListeners[0].address, "127.0.0.2");
+  assert.equal(wslListeners[0].port, address.port);
+
+  const wslAddr = { address: "127.0.0.2", port: address.port };
+  // GET /health works with bound WSL Host header
+  const health = await requestServer(wslAddr, {
+    path: "/health",
+    headers: { host: `127.0.0.2:${address.port}` },
+  });
+  assert.equal(health.status, 200);
+  const healthDoc = JSON.parse(health.body);
+  assert.equal(healthDoc.ok, true);
+  assert.deepEqual(healthDoc.wslHosts, ["127.0.0.2"]);
+
+  // Foreign Host header on WSL listener is still rejected (403)
+  const badHost = await requestServer(wslAddr, {
+    path: "/health",
+    headers: { host: "evil.example:47931" },
+  });
+  assert.equal(badHost.status, 403);
+
+  // POST /commands/run over WSL listener WITHOUT bearer fails CLOSED (401)
+  const body = JSON.stringify({ id: "desktop.overlay" });
+  const unauthPost = await requestServer(wslAddr, {
+    path: "/commands/run",
+    method: "POST",
+    headers: {
+      host: `127.0.0.2:${address.port}`,
+      "content-type": "application/json",
+    },
+    body,
+  });
+  assert.equal(unauthPost.status, 401);
+  assert.deepEqual(ran, []);
+
+  // POST /commands/run over WSL listener WITH bearer succeeds (200)
+  const authPost = await requestServer(wslAddr, {
+    path: "/commands/run",
+    method: "POST",
+    headers: {
+      host: `127.0.0.2:${address.port}`,
+      "content-type": "application/json",
+      authorization: "Bearer wsl-secret-token",
+    },
+    body,
+  });
+  assert.equal(authPost.status, 200);
+  assert.deepEqual(ran, ["desktop.overlay"]);
 });

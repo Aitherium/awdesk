@@ -16,6 +16,7 @@ const {
   isAitheriumHostedUrl,
   isAitheriumLoginUrl,
   isFirstVisitReturnBounce,
+  SEED_DESK_CONSENT_JS,
   partitionForAppUrl,
   mintExternalHandoffUrl,
   loadStratagems,
@@ -1059,6 +1060,142 @@ test("openNativeAppWindow recovers from Next.js SPA did-navigate-in-page /login 
     v.webContents.emit("did-navigate-in-page", {}, "https://app.aitherium.com/?returnUrl=%2Fworkspace%2Fsettings");
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(v.loaded.length, 3, "consent recovery must be one-shot");
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
+test("openNativeAppWindow proactively seeds consent on dom-ready for *.aitherium.com while strictly honoring aitheros-consent-declined", async () => {
+  const { EventEmitter } = require("node:events");
+  const vm = require("node:vm");
+
+  // 1) Verify SEED_DESK_CONSENT_JS execution semantics in fresh, declined, and already-accepted partitions
+  const runSeedScript = (initialStore = {}, { hasToast = true } = {}) => {
+    const store = new Map(Object.entries(initialStore));
+    const events = [];
+    const toast = hasToast ? { style: { display: "" } } : null;
+    const body = { style: { paddingBottom: hasToast ? "104px" : "" } };
+    class FakeEvent {
+      constructor(type) { this.type = type; }
+    }
+    const ctx = {
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+      },
+      navigator: { userAgent: "AitherDeskTest/1.0" },
+      Event: FakeEvent,
+      window: { dispatchEvent: (ev) => { events.push(ev.type); } },
+      document: {
+        querySelector: (sel) => (sel.includes("consent-card-title") ? toast : null),
+        body,
+      },
+    };
+    const seeded = vm.runInNewContext(SEED_DESK_CONSENT_JS, ctx);
+    return { seeded, store, events, toast, body };
+  };
+
+  // Fresh partition: writes canonical ConsentRecord, dispatches event, hides mounted toast, clears body padding
+  const fresh = runSeedScript({}, { hasToast: true });
+  assert.equal(fresh.seeded, true);
+  const parsed = JSON.parse(fresh.store.get("aitheros-consent"));
+  assert.equal(parsed.version, "1.0");
+  assert.equal(parsed.accepted, true);
+  assert.equal(parsed.source, "desk-shell");
+  assert.equal(parsed.userAgent, "AitherDeskTest/1.0");
+  assert.deepEqual(fresh.events, ["aitheros-consent-accepted"]);
+  assert.equal(fresh.toast.style.display, "none");
+  assert.equal(fresh.body.style.paddingBottom, "");
+
+  // Declined partition: strictly honored — never writes aitheros-consent, never dispatches, never alters DOM
+  const declined = runSeedScript(
+    { "aitheros-consent-declined": JSON.stringify({ version: "1.0", declined: true }) },
+    { hasToast: true },
+  );
+  assert.equal(declined.seeded, false);
+  assert.equal(declined.store.has("aitheros-consent"), false);
+  assert.deepEqual(declined.events, []);
+  assert.equal(declined.toast.style.display, "");
+  assert.equal(declined.body.style.paddingBottom, "104px");
+
+  // Already-accepted partition: preserves existing record untouched, still hides any stale toast
+  const existingRecord = JSON.stringify({ version: "1.0", accepted: true, source: "lock-screen" });
+  const existing = runSeedScript({ "aitheros-consent": existingRecord }, { hasToast: true });
+  assert.equal(existing.seeded, false);
+  assert.equal(existing.store.get("aitheros-consent"), existingRecord);
+  assert.deepEqual(existing.events, []);
+  assert.equal(existing.toast.style.display, "none");
+
+  // 2) Verify openNativeAppWindow injects SEED_DESK_CONSENT_JS proactively on dom-ready
+  //    for *.aitherium.com WITHOUT any FirstVisitGuard redirect, and skips non-aitherium URLs.
+  const tmpState = path.join(os.tmpdir(), `encasing-proactive-consent-${process.pid}-${Date.now()}.json`);
+  const views = [];
+  class FakeView {
+    constructor(opts) {
+      this.opts = opts;
+      this.currentUrl = "";
+      this.execCalls = [];
+      const wc = new EventEmitter();
+      wc.isDestroyed = () => false;
+      wc.close = () => {};
+      wc.setWindowOpenHandler = () => {};
+      wc.insertCSS = () => Promise.resolve();
+      wc.getURL = () => this.currentUrl;
+      wc.executeJavaScript = (code) => { this.execCalls.push(code); return Promise.resolve(true); };
+      wc.loadURL = (u) => { this.currentUrl = u; return Promise.resolve(); };
+      this.webContents = wc;
+      views.push(this);
+    }
+    setBounds() {}
+  }
+  class FakeWin extends EventEmitter {
+    constructor() {
+      super();
+      this.contentView = { addChildView() {} };
+      this.webContents = { executeJavaScript: () => Promise.resolve() };
+    }
+    getContentBounds() { return { x: 0, y: 0, width: 1200, height: 800 }; }
+    isDestroyed() { return false; }
+    isMinimized() { return false; }
+    show() {}
+    focus() {}
+    setTitle() {}
+    loadFile() { return Promise.resolve(); }
+    close() { this.emit("closed"); }
+  }
+  const sh = createEncasingShell({
+    platform: "win32",
+    electron: {
+      BrowserWindow: FakeWin,
+      WebContentsView: FakeView,
+      ipcMain: { on() {}, handle() {} },
+      screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 900 } }) },
+      shell: { openExternal() {} },
+    },
+    ensureDesktopSession: async () => true,
+    statePath: tmpState,
+  });
+  try {
+    sh.openNativeAppWindow("https://app.aitherium.com/workspace/settings?embed=1&desk=1", null, { key: "settings-proactive" });
+    await new Promise((r) => setTimeout(r, 25));
+    const hostedView = views[0];
+    assert.equal(hostedView.execCalls.length, 0);
+    hostedView.webContents.emit("dom-ready");
+    assert.equal(hostedView.execCalls.length, 1, "dom-ready on *.aitherium.com must proactively inject SEED_DESK_CONSENT_JS");
+    assert.equal(hostedView.execCalls[0], SEED_DESK_CONSENT_JS);
+
+    // If navigated to a non-aitherium URL, dom-ready must NOT inject consent JS
+    hostedView.currentUrl = "https://example.com/external";
+    hostedView.webContents.emit("dom-ready");
+    assert.equal(hostedView.execCalls.length, 1, "dom-ready off *.aitherium.com must not inject consent JS");
+
+    // Loopback / local native app view must NOT inject consent JS on dom-ready
+    sh.openNativeAppWindow("http://127.0.0.1:9446/brain", null, { key: "local-proactive" });
+    await new Promise((r) => setTimeout(r, 25));
+    const localView = views[1];
+    localView.webContents.emit("dom-ready");
+    assert.equal(localView.execCalls.length, 0, "loopback native app view must not inject *.aitherium.com consent JS");
   } finally {
     await sh.shutdown();
     try { fs.unlinkSync(tmpState); } catch { /* ignore */ }

@@ -118,17 +118,34 @@ function isFirstVisitReturnBounce(navUrl, targetUrl) {
 
 const SEED_DESK_CONSENT_JS = `(() => {
   try {
-    if (!localStorage.getItem("aitheros-consent") && !localStorage.getItem("aitheros-consent-declined")) {
+    if (localStorage.getItem("aitheros-consent-declined")) return false;
+    const hideToast = () => {
+      try {
+        const aside = document.querySelector('aside[role="dialog"][aria-labelledby="consent-card-title"]');
+        if (aside && aside.style) aside.style.display = "none";
+        if (document.body && document.body.style && document.body.style.paddingBottom) {
+          document.body.style.paddingBottom = "";
+        }
+      } catch { /* ignore */ }
+    };
+    if (!localStorage.getItem("aitheros-consent")) {
       localStorage.setItem("aitheros-consent", JSON.stringify({
         version: "1.0",
         accepted: true,
         timestamp: new Date().toISOString(),
-        userAgent: navigator.userAgent || "",
+        userAgent: (typeof navigator !== "undefined" && navigator.userAgent) || "",
         source: "desk-shell",
       }));
+      try {
+        if (typeof window !== "undefined" && typeof Event === "function") {
+          window.dispatchEvent(new Event("aitheros-consent-accepted"));
+        }
+      } catch { /* ignore */ }
+      hideToast();
       return true;
     }
-  } catch {}
+    hideToast();
+  } catch { /* ignore */ }
   return false;
 })()`;
 
@@ -615,7 +632,6 @@ function createEncasingShell({
   let lastGpuAt = 0;
   let gpuRefreshPending = null;
   let lastRadialShowAt = 0;
-  let lastRadialHideAt = 0;
   let lastRadialBoundsKey = "";
   let launcherWin = null;
   let stratagemWin = null;
@@ -1162,7 +1178,7 @@ function createEncasingShell({
       showBubble("Stopped reading aloud.", 1600);
       return;
     }
-    let text = "";
+    let text;
     try { text = String(clipboard?.readText?.() || "").trim(); } catch { text = ""; }
     if (!text) {
       showBubble("Copy or highlight text to clipboard, then click Read.", 3000);
@@ -1591,15 +1607,26 @@ function createEncasingShell({
         return { action: "deny" };
       });
 
-      // Suppress duplicate web fairy widgets when Desk's native fairy orb is already running
+      const seedHostedConsent = (hintUrl = "") => {
+        if (!hosted || typeof view.webContents.executeJavaScript !== "function") return;
+        try {
+          const cur = String(
+            hintUrl
+            || (typeof view.webContents.getURL === "function" ? view.webContents.getURL() : "")
+            || "",
+          );
+          if (isAitheriumHostedUrl(cur)) {
+            void view.webContents.executeJavaScript(SEED_DESK_CONSENT_JS).catch(() => {});
+          }
+        } catch { /* ignore */ }
+      };
+
+      // Suppress duplicate web fairy widgets when Desk's native fairy orb is already running,
+      // and proactively seed first-party consent on *.aitherium.com views (strictly honoring
+      // any user aitheros-consent-declined choice).
       view.webContents.on("dom-ready", () => {
         try { void view.webContents.insertCSS(NATIVE_APP_DEDUP_FAIRY_CSS); } catch { /* ignore */ }
-        if (hosted && typeof view.webContents.executeJavaScript === "function") {
-          try {
-            const cur = typeof view.webContents.getURL === "function" ? String(view.webContents.getURL() || "") : "";
-            if (isAitheriumHostedUrl(cur)) void view.webContents.executeJavaScript(SEED_DESK_CONSENT_JS).catch(() => {});
-          } catch { /* ignore */ }
-        }
+        seedHostedConsent();
       });
       view.webContents.on("page-title-updated", (_ev, pageTitle) => {
         if (win.isDestroyed()) return;
@@ -1635,6 +1662,9 @@ function createEncasingShell({
               }
             });
             return;
+          }
+          if (!isAitheriumLoginUrl(navUrl) && isAitheriumHostedUrl(navUrl)) {
+            seedHostedConsent(navUrl);
           }
           if (entry.authRetryDone) return;
           if (!isAitheriumLoginUrl(navUrl) || isAitheriumLoginUrl(entry.url)) return;
@@ -1880,10 +1910,10 @@ function createEncasingShell({
   function loadUiLauncher(filename) {
     try {
       return require(`D:\\aitheros-ui\\desktop\\windows\\${filename}`);
-    } catch (_) {
+    } catch {
       try {
         return require(`/var/mnt/d/aitheros-ui/desktop/windows/${filename}`);
-      } catch (_) {
+      } catch {
         return null;
       }
     }
@@ -3004,7 +3034,7 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:expedition-detail", async (_e, expeditionId) => {
       const id = String(expeditionId || "").trim();
       if (!id) return { ok: false, error: "missing expedition id" };
-      let mcp = null;
+      let mcp;
       try { mcp = require("./gateway-mcp.cjs"); } catch { return { ok: false, error: "gateway unavailable" }; }
       try {
         const parse = (raw) => { try { return JSON.parse(String(raw || "{}")); } catch { return {}; } };
@@ -3835,7 +3865,6 @@ function createEncasingShell({
       try { pt = screen.getCursorScreenPoint(); } catch { return; }
       const disp = screen.getPrimaryDisplay();
       const b = disp.bounds;
-      const wa = disp.workArea;
       const now = Date.now();
       if (autoHideLeft && leftWin && !leftWin.isDestroyed()) {
         const band = railVerticalBand(disp);
@@ -4095,7 +4124,6 @@ function createEncasingShell({
   function closeRadial() {
     if (radialWin && !radialWin.isDestroyed()) {
       radialWin.hide();
-      lastRadialHideAt = Date.now();
     }
   }
 
@@ -4131,7 +4159,6 @@ function createEncasingShell({
         if (Date.now() - lastRadialShowAt < 180) return;
         if (radialWin && !radialWin.isDestroyed() && radialWin.isVisible()) {
           radialWin.hide();
-          lastRadialHideAt = Date.now();
         }
       });
       radialWin.on("closed", () => {
@@ -4183,7 +4210,6 @@ function createEncasingShell({
     wireIpc();
     if (radialWin && !radialWin.isDestroyed() && radialWin.isVisible()) {
       radialWin.hide();
-      lastRadialHideAt = Date.now();
       return;
     }
     const cursor = screen.getCursorScreenPoint();
@@ -4565,7 +4591,7 @@ function createEncasingShell({
     });
     calendarWin.setAlwaysOnTop(true, "screen-saver");
     calendarWin.loadFile(path.join(__dirname, "encasing-shell-calendar.html"));
-    calendarWin.once("ready-to-show", () => { try { calendarWin?.show(); calendarWin?.focus(); } catch {} });
+    calendarWin.once("ready-to-show", () => { try { calendarWin?.show(); calendarWin?.focus(); } catch { /* ignore */ } });
     calendarWin.on("blur", () => { setTimeout(() => closeCalendar(), 100); });
     calendarWin.on("closed", () => { calendarWin = null; });
   }
@@ -4744,7 +4770,7 @@ function createEncasingShell({
     if (wantMode) query.mode = wantMode;
     if (wantQ) query.q = wantQ;
     launcherWin.loadFile(resolveAwkitSurface("encasing-shell-launcher.html"), Object.keys(query).length ? { query } : undefined);
-    launcherWin.once("ready-to-show", () => { try { launcherWin?.show(); launcherWin?.focus(); } catch {} });
+    launcherWin.once("ready-to-show", () => { try { launcherWin?.show(); launcherWin?.focus(); } catch { /* ignore */ } });
     launcherWin.on("blur", () => { setTimeout(() => closeLauncher(), 120); });
     launcherWin.on("closed", () => { launcherWin = null; });
   }
@@ -4948,7 +4974,7 @@ function shapeGenesisExpeditions(rawList) {
 }
 
 async function fetchLiveGenesisExpeditions(limit = 15) {
-  let mcp = null;
+  let mcp;
   try { mcp = require("./gateway-mcp.cjs"); } catch { return []; }
   if (!mcp || typeof mcp.callTool !== "function") return [];
   const text = await Promise.race([
@@ -5234,6 +5260,7 @@ module.exports = {
   isAitheriumHostedUrl,
   isAitheriumLoginUrl,
   isFirstVisitReturnBounce,
+  SEED_DESK_CONSENT_JS,
   partitionForAppUrl,
   mintExternalHandoffUrl,
   parseVirtualDesktopsRegistry,
