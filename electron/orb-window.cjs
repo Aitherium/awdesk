@@ -4607,6 +4607,13 @@ function currentQuietReason(nowMs = Date.now()) {
 /** The orb badge: the cards that need the owner. With none, the answers left to read.
  *  `label` is the ONE visible count's name (owner 2026-11-22: "each number must say
  *  what it counts"); every other number is behind the hover/ring, never a raw badge. */
+function currentQuietReason(nowMs = Date.now()) {
+  const muted = Number(state.muteUntil) > nowMs ? "nudges muted from the fairy's menu" : "";
+  return !state.visible
+    ? "the fairy is hidden"
+    : (stoodDownForAvatar ? "the body is carrying the cards" : muted || String(hookValue("quiet") || ""));
+}
+
 function badgeView(counts = currentCounts()) {
   if (counts.needYou > 0) {
     const q = currentQuietReason();

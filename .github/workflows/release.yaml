@@ -30,6 +30,22 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v6
+
+      - name: Check out canonical desktop/windows UI from Aitherium/aitheros-ui
+        uses: actions/checkout@v6
+        with:
+          repository: Aitherium/aitheros-ui
+          ref: main
+          path: .aitheros-ui
+          sparse-checkout: desktop/windows
+
+      - name: Sync canonical desktop/windows parity files
+        shell: bash
+        run: |
+          for f in encasing-shell-mesh.html encasing-shell-winfx.html window-fx-win.cjs; do
+            cp -f ".aitheros-ui/desktop/windows/$f" "electron/$f"
+          done
+          rm -rf .aitheros-ui
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -74,6 +90,22 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v6
+
+      - name: Check out canonical desktop/windows UI from Aitherium/aitheros-ui
+        uses: actions/checkout@v6
+        with:
+          repository: Aitherium/aitheros-ui
+          ref: main
+          path: .aitheros-ui
+          sparse-checkout: desktop/windows
+
+      - name: Sync canonical desktop/windows parity files
+        shell: bash
+        run: |
+          for f in encasing-shell-mesh.html encasing-shell-winfx.html window-fx-win.cjs; do
+            cp -f ".aitheros-ui/desktop/windows/$f" "electron/$f"
+          done
+          rm -rf .aitheros-ui
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -142,6 +174,22 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v6
+
+      - name: Check out canonical desktop/windows UI from Aitherium/aitheros-ui
+        uses: actions/checkout@v6
+        with:
+          repository: Aitherium/aitheros-ui
+          ref: main
+          path: .aitheros-ui
+          sparse-checkout: desktop/windows
+
+      - name: Sync canonical desktop/windows parity files
+        shell: bash
+        run: |
+          for f in encasing-shell-mesh.html encasing-shell-winfx.html window-fx-win.cjs; do
+            cp -f ".aitheros-ui/desktop/windows/$f" "electron/$f"
+          done
+          rm -rf .aitheros-ui
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
