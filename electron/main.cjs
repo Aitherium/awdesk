@@ -1537,8 +1537,26 @@ function createWindow() {
     dockedCssKey = null;
     if (avatarDock) void applyDockedCss();
   });
+  let rendererCrashTimes = [];
   avatarWindow.webContents.on("render-process-gone", (_event, details) => {
     debugLog("RENDERER PROCESS GONE", details.reason, details.exitCode);
+    if (!avatarWindow || avatarWindow.isDestroyed()) return;
+    // Never leave an opaque white Chromium "Aw, Snap!" brick over the desktop.
+    try { avatarWindow.hide(); } catch { /* ignore */ }
+    if (details.reason === "clean-exit" || app.isQuitting) return;
+    const now = Date.now();
+    rendererCrashTimes = rendererCrashTimes.filter((t) => now - t < 120_000);
+    rendererCrashTimes.push(now);
+    if (rendererCrashTimes.length <= 3) {
+      setTimeout(() => {
+        if (avatarWindow && !avatarWindow.isDestroyed()) {
+          debugLog("RENDERER AUTO-RELOAD", rendererCrashTimes.length);
+          avatarWindow.loadURL(avatarRendererUrl()).catch(() => {});
+        }
+      }, 1200 * rendererCrashTimes.length);
+    } else {
+      debugLog("RENDERER CRASH LOOP — keeping avatar window hidden");
+    }
   });
   // Electron 39's console-message event passes ONE object, not five positional args —
   // the five-arg form still fires (nothing breaks) but logs a deprecation warning on

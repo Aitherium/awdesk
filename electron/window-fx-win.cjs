@@ -147,6 +147,9 @@ function startWinFxOverlay() {
     const fs = require("fs");
     const awkitWinFx = path.join(__dirname, "..", "vendor", "awkit-shell", "surfaces", "encasing-shell-winfx.html");
     fxWin.loadFile(fs.existsSync(awkitWinFx) ? awkitWinFx : path.join(__dirname, "encasing-shell-winfx.html"));
+    fxWin.webContents.on("render-process-gone", () => {
+      try { if (fxWin && !fxWin.isDestroyed()) fxWin.hide(); } catch { /* ignore */ }
+    });
     fxWin.on("closed", () => { fxWin = null; });
 
     const b64 = Buffer.from(buildPsHookScript(process.pid), "utf16le").toString("base64");
