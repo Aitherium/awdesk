@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld("aitherOrb", {
   swarmHit: (inside) => ipcRenderer.invoke("desk:swarm-hit", Boolean(inside)),
   // A CLICK on an agent's fairy opens that agent's newest card (never the empty chat).
   openCard: (id, agent) => ipcRenderer.invoke("desk:orb-open-card", String(id || ""), String(agent || "")),
+  openCopilot: (prefill) => ipcRenderer.invoke("desk:orb-open-copilot", String(prefill || "")),
   // A card or panel is open over the fairy: hover tooltips stand down ({open}).
   onPanel: (fn) => on("orb:panel", fn),
   // Click a companion fairy: a chat with that agent.

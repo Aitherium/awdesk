@@ -122,10 +122,12 @@ function installAwcopilotShim(deskSessionBridge, harnessTokenBridge) {
 }
 
 // Electron's partial MV3 extension runtime omits chrome.identity; install synchronously before sidepanel.html executes.
+// Note: contextBridge.executeInMainWorld uses structured clone for args, so never pass functions in args —
+// installAwcopilotShim reads window.aitherShell.deskSession / harnessToken (already exposed synchronously above).
 let installedSync = false;
 if (typeof contextBridge.executeInMainWorld === "function") {
   try {
-    contextBridge.executeInMainWorld({ func: installAwcopilotShim, args: [fetchDeskSession, fetchHarnessToken] });
+    contextBridge.executeInMainWorld({ func: installAwcopilotShim, args: [] });
     installedSync = true;
   } catch { /* fallback below */ }
 }

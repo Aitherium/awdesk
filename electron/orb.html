@@ -2684,6 +2684,7 @@
             <button id="b-ring" class="icon-btn" type="button" title="Open Fairy Ring (hold Alt+Space)">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.7" fill="currentColor" stroke="none"/></svg>
             </button>
+            <button id="b-copilot" class="icon-btn" type="button" title="Continue in awcopilot drawer">Copilot ↗</button>
             <button id="b-launch" class="icon-btn" type="button" title="Open Alt+Space command launcher">Alt+Space</button>
             <button id="s-pin" type="button" title="Pin this card open (Alt+P); drag top bar to dock">Pin</button>
             <button id="close" type="button" title="Close (Esc)">&#10005;</button>
@@ -2762,7 +2763,14 @@
     const voiceKbd = document.getElementById("voice-kbd");
     const bOrb = document.getElementById("b-fairy-orb");
     const bRing = document.getElementById("b-ring");
+    const bCopilot = document.getElementById("b-copilot");
     const bLaunch = document.getElementById("b-launch");
+    if (bCopilot) {
+      bCopilot.addEventListener("click", () => {
+        const draft = String(q && q.value || "").trim();
+        if (api.openCopilot) void api.openCopilot(draft);
+      });
+    }
     const bSub = document.getElementById("b-sub");
     const fairyStripWrap = document.getElementById("fairy-strip-wrap");
     const fairyStrip = document.getElementById("fairy-strip");
@@ -2900,9 +2908,16 @@
       else if (selectedFairy && target && target.agent !== "aither") bSub.textContent = target.state && target.state !== "idle" ? target.state : "fairy target";
       else bSub.textContent = "";
     }
+    function isBackgroundRunNoise(c) {
+      if (!c || typeof c !== "object") return false;
+      if (c.cardId || Number(c.count) > 0) return false;
+      if (selectedFairy && (c.agent || "") === selectedFairy) return false;
+      const raw = `${c.label || ""} ${c.agent || ""} ${c.title || ""}`;
+      return /\[awrise:|atlas:task_|^run_[a-f0-9]/i.test(raw);
+    }
     function renderFairies() {
       const crew = (Array.isArray(companionFairies) ? companionFairies : [])
-        .filter((c) => c && c.agent && c.agent !== "more" && c.kind !== "more");
+        .filter((c) => c && c.agent && c.agent !== "more" && c.kind !== "more" && !isBackgroundRunNoise(c));
       const prevScroll = fairyStrip.scrollLeft || 0;
       fairyStrip.textContent = "";
       if (!crew.length) {

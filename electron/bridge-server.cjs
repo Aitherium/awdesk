@@ -170,6 +170,290 @@ function bearerOk(request, token) {
   return given.length === want.length && nodeCrypto.timingSafeEqual(given, want);
 }
 
+function defaultDeskGatePolicy() {
+  return {
+    enabled: false,
+    require_decision_card: true,
+    allowed_peers: [],
+    allowed_commands: [],
+  };
+}
+
+function resolveDeskGatePath({ deskGatePath = undefined, env = process.env, home = os.homedir() } = {}) {
+  if (deskGatePath !== undefined && deskGatePath !== null) {
+    return String(deskGatePath);
+  }
+  const fromEnv = env && env.AWDESK_GATE_PATH != null ? String(env.AWDESK_GATE_PATH).trim() : "";
+  if (fromEnv) return fromEnv;
+  return path.join(home, ".aither", "desk_gate.yaml");
+}
+
+function stripYamlComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inSingle) {
+      if (ch === "'") {
+        if (line[i + 1] === "'") {
+          i += 1;
+        } else {
+          inSingle = false;
+        }
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+      return { text: line.slice(0, i), ok: true };
+    }
+  }
+  if (inSingle || inDouble) return { text: "", ok: false };
+  return { text: line, ok: true };
+}
+
+function unquoteYamlScalar(raw) {
+  const s = raw.trim();
+  if (s === "") return { ok: true, value: "", quoted: false };
+  if (s.startsWith("'")) {
+    if (s.length < 2 || !s.endsWith("'")) return { ok: false };
+    let out = "";
+    for (let i = 1; i < s.length - 1; i += 1) {
+      if (s[i] === "'") {
+        if (s[i + 1] === "'") {
+          out += "'";
+          i += 1;
+        } else {
+          return { ok: false };
+        }
+      } else {
+        out += s[i];
+      }
+    }
+    return { ok: true, value: out, quoted: true };
+  }
+  if (s.startsWith('"')) {
+    if (s.length < 2 || !s.endsWith('"')) return { ok: false };
+    try {
+      const parsed = JSON.parse(s);
+      if (typeof parsed !== "string") return { ok: false };
+      return { ok: true, value: parsed, quoted: true };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, value: s, quoted: false };
+}
+
+function parseYamlScalarValue(raw) {
+  const uq = unquoteYamlScalar(raw);
+  if (!uq.ok) return { ok: false };
+  if (uq.quoted) return { ok: true, value: uq.value };
+  const s = uq.value;
+  if (s === "" || s === "null" || s === "Null" || s === "NULL" || s === "~") {
+    return { ok: true, value: null };
+  }
+  if (/^(?:true|True|TRUE)$/.test(s)) return { ok: true, value: true };
+  if (/^(?:false|False|FALSE)$/.test(s)) return { ok: true, value: false };
+  return { ok: true, value: s };
+}
+
+function parseYamlFlowList(raw) {
+  const s = raw.trim();
+  if (!s.startsWith("[") || !s.endsWith("]")) return { ok: false };
+  const inner = s.slice(1, -1).trim();
+  if (inner === "") return { ok: true, value: [] };
+  const items = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (inSingle) {
+      current += ch;
+      if (ch === "'") {
+        if (inner[i + 1] === "'") {
+          current += inner[i + 1];
+          i += 1;
+        } else {
+          inSingle = false;
+        }
+      }
+      continue;
+    }
+    if (inDouble) {
+      current += ch;
+      if (ch === "\\") {
+        if (i + 1 < inner.length) {
+          current += inner[i + 1];
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      current += ch;
+    } else if (ch === '"') {
+      inDouble = true;
+      current += ch;
+    } else if (ch === "[" || ch === "]") {
+      return { ok: false };
+    } else if (ch === ",") {
+      const uq = unquoteYamlScalar(current);
+      if (!uq.ok || (!uq.quoted && uq.value === "")) return { ok: false };
+      if (uq.value.trim()) items.push(uq.value.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (inSingle || inDouble) return { ok: false };
+  const uq = unquoteYamlScalar(current);
+  if (!uq.ok || (!uq.quoted && uq.value === "")) return { ok: false };
+  if (uq.value.trim()) items.push(uq.value.trim());
+  return { ok: true, value: items };
+}
+
+function parseDeskGateYaml(raw) {
+  const lines = raw.split(/\r?\n/);
+  const result = {};
+  let currentListKey = null;
+  let seenMapping = false;
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const stripped = stripYamlComment(lines[idx]);
+    if (!stripped.ok) return null;
+    const rawLine = stripped.text;
+    if (!rawLine.trim()) continue;
+    const trimmed = rawLine.trim();
+    if (trimmed === "---" || trimmed === "...") {
+      currentListKey = null;
+      continue;
+    }
+
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (trimmed === "-" || trimmed.startsWith("- ")) {
+      if (!currentListKey) return null;
+      const itemRaw = trimmed === "-" ? "" : trimmed.slice(2).trim();
+      if (!itemRaw) return null;
+      if (itemRaw.startsWith("[") || itemRaw.startsWith("{")) return null;
+      const uq = unquoteYamlScalar(itemRaw);
+      if (!uq.ok) return null;
+      const val = uq.value.trim();
+      if (val) result[currentListKey].push(val);
+      continue;
+    }
+
+    if (indent > 0) return null;
+
+    const match = /^([A-Za-z0-9_.-]+)\s*:(?:\s+(.*)|\s*)$/.exec(trimmed);
+    if (!match) return null;
+
+    seenMapping = true;
+    const key = match[1];
+    const rest = (match[2] ?? "").trim();
+
+    if (rest === "") {
+      result[key] = [];
+      currentListKey = key;
+      continue;
+    }
+
+    currentListKey = null;
+    if (rest.startsWith("[")) {
+      const flow = parseYamlFlowList(rest);
+      if (!flow.ok) return null;
+      result[key] = flow.value;
+    } else if (rest.startsWith("{")) {
+      return null;
+    } else {
+      const scalar = parseYamlScalarValue(rest);
+      if (!scalar.ok) return null;
+      result[key] = scalar.value;
+    }
+  }
+
+  return seenMapping ? result : null;
+}
+
+function normalizeDeskGatePolicy(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return defaultDeskGatePolicy();
+  }
+  if (obj.allowed_peers !== undefined && obj.allowed_peers !== null && !Array.isArray(obj.allowed_peers)) {
+    return defaultDeskGatePolicy();
+  }
+  if (obj.allowed_commands !== undefined && obj.allowed_commands !== null && !Array.isArray(obj.allowed_commands)) {
+    return defaultDeskGatePolicy();
+  }
+  return {
+    enabled: obj.enabled === true,
+    require_decision_card: obj.require_decision_card !== false,
+    allowed_peers: Array.isArray(obj.allowed_peers)
+      ? obj.allowed_peers.map((p) => String(p).trim()).filter(Boolean)
+      : [],
+    allowed_commands: Array.isArray(obj.allowed_commands)
+      ? obj.allowed_commands.map((c) => String(c).trim()).filter(Boolean)
+      : [],
+  };
+}
+
+function readDeskGatePolicy(gatePath = undefined, { env = process.env, home = os.homedir() } = {}) {
+  const resolved = gatePath === undefined
+    ? resolveDeskGatePath({ env, home })
+    : (gatePath == null ? "" : String(gatePath));
+  if (!resolved.trim()) return defaultDeskGatePolicy();
+  let raw;
+  try {
+    raw = fs.readFileSync(resolved, "utf8");
+  } catch {
+    return defaultDeskGatePolicy();
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return defaultDeskGatePolicy();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      return normalizeDeskGatePolicy(JSON.parse(trimmed));
+    } catch {
+      return defaultDeskGatePolicy();
+    }
+  }
+  const parsed = parseDeskGateYaml(raw);
+  if (!parsed) return defaultDeskGatePolicy();
+  return normalizeDeskGatePolicy(parsed);
+}
+
+function globToRegExp(pattern) {
+  const escaped = String(pattern).replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const regexBody = escaped.replace(/\*/g, ".*").replace(/\?/g, ".");
+  return new RegExp(`^${regexBody}$`);
+}
+
+function matchesAnyGlob(value, patterns) {
+  for (const pat of patterns) {
+    if (globToRegExp(pat).test(value)) return true;
+  }
+  return false;
+}
+
 // Fails CLOSED: no configured token means no mutation, not open mutation.
 function denyUnlessBearer(request, response, token) {
   if (bearerOk(request, token)) return false;
@@ -417,6 +701,9 @@ function createBridgeServer({
   // local page or process answering here could feed an agent forged page content.
   chromeBridge = null,
   commandsHandler = null,
+  deskGatePath = undefined,
+  grantVerifier = null,
+  forceDeskGate = false,
   assistHandler = null,
   assistAuth = null,
   // The voice gate (voice-gate.cjs). POST /voice/heard {text, mode?} runs the
@@ -448,6 +735,7 @@ function createBridgeServer({
   env = process.env,
 }) {
   const token = bridgeToken === undefined ? readBridgeToken() : bridgeToken;
+  const resolvedGatePath = resolveDeskGatePath({ deskGatePath, env });
   let lastStateEvent = null;
 
   const wslInterfaces = (() => {
@@ -826,22 +1114,122 @@ function createBridgeServer({
         response.end();
         return;
       }
-      Promise.resolve()
-        .then(() => (isRun ? readJsonBody(request) : null))
-        .then((body) => (isRun
-          ? commandsHandler.run(String(body?.id || ""), body?.arg == null ? undefined : String(body.arg))
-          : { ok: true, commands: commandsHandler.list() }))
-        .then((result) => {
+      if (!isRun) {
+        Promise.resolve()
+          .then(() => ({ ok: true, commands: commandsHandler.list() }))
+          .then((result) => {
+            if (response.headersSent) return;
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify(result ?? { ok: true }));
+          })
+          .catch((error) => {
+            if (response.headersSent) return;
+            response.writeHead(500, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+          });
+        return;
+      }
+
+      const hasPeerHeader = Object.prototype.hasOwnProperty.call(request.headers, "x-a2a-peer");
+      const hasGrantHeader = Object.prototype.hasOwnProperty.call(request.headers, "x-a2a-grant");
+      const isRemoteGated = forceDeskGate === true || hasPeerHeader || hasGrantHeader;
+
+      void (async () => {
+        let body;
+        try {
+          body = await readJsonBody(request);
+        } catch (error) {
+          if (response.headersSent) return;
+          if (error?.code === "BODY_TOO_LARGE") {
+            response.writeHead(413, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: false, error: "Request body too large" }));
+          } else if (error?.code === "INVALID_JSON") {
+            response.writeHead(400, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: false, error: "Invalid JSON" }));
+          } else {
+            response.writeHead(500, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+          }
+          return;
+        }
+
+        const commandId = String(body?.id || "").trim();
+
+        if (isRemoteGated) {
+          const rawPeer = Array.isArray(request.headers["x-a2a-peer"])
+            ? request.headers["x-a2a-peer"][0]
+            : request.headers["x-a2a-peer"];
+          const rawGrant = Array.isArray(request.headers["x-a2a-grant"])
+            ? request.headers["x-a2a-grant"][0]
+            : request.headers["x-a2a-grant"];
+          const peer = String(rawPeer || "").trim();
+          const grant = String(rawGrant || "").trim();
+
+          const denied = (requiresCard, error) => {
+            if (response.headersSent) return;
+            response.writeHead(403, { "content-type": "application/json" });
+            response.end(JSON.stringify({
+              ok: false,
+              allowed: false,
+              requires_card: Boolean(requiresCard),
+              peer_id: peer,
+              command_id: commandId,
+              error,
+            }));
+          };
+
+          const policy = readDeskGatePolicy(resolvedGatePath);
+          if (policy.enabled !== true) {
+            denied(false, "remote desktop gate is off (run `adk desk gate on` to allow)");
+            return;
+          }
+          if (peer === "") {
+            denied(false, "missing X-A2A-Peer on remote desktop request");
+            return;
+          }
+          if (policy.allowed_peers.length > 0 && !policy.allowed_peers.includes(peer)) {
+            denied(false, `peer '${peer}' is not in allowed_peers`);
+            return;
+          }
+          if (policy.allowed_commands.length > 0 && !matchesAnyGlob(commandId, policy.allowed_commands)) {
+            denied(false, `command '${commandId}' is not permitted by allowed_commands`);
+            return;
+          }
+          if (policy.require_decision_card !== false) {
+            if (grant === "") {
+              denied(true, "Decision Card approval required (missing X-A2A-Grant)");
+              return;
+            }
+            if (typeof grantVerifier === "function") {
+              let ok;
+              try {
+                ok = (await grantVerifier(grant, { peer, commandId, request })) === true;
+              } catch {
+                ok = false;
+              }
+              if (!ok) {
+                denied(true, "Decision Card approval rejected (invalid or expired X-A2A-Grant)");
+                return;
+              }
+            }
+          }
+        }
+
+        try {
+          const result = await commandsHandler.run(
+            String(body?.id || ""),
+            body?.arg == null ? undefined : String(body.arg),
+          );
           if (response.headersSent) return;
           const refused = result && result.ok === false;
           response.writeHead(refused ? 404 : 200, { "content-type": "application/json" });
           response.end(JSON.stringify(result ?? { ok: true }));
-        })
-        .catch((error) => {
+        } catch (error) {
           if (response.headersSent) return;
           response.writeHead(500, { "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
-        });
+        }
+      })();
       return;
     }
 
@@ -1560,6 +1948,9 @@ module.exports = {
   isPrivateIpv4,
   parseIpv4,
   readBridgeToken,
+  readDeskGatePolicy,
+  resolveDeskGatePath,
+  matchesAnyGlob,
   remoteAllowedForInterface,
   decisionsReadOriginAllowed,
   deskOriginAllowed,

@@ -162,6 +162,8 @@ let pinDockTimer = null;
 let ringOpen = false;
 let ringReturn = null;
 let ringOpener = null;
+let beforeOpenBubbleHook = null;
+let openCopilotHook = null;
 let extraRunner = null;
 let fgContent = null;
 let fgProbeImpl = null;
@@ -2474,6 +2476,9 @@ function syncBubble() {
 
 function openBubble({ focus = false } = {}) {
   if (isOrbDisabled()) return { ok: false, visible: false, disabled: true };
+  if (typeof beforeOpenBubbleHook === "function") {
+    try { beforeOpenBubbleHook(); } catch { /* ignore */ }
+  }
   showOrb();
   // ONE surface (owner 2026-11-20): while the body is up it carries the cards, so no
   // floating ask panel may pop where the fairy used to rest. (showOrb already refuses
@@ -7041,6 +7046,13 @@ function handlers() {
     "desk:menu-hover": guard((_sender, inside) => menuPointer(inside)),
     // A CLICK on a companion (or on one under the fairy's own disc): its newest card.
     "desk:orb-open-card": guard((_sender, id, agent) => openFairyCard(id, agent)),
+    "desk:orb-open-copilot": guard((_sender, prefill) => {
+      closeBubble();
+      if (typeof openCopilotHook === "function") {
+        try { openCopilotHook(String(prefill || "").trim()); } catch { /* ignore */ }
+      }
+      return { ok: true };
+    }),
     // The swarm is click-through except the companion under the pointer.
     // Click a companion: open a chat with that agent.
     "desk:orb-chat-agent": guard((_sender, agent) => chatWithAgent(agent)),
@@ -7624,6 +7636,8 @@ module.exports = {
   flashNudge,
   setReservedBox,
   setDockWindow,
+  setBeforeOpenBubble: (fn) => { beforeOpenBubbleHook = typeof fn === "function" ? fn : null; },
+  setOpenCopilot: (fn) => { openCopilotHook = typeof fn === "function" ? fn : null; },
   __dock: () => ({ windowId: dockWindowId, attached: Boolean(attach && attach.auto) }),
   __homeFlight: () => homeFlight,
   __reservedBox: () => reservedBox,

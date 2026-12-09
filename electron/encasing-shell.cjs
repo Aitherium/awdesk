@@ -536,6 +536,56 @@ function detectAudioFormat(buf, declaredFormat = "") {
   return "wav";
 }
 
+function normalizeLayoutMode(raw) {
+  const mode = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (mode === "zen" || mode === "minimal") return "zen";
+  if (mode === "command" || mode === "desktop") return "command";
+  return "";
+}
+
+function clampWindowRectToWorkArea({
+  workArea,
+  desiredWidth = 420,
+  desiredHeight = 680,
+  topReserved = 0,
+  minWidth = 240,
+  minHeight = 240,
+  align = "center",
+  margin = 12,
+  bottomMargin = 24,
+} = {}) {
+  const wa = workArea && typeof workArea === "object"
+    ? workArea
+    : { x: 0, y: 0, width: 1600, height: 960 };
+  const waX = Number.isFinite(Number(wa.x)) ? Number(wa.x) : 0;
+  const waY = Number.isFinite(Number(wa.y)) ? Number(wa.y) : 0;
+  const waW = Math.max(260, Number(wa.width) || 1600);
+  const waH = Math.max(260, Number(wa.height) || 960);
+  const topRes = Math.max(0, Number(topReserved) || 0);
+
+  const maxW = Math.max(240, waW - margin * 2);
+  const w = Math.min(Math.max(Math.min(minWidth, maxW), Number(desiredWidth) || minWidth), maxW);
+
+  const maxH = Math.max(240, waH - topRes - 24);
+  const h = Math.min(Math.max(Math.min(minHeight, maxH), Number(desiredHeight) || minHeight), maxH);
+
+  const minX = waX + margin;
+  const maxX = Math.max(minX, waX + waW - w - margin);
+  const rawX = align === "bottom-right"
+    ? (waX + waW - w - 24)
+    : Math.round(waX + (waW - w) / 2);
+  const x = Math.max(minX, Math.min(maxX, rawX));
+
+  const minY = waY + topRes;
+  const maxY = Math.max(minY, waY + waH - h - 12);
+  const rawY = align === "bottom-right"
+    ? (waY + waH - h - bottomMargin)
+    : Math.round(waY + topRes + (waH - topRes - h) / 2);
+  const y = Math.max(minY, Math.min(maxY, rawY));
+
+  return { x, y, width: w, height: h };
+}
+
 function isLinuxZenLayout(cfg) {
   if (!cfg || typeof cfg !== "object") return false;
   const mode = typeof cfg.layout_mode === "string" ? cfg.layout_mode.trim().toLowerCase() : "";
@@ -574,6 +624,7 @@ function createEncasingShell({
   onStateChange = () => {},
   onThemeChange = null,
   onReadContext = null,
+  onBeforeShowBubble = null,
   switchVirtualDesktop = null,
   newVirtualDesktop = null,
   getRecordingState = () => ({ recording: false, active: false, state: "idle" }),
@@ -591,6 +642,7 @@ function createEncasingShell({
   winAppBar = null,
   linuxAdapter = null,
   platform = process.platform,
+  homeDir = os.homedir(),
   statePath = path.join(os.homedir(), ".aither", "encasing-shell-state.json"),
   themePath = path.join(os.homedir(), ".aither", "darkglass-theme.json"),
   liveThemePath = path.join(os.homedir(), ".config", "awnix", "theme", "darkglass-live.json"),
@@ -646,6 +698,13 @@ function createEncasingShell({
   let dictateWin = null;
   let qwertyWin = null;
   let bubbleWin = null;
+  let osdWin = null;
+  let osdTimer = null;
+  let bubbleCardId = "";
+  let bubbleCardShownAt = 0;
+  let bubbleCardMisses = 0;
+  let bubblePersistent = false;
+  let bubbleReconcileTimer = null;
   let readAloudProc = null;
   let leftMinimized = false;
   let autoHideLeft = false;
@@ -658,6 +717,17 @@ function createEncasingShell({
   let hoverTimer = null;
   let active = false;
   let ipcWired = false;
+  let layoutMode = "command";
+  let pinPaused = false;
+  let preZenShellState = null;
+  const pinSettleTimers = new Set();
+  let layoutTransitionQueue = Promise.resolve();
+
+  function runLayoutTransition(fn) {
+    const next = layoutTransitionQueue.then(() => fn(), () => fn());
+    layoutTransitionQueue = next.catch(() => {});
+    return next;
+  }
 
   function loadSavedShellState() {
     try {
@@ -666,26 +736,31 @@ function createEncasingShell({
         if (parsed && typeof parsed === "object") return parsed;
       }
     } catch { /* ignore */ }
-    return { active: false, rightOpen: false, hotbarOpen: false, autoHideLeft: false, leftOverlay: false, autoHideRight: false };
+    return { active: false, rightOpen: false, hotbarOpen: false, autoHideLeft: false, leftOverlay: false, autoHideRight: false, layout_mode: "command" };
   }
 
   function saveShellState() {
     try {
       fs.mkdirSync(path.dirname(statePath), { recursive: true });
-      fs.writeFileSync(statePath, JSON.stringify({
+      const doc = {
         active: Boolean(active),
         rightOpen: Boolean(rightWin && !rightWin.isDestroyed()),
         hotbarOpen: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
         autoHideLeft: Boolean(autoHideLeft),
         leftOverlay: Boolean(leftOverlay),
         autoHideRight: Boolean(autoHideRight),
-      }, null, 2), "utf8");
+        layout_mode: layoutMode,
+      };
+      if (layoutMode === "zen" && preZenShellState) {
+        doc.preZen = preZenShellState;
+      }
+      fs.writeFileSync(statePath, JSON.stringify(doc, null, 2), "utf8");
     } catch { /* ignore */ }
   }
 
   function getState() {
     return {
-      active: Boolean(active || (leftWin && !leftWin.isDestroyed())),
+      active: Boolean(active || (leftWin && !leftWin.isDestroyed()) || (topWin && !topWin.isDestroyed())),
       topBarOpen: Boolean(topWin && !topWin.isDestroyed()),
       winStripOpen: Boolean(winStripWin && !winStripWin.isDestroyed()),
       leftOpen: Boolean(leftWin && !leftWin.isDestroyed()),
@@ -695,6 +770,9 @@ function createEncasingShell({
       leftOverlay: Boolean(leftOverlay),
       leftMode: leftOverlay ? "overlay" : "push",
       autoHideRight: Boolean(autoHideRight),
+      layoutMode,
+      layout_mode: layoutMode,
+      zen: layoutMode === "zen",
       platform: process.platform,
       appBarSupported: Boolean(appBar.isSupported()),
     };
@@ -704,9 +782,11 @@ function createEncasingShell({
     saveShellState();
     const st = getState();
     try { onStateChange(st); } catch { /* ignore */ }
-    try {
-      if (leftWin && !leftWin.isDestroyed()) leftWin.webContents.send("aither-shell:shell-state", st);
-    } catch { /* ignore */ }
+    for (const w of [leftWin, topWin, gargbotWin]) {
+      try {
+        if (w && !w.isDestroyed()) w.webContents.send("aither-shell:shell-state", st);
+      } catch { /* ignore */ }
+    }
   }
   const inputCtrl = createInputController({
     clipboard,
@@ -1175,17 +1255,17 @@ function createEncasingShell({
 
   async function toggleReadAloud() {
     if (stopReadAloud()) {
-      showBubble("Stopped reading aloud.", 1600);
+      showOsd("Stopped reading aloud.", 1500, { source: "read-aloud" });
       return;
     }
     let text;
     try { text = String(clipboard?.readText?.() || "").trim(); } catch { text = ""; }
     if (!text) {
-      showBubble("Copy or highlight text to clipboard, then click Read.", 3000);
+      showOsd("Copy or highlight text first, then click Read.", 2400, { source: "read-aloud" });
       return;
     }
     const clean = text.replace(/\s+/g, " ").slice(0, 2400);
-    showBubble("Reading aloud via Chatterbox… (click Read again to stop)", 2400);
+    showOsd("Reading aloud via Chatterbox…", 2200, { sub: "Click Read again to stop", source: "read-aloud" });
     const synth = await voiceSynth.synthesizeVoice(clean, {
       voice: "chatterbox:aither",
       timeoutMs: 35_000,
@@ -1201,7 +1281,7 @@ function createEncasingShell({
   }
 
   function broadcastTheme(palette) {
-    for (const w of [topWin, winStripWin, leftWin, rightWin, hotbarWin, gargbotWin, calendarWin, launcherWin, stratagemWin, expeditionWin, bubbleWin]) {
+    for (const w of [topWin, winStripWin, leftWin, rightWin, hotbarWin, gargbotWin, missionCtrlWin, calendarWin, launcherWin, stratagemWin, expeditionWin, bubbleWin]) {
       try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:theme", palette); } catch { /* ignore */ }
     }
     if (typeof onThemeChange === "function") {
@@ -1509,6 +1589,21 @@ function createEncasingShell({
     return task;
   }
 
+  function activeTopReservedPx(disp) {
+    const wa = disp?.workArea || disp?.bounds || { x: 0, y: 0, width: 1600, height: 960 };
+    const bounds = disp?.bounds || wa;
+    let reserved = 0;
+    if (topWin && !topWin.isDestroyed() && (!topWin.isVisible || topWin.isVisible())) {
+      const topEnd = bounds.y + TOPBAR_HEIGHT;
+      if (wa.y < topEnd) reserved = Math.max(reserved, topEnd - wa.y);
+    }
+    if (winStripWin && !winStripWin.isDestroyed() && (!winStripWin.isVisible || winStripWin.isVisible())) {
+      const stripEnd = bounds.y + TOPBAR_HEIGHT + WINSTRIP_HEIGHT;
+      if (wa.y < stripEnd) reserved = Math.max(reserved, stripEnd - wa.y);
+    }
+    return Math.max(0, reserved);
+  }
+
   function openNativeAppWindow(url, matchRe = null, { width = 1280, height = 840, title = "", key = "" } = {}) {
     const targetUrl = withEmbedParam(url);
     const hosted = isAitheriumHostedUrl(targetUrl);
@@ -1550,13 +1645,20 @@ function createEncasingShell({
       wireIpc();
       const disp = screen.getPrimaryDisplay();
       const wa = disp.workArea || disp.bounds || { x: 0, y: 0, width: 1600, height: 960 };
-      const w = Math.min(Math.max(820, width), Math.max(820, wa.width - 40));
-      const h = Math.min(Math.max(560, height), Math.max(560, wa.height - 40));
-      const x = Math.round(wa.x + (wa.width - w) / 2);
-      const y = Math.round(wa.y + (wa.height - h) / 2);
+      const topReserved = activeTopReservedPx(disp);
+      const { x, y, width: w, height: h } = clampWindowRectToWorkArea({
+        workArea: wa,
+        desiredWidth: width,
+        desiredHeight: height,
+        topReserved,
+        minWidth: 820,
+        minHeight: 240,
+        align: "center",
+        margin: 20,
+      });
       const win = new BrowserWindow({
         x, y, width: w, height: h,
-        minWidth: 720, minHeight: 480,
+        minWidth: Math.min(720, w), minHeight: Math.min(480, h),
         frame: false,
         resizable: true,
         movable: true,
@@ -1746,25 +1848,35 @@ function createEncasingShell({
   function toggleMissionControl(initialBlade = "") {
     if (!BrowserWindow || !screen) return;
     wireIpc();
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea || disp.bounds || { x: 0, y: 0, width: 1600, height: 960 };
+    const topReserved = activeTopReservedPx(disp);
+    const rect = clampWindowRectToWorkArea({
+      workArea: wa,
+      desiredWidth: Math.min(1040, Math.max(860, Math.round(wa.width * 0.66))),
+      desiredHeight: Math.min(740, Math.max(600, Math.round(wa.height * 0.78))),
+      topReserved,
+      minWidth: 720,
+      minHeight: 240,
+      align: "center",
+      margin: 12,
+      bottomMargin: 12,
+    });
     if (missionCtrlWin && !missionCtrlWin.isDestroyed()) {
       if (missionCtrlWin.isVisible() && !initialBlade) {
         missionCtrlWin.hide();
       } else {
         if (missionCtrlWin.isMinimized()) missionCtrlWin.restore();
+        try { missionCtrlWin.setBounds(rect); } catch { /* ignore */ }
         missionCtrlWin.show();
         missionCtrlWin.focus();
       }
       return;
     }
-    const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea || disp.bounds || { x: 0, y: 0, width: 1600, height: 960 };
-    const w = Math.min(1040, Math.max(860, Math.round(wa.width * 0.66)));
-    const h = Math.min(740, Math.max(600, Math.round(wa.height * 0.78)));
-    const x = Math.round(wa.x + (wa.width - w) / 2);
-    const y = Math.round(wa.y + (wa.height - h) / 2);
     missionCtrlWin = new BrowserWindow({
-      x, y, width: w, height: h,
-      minWidth: 820, minHeight: 580,
+      ...rect,
+      minWidth: Math.min(820, rect.width),
+      minHeight: Math.min(580, rect.height),
       frame: false,
       transparent: true,
       resizable: true,
@@ -1879,21 +1991,31 @@ function createEncasingShell({
     let cleanId = String(expId || "").trim();
     const m = cleanId.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mirror-[a-z0-9_-]+)/i);
     if (m) cleanId = m[1];
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea || disp.bounds || { x: 0, y: 0, width: 1600, height: 960 };
+    const topReserved = activeTopReservedPx(disp);
+    const rect = clampWindowRectToWorkArea({
+      workArea: wa,
+      desiredWidth: Math.min(1140, Math.max(820, Math.round(wa.width * 0.74))),
+      desiredHeight: Math.min(760, Math.max(540, Math.round(wa.height * 0.78))),
+      topReserved,
+      minWidth: 720,
+      minHeight: 240,
+      align: "center",
+      margin: 12,
+      bottomMargin: 12,
+    });
     if (expeditionWin && !expeditionWin.isDestroyed()) {
+      try { expeditionWin.setBounds(rect); } catch { /* ignore */ }
       expeditionWin.show();
       expeditionWin.focus();
       if (cleanId) expeditionWin.webContents.send("aither-shell:tab", `__exp:${cleanId}`);
       return;
     }
-    const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea;
-    const w = Math.min(1140, Math.max(820, Math.round(wa.width * 0.74)));
-    const h = Math.min(760, Math.max(540, Math.round(wa.height * 0.78)));
-    const x = Math.round(wa.x + (wa.width - w) / 2);
-    const y = Math.round(wa.y + (wa.height - h) / 2);
     expeditionWin = new BrowserWindow({
-      x, y, width: w, height: h,
-      minWidth: 720, minHeight: 460,
+      ...rect,
+      minWidth: Math.min(720, rect.width),
+      minHeight: Math.min(460, rect.height),
       frame: false, resizable: true, movable: true,
       skipTaskbar: false, alwaysOnTop: false,
       title: "AitherOS Expeditions", backgroundColor: "#06080E",
@@ -1993,6 +2115,10 @@ function createEncasingShell({
       return;
     }
     if (cmd === "shell.toggle") { void toggleShell(); return; }
+    if (cmd === "shell.zen") { void setLayout("zen"); return; }
+    if (cmd === "shell.layout-toggle") { void toggleZen(); return; }
+    if (cmd === "shell.set-layout") { void setLayout(arg); return; }
+    if (cmd.startsWith("shell.set-layout:")) { void setLayout(cmd.slice("shell.set-layout:".length)); return; }
     if (cmd === "shell.off") { void closeShell(); return; }
     if (cmd === "shell.minimize-left") { void toggleMinimizeLeft(); return; }
     if (cmd === "shell.autohide-left") { void toggleAutoHideLeft(); return; }
@@ -2551,6 +2677,8 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:telemetry", () => telemetryReader());
     ipcMain.handle("aither-shell:volume", (_e, force) => readMasterVolume(Boolean(force)));
     ipcMain.handle("aither-shell:get-state", () => getState());
+    ipcMain.handle("aither-shell:set-layout", (_e, mode) => setLayout(mode));
+    ipcMain.handle("aither-shell:toggle-zen", () => toggleZen());
     ipcMain.handle("aither-shell:toggle-left-overlay", () => toggleLeftOverlay());
     ipcMain.handle("aither-shell:set-left-overlay", (_e, enabled) => setLeftOverlay(Boolean(enabled)));
     ipcMain.handle("aither-shell:recording-state", () => {
@@ -2706,7 +2834,7 @@ function createEncasingShell({
         ok: true,
         host: os.hostname(),
         workspace: wsInfo.active || "Aitherium",
-        tenant_id: String(wsInfo.active || "").toLowerCase().includes("garg") ? "tnt_garg" : "aitherium",
+        tenant_id: wsInfo.activeRecord?.tenant_id || (String(wsInfo.active || "").toLowerCase().includes("garg") ? "tnt_garg" : "tnt_aitherium"),
         mesh,
         interfaces,
       };
@@ -2746,11 +2874,14 @@ function createEncasingShell({
       const hint = await getDetectedWorkspaceHint();
       const ws = loadAitherWorkspaces({ detectedHint: hint });
       if (Menu && typeof Menu.buildFromTemplate === "function") {
+        const portalUrl = ws.activeRecord?.portal_url || "https://app.aitherium.com";
+        const isZen = layoutMode === "zen";
         const template = [
-          { label: `Active Workspace: ${ws.active}`, enabled: false },
+          { label: `Active Workspace: ${ws.activeBrand || ws.active}`, enabled: false },
+          { label: "Open Workspace Portal…", click: () => openStandaloneApp(portalUrl, null, { width: 1280, height: 840, title: ws.activeBrand || ws.active }) },
           { type: "separator" },
           ...ws.workspaces.map((item) => ({
-            label: `${item.name}${item.detected ? " (detected)" : ""}`,
+            label: `${item.brand || item.name}${item.detected ? " (detected)" : ""}`,
             type: "radio",
             checked: item.slug === ws.activeSlug,
             click: () => {
@@ -2759,6 +2890,11 @@ function createEncasingShell({
             },
           })),
           { type: "separator" },
+          { label: "Layout Mode", enabled: false },
+          { label: "✦ Zen Mode (Ctrl+Shift+A)", type: "radio", checked: isZen, click: () => void setLayout("zen") },
+          { label: "◫ Command Cockpit", type: "radio", checked: !isZen, click: () => void setLayout("command") },
+          { type: "separator" },
+          { label: "Sign In / Switch Account…", click: () => openStandaloneApp("https://app.aitherium.com/login", /login|auth/i, { width: 1120, height: 780, title: "Sign In · Aitherium" }) },
           { label: "Workspace Settings…", click: () => dispatchAction("settings.open") },
           { label: "awsettings (Local Config)…", click: () => dispatchAction("app.awsettings") },
         ];
@@ -2905,6 +3041,18 @@ function createEncasingShell({
             title: c.title || c.summary || String(c),
             summary: c.summary || c.title || "",
             source: c.source || c.status || "waiting",
+            urgent: Boolean(c.urgent || /^(urgent|high|critical)$/i.test(String(c.priority || c.urgency || ""))),
+            have: Number.isFinite(Number(c.have ?? c.quorum_have)) ? Number(c.have ?? c.quorum_have) : 0,
+            need: Number.isFinite(Number(c.need ?? c.quorum_need)) ? Number(c.need ?? c.quorum_need) : 1,
+            state: String(c.state || c.status || "pending"),
+            mine: String(c.mine || ""),
+            deniedBy: String(c.denied_by || c.deniedBy || ""),
+            options: Array.isArray(c.options) ? c.options.map((o) => ({
+              key: o.key,
+              label: o.label || o.key,
+              consequence: o.consequence || "",
+              recommended: Boolean(o.recommended),
+            })) : [],
           }));
         } catch { return []; }
       })();
@@ -2944,13 +3092,17 @@ function createEncasingShell({
       const edgeTotal = Number(p.edge_total ?? p.public_edge_total ?? p.summary?.edge_total ?? 0) || 0;
       const alertsCount = Number(p.alerts_active ?? p.active_alerts ?? p.summary?.active_alerts ?? todo.length) || 0;
       const diskNote = String(p.disk_summary || p.disks_note || (p.min_free_gb != null ? `${p.min_free_gb} GB min free` : ""));
+      const devicePolicy = readDevicePolicy({ homeDir });
+      const meshTarget = readMeshTargetState({ homeDir });
+      const workerLending = readWorkerLendingState({ homeDir });
+      const hearthConsent = readHearthConsentState({ homeDir });
       return {
         gpuName: telem?.gpuName || "RTX 5090",
         gpuTemp: telem?.gpuTemp || 0,
         gpuUtil: telem?.gpuUtil || 0,
         vramUsed,
         vramTotal,
-        posture: String(p.posture || p.model_posture || "awzeal-fusion"),
+        posture: String(p.posture || p.model_posture || meshTarget.posture || "awzeal-fusion"),
         gpuUnits,
         servicesUp,
         servicesTotal,
@@ -2962,12 +3114,131 @@ function createEncasingShell({
         todo,
         decisions,
         expeditions: Array.isArray(exps) ? exps : [],
+        meshTarget,
+        workerLending,
+        hearthConsent,
+        devicePolicy,
+        childRestricted: Boolean(devicePolicy.child_restricted),
+        wearPalettes: WEAR_PALETTES,
+        clusters: ANDROID_CLUSTERS,
         updatedLabel: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
       };
     });
     ipcMain.handle("aither-shell:mc-exec", async (_e, rawCmd) => {
       const cmd = String(rawCmd || "").trim();
       if (!cmd) return { ok: false, error: "empty command" };
+      const parseKvOrJson = (rest) => {
+        const t = String(rest || "").trim();
+        if (!t) return { _args: [] };
+        if (t.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(t);
+            if (parsed && typeof parsed === "object") return parsed;
+          } catch { /* fall through */ }
+        }
+        const out = { _args: [] };
+        for (const tok of t.split(/\s+/)) {
+          const eq = tok.indexOf("=");
+          if (eq > 0) {
+            const k = tok.slice(0, eq).trim();
+            const rawV = tok.slice(eq + 1).trim();
+            if (rawV === "true" || rawV === "on" || rawV === "1") out[k] = true;
+            else if (rawV === "false" || rawV === "off" || rawV === "0") out[k] = false;
+            else if (/^-?\d+$/.test(rawV)) out[k] = Number(rawV);
+            else out[k] = rawV;
+          } else {
+            out._args.push(tok);
+          }
+        }
+        return out;
+      };
+      if (/^mesh\.target(?:\s|$)/i.test(cmd)) {
+        const rest = cmd.replace(/^mesh\.target\s*/i, "");
+        const parsed = parseKvOrJson(rest);
+        const args = parsed._args || [];
+        const target = parsed.target !== undefined ? parsed.target : (args[0] || undefined);
+        const posture = parsed.posture !== undefined ? parsed.posture : (args[1] || undefined);
+        if (!target && !posture) {
+          const cur = readMeshTargetState({ homeDir });
+          return { ok: true, meshTarget: cur, output: `mesh.target=${cur.target} posture=${cur.posture}` };
+        }
+        const res = writeMeshTargetState({ target, posture }, { homeDir });
+        return {
+          ok: Boolean(res.ok),
+          meshTarget: res,
+          ...(res.error ? { error: res.error } : {}),
+          output: res.ok
+            ? `Mesh target set to ${res.target} (${res.posture})`
+            : (res.detail || res.error || "mesh.target failed"),
+        };
+      }
+      if (/^worker\.set(?:\s|$)/i.test(cmd)) {
+        const rest = cmd.replace(/^worker\.set\s*/i, "");
+        const parsed = parseKvOrJson(rest);
+        delete parsed._args;
+        if (Object.keys(parsed).length === 0) {
+          const cur = readWorkerLendingState({ homeDir });
+          return {
+            ok: true,
+            workerLending: cur,
+            output: `worker_on=${cur.worker_on} kv_lending=${cur.kv_lending} parallel=${cur.parallel}`,
+          };
+        }
+        const res = writeWorkerLendingState(parsed, { homeDir });
+        return {
+          ok: Boolean(res.ok),
+          workerLending: res,
+          ...(res.error ? { error: res.error } : {}),
+          output: res.ok
+            ? `Worker=${res.worker_on ? "ON" : "OFF"} KV=${res.kv_lending ? "ON" : "OFF"} parallel=${res.parallel}`
+            : (res.detail || res.error || "worker.set failed"),
+        };
+      }
+      if (/^pair\.code(?:\s|$)/i.test(cmd)) {
+        const rest = cmd.replace(/^pair\.code\s*/i, "").trim();
+        if (!rest || /^status$/i.test(rest)) {
+          return {
+            ok: true,
+            linkUrl: "https://app.aitherium.com/auth/device",
+            output: "Ready: pass an 8-char code (ABCD-2345) or aither://link QR URL.",
+          };
+        }
+        const res = await submitDevicePairCode(rest, {
+          homeDir,
+          fetchImpl: handoffFetch || globalThis.fetch,
+          openExternal: (u) => openExternalUrl(u),
+        });
+        return {
+          ok: Boolean(res.ok),
+          ...res,
+          output: res.detail || res.error || "pair.code done",
+        };
+      }
+      if (/^hearth\.consent(?:\s|$)/i.test(cmd)) {
+        const rest = cmd.replace(/^hearth\.consent\s*/i, "");
+        const parsed = parseKvOrJson(rest);
+        delete parsed._args;
+        if (Object.keys(parsed).length === 0) {
+          const cur = readHearthConsentState({ homeDir });
+          return {
+            ok: true,
+            hearthConsent: cur,
+            output: `calendar=${cur.calendar_read_only} mail=${cur.mail_read_only} voice=${cur.continuous_voice} wear=${cur.wear_style}`,
+          };
+        }
+        const res = writeHearthConsentState(parsed, { homeDir });
+        if (res.ok && parsed.wear_style && WEAR_PALETTES[String(parsed.wear_style).toLowerCase()]) {
+          try { setTheme(WEAR_PALETTES[String(parsed.wear_style).toLowerCase()]); } catch { /* ignore */ }
+        }
+        return {
+          ok: Boolean(res.ok),
+          hearthConsent: res,
+          ...(res.error ? { error: res.error } : {}),
+          output: res.ok
+            ? `Hearth consent updated (cal=${res.calendar_read_only}, mail=${res.mail_read_only}, voice=${res.continuous_voice}, style=${res.wear_style})`
+            : (res.detail || res.error || "hearth.consent failed"),
+        };
+      }
       const runShell = (file, args, timeout = 8000) => new Promise((resolve) => {
         execFile(file, args, { timeout, windowsHide: true, maxBuffer: 256 * 1024 }, (err, stdout, stderr) => {
           const out = [String(stdout || "").trim(), String(stderr || "").trim()].filter(Boolean).join("\n");
@@ -2997,11 +3268,18 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:inbox", () => {
       try {
         const items = getNeedsYou() || [];
+        reconcileBubbleWithInbox(items);
         return items.map((c) => ({
           id: c.id || "",
           title: c.title || c.summary || String(c),
           summary: c.summary || "",
           status: c.status || "waiting",
+          urgent: Boolean(c.urgent || /^(urgent|high|critical)$/i.test(String(c.priority || c.urgency || ""))),
+          have: Number.isFinite(Number(c.have ?? c.quorum_have)) ? Number(c.have ?? c.quorum_have) : 0,
+          need: Number.isFinite(Number(c.need ?? c.quorum_need)) ? Number(c.need ?? c.quorum_need) : 1,
+          state: String(c.state || c.status || "pending"),
+          mine: String(c.mine || ""),
+          deniedBy: String(c.denied_by || c.deniedBy || ""),
           options: Array.isArray(c.options) ? c.options.map((o) => ({
             key: o.key,
             label: o.label || o.key,
@@ -3364,7 +3642,7 @@ function createEncasingShell({
       },
     });
     leftWin.loadFile(resolveAwkitSurface("encasing-shell-left.html"));
-    leftWin.on("moved", () => { if (appBar.isSupported() && !autoHideLeft) setTimeout(() => { void appBar.pinAll(); }, 30); });
+    leftWin.on("moved", () => { if (appBar.isSupported() && !autoHideLeft && !pinPaused && layoutMode !== "zen") setTimeout(() => { void safePinAll(); }, 30); });
     leftWin.on("blur", () => {
       if (!autoHideLeft || !leftWin || leftWin.isDestroyed() || !leftWin.isVisible()) return;
       try {
@@ -3688,16 +3966,49 @@ function createEncasingShell({
 
   let pinTimer = null;
 
+  function clearPinTimers() {
+    for (const t of pinSettleTimers) {
+      try { clearTimeout(t); } catch { /* ignore */ }
+    }
+    pinSettleTimers.clear();
+    if (pinTimer) {
+      try { clearInterval(pinTimer); } catch { /* ignore */ }
+      pinTimer = null;
+    }
+  }
+
+  function hasVisibleDockedAppBarWindows() {
+    const isVis = (w) => Boolean(w && !w.isDestroyed() && (!w.isVisible || w.isVisible()));
+    return isVis(leftWin) || isVis(hotbarWin) || isVis(winStripWin) || isVis(rightWin);
+  }
+
+  function safePinAll() {
+    if (!appBar.isSupported() || pinPaused || layoutMode === "zen") {
+      return Promise.resolve({ ok: true, skipped: true });
+    }
+    if (!hasVisibleDockedAppBarWindows() && !(topWin && !topWin.isDestroyed() && (!topWin.isVisible || topWin.isVisible()))) {
+      return Promise.resolve({ ok: true, skipped: true });
+    }
+    return appBar.pinAll();
+  }
+
   function schedulePinSettle() {
-    if (!appBar.isSupported()) return;
+    if (!appBar.isSupported() || pinPaused || layoutMode === "zen") return;
     for (const ms of [80, 260, 650]) {
-      setTimeout(() => { void appBar.pinAll(); }, ms);
+      const t = setTimeout(() => {
+        pinSettleTimers.delete(t);
+        void safePinAll();
+      }, ms);
+      if (t.unref) t.unref();
+      pinSettleTimers.add(t);
     }
     if (!pinTimer) {
       // Guard against Chromium clamping frameless AppBar windows (bottom hotbar rides at 60Hz natively inside win-appbar.cjs)
       pinTimer = setInterval(() => {
-        if ((leftWin && !leftWin.isDestroyed()) || (hotbarWin && !hotbarWin.isDestroyed()) || (rightWin && !rightWin.isDestroyed())) {
-          void appBar.pinAll();
+        if (pinPaused || layoutMode === "zen") return;
+        const isVis = (w) => Boolean(w && !w.isDestroyed() && (!w.isVisible || w.isVisible()));
+        if (isVis(leftWin) || isVis(hotbarWin) || isVis(rightWin)) {
+          void safePinAll();
         }
       }, 1500);
       if (pinTimer.unref) pinTimer.unref();
@@ -3727,7 +4038,7 @@ function createEncasingShell({
     });
     topWin.setAlwaysOnTop(true, "screen-saver");
     topWin.loadFile(resolveAwkitSurface("encasing-shell-topbar.html"));
-    topWin.on("moved", () => { if (appBar.isSupported()) setTimeout(() => { void appBar.pinAll(); }, 30); });
+    topWin.on("moved", () => { if (appBar.isSupported() && !pinPaused && layoutMode !== "zen") setTimeout(() => { void safePinAll(); }, 30); });
     topWin.on("closed", () => { topWin = null; });
     if (appBar.isSupported()) {
       const phys = toPhysicalRect(topWin, dipRect, disp);
@@ -3762,7 +4073,7 @@ function createEncasingShell({
     });
     winStripWin.setAlwaysOnTop(true, "screen-saver");
     winStripWin.loadFile(resolveAwkitSurface("encasing-shell-winstrip.html"));
-    winStripWin.on("moved", () => { if (appBar.isSupported()) setTimeout(() => { void appBar.pinAll(); }, 30); });
+    winStripWin.on("moved", () => { if (appBar.isSupported() && !pinPaused && layoutMode !== "zen") setTimeout(() => { void safePinAll(); }, 30); });
     winStripWin.on("closed", () => { winStripWin = null; });
     if (appBar.isSupported()) {
       const phys = toPhysicalRect(winStripWin, dipRect, disp);
@@ -3797,9 +4108,12 @@ function createEncasingShell({
     } catch { /* ignore */ }
   }
 
-  async function openShell({ withRight = false } = {}) {
-    if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; notifyState(); return getState(); }
+  async function openShellImpl({ withRight = false } = {}) {
+    if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; layoutMode = "command"; pinPaused = false; notifyState(); return getState(); }
     active = true;
+    layoutMode = "command";
+    pinPaused = false;
+    preZenShellState = null;
     // Exact 1:1 awnix0 4-layer order:
     //   1. Top Status Bar (0, 0, fullW, 30)
     //   2. Bottom 2D MMO Hotbar (0, bottom-60, fullW, 60)
@@ -3837,9 +4151,24 @@ function createEncasingShell({
     return getState();
   }
 
-  async function closeShell({ persist = true } = {}) {
-    if (linuxDelegate("awnix-shell-mode", ["off"])) { active = false; if (persist) notifyState(); return getState(); }
+  function openShell(opts = {}) {
+    return runLayoutTransition(() => openShellImpl(opts));
+  }
+
+  async function closeShellImpl({ persist = true } = {}) {
+    if (linuxDelegate("awnix-shell-mode", ["off"])) {
+      active = false;
+      layoutMode = "command";
+      pinPaused = false;
+      preZenShellState = null;
+      if (persist) notifyState();
+      return getState();
+    }
     active = false;
+    layoutMode = "command";
+    pinPaused = false;
+    preZenShellState = null;
+    clearPinTimers();
     await closeTopBars();
     if (leftWin && !leftWin.isDestroyed()) {
       await appBar.unregisterWindow(leftWin);
@@ -3855,6 +4184,143 @@ function createEncasingShell({
     }
     if (persist) notifyState();
     return getState();
+  }
+
+  function closeShell(opts = {}) {
+    return runLayoutTransition(() => closeShellImpl(opts));
+  }
+
+  async function enterZenModeImpl() {
+    if (linuxDelegate("aither-desktop", ["set-layout", "zen"])) {
+      layoutMode = "zen";
+      active = true;
+      pinPaused = true;
+      clearPinTimers();
+      notifyState();
+      return getState();
+    }
+    if (layoutMode !== "zen" || !preZenShellState) {
+      const anySideOrBottom = Boolean(
+        (leftWin && !leftWin.isDestroyed())
+        || (hotbarWin && !hotbarWin.isDestroyed())
+        || (winStripWin && !winStripWin.isDestroyed())
+        || (rightWin && !rightWin.isDestroyed()),
+      );
+      preZenShellState = {
+        hadLeft: anySideOrBottom ? Boolean(leftWin && !leftWin.isDestroyed()) : true,
+        hadHotbar: anySideOrBottom ? Boolean(hotbarWin && !hotbarWin.isDestroyed()) : true,
+        hadWinStrip: anySideOrBottom ? Boolean(winStripWin && !winStripWin.isDestroyed()) : true,
+        hadRight: Boolean(rightWin && !rightWin.isDestroyed()),
+        rightTab: "connect",
+        autoHideLeft: Boolean(autoHideLeft),
+        leftOverlay: Boolean(leftOverlay),
+        autoHideRight: Boolean(autoHideRight),
+      };
+    }
+    layoutMode = "zen";
+    active = true;
+    pinPaused = true;
+    clearPinTimers();
+
+    for (const w of [leftWin, hotbarWin, winStripWin, rightWin]) {
+      if (w && !w.isDestroyed() && appBar.isSupported()) {
+        try { await appBar.unregisterWindow(w); } catch { /* ignore */ }
+      }
+    }
+    if (leftWin && !leftWin.isDestroyed()) {
+      try { leftWin.hide?.(); } catch { /* ignore */ }
+      try { leftWin.close(); } catch { /* ignore */ }
+      leftWin = null;
+    }
+    if (hotbarWin && !hotbarWin.isDestroyed()) {
+      try { hotbarWin.hide?.(); } catch { /* ignore */ }
+      try { hotbarWin.close(); } catch { /* ignore */ }
+      hotbarWin = null;
+    }
+    if (winStripWin && !winStripWin.isDestroyed()) {
+      try { winStripWin.hide?.(); } catch { /* ignore */ }
+      try { winStripWin.close(); } catch { /* ignore */ }
+      winStripWin = null;
+    }
+    if (rightWin && !rightWin.isDestroyed()) {
+      try { rightWin.hide?.(); } catch { /* ignore */ }
+      try { rightWin.close(); } catch { /* ignore */ }
+      rightWin = null;
+      rightWinMode = "";
+    }
+
+    await openTopBar();
+    if (appBar.isSupported()) {
+      try { await appBar.setTaskbarAutoHide(false); } catch { /* ignore */ }
+      try { await appBar.refitWindows?.(); } catch { /* ignore */ }
+    } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
+      await syncHyprShellMargins();
+    }
+    notifyState();
+    return getState();
+  }
+
+  async function exitZenModeImpl() {
+    if (linuxDelegate("aither-desktop", ["set-layout", "command"])) {
+      layoutMode = "command";
+      active = true;
+      pinPaused = false;
+      notifyState();
+      return getState();
+    }
+    const savedPre = preZenShellState;
+    if (savedPre) {
+      autoHideLeft = Boolean(savedPre.autoHideLeft);
+      leftOverlay = Boolean(savedPre.leftOverlay);
+      autoHideRight = Boolean(savedPre.autoHideRight);
+    }
+    layoutMode = "command";
+    active = true;
+
+    const wantHotbar = savedPre ? savedPre.hadHotbar !== false : true;
+    const wantLeft = savedPre ? savedPre.hadLeft !== false : true;
+    const wantWinStrip = savedPre ? savedPre.hadWinStrip !== false : true;
+    const wantRight = Boolean(savedPre && savedPre.hadRight);
+
+    if (appBar.isSupported()) {
+      try { await appBar.setTaskbarAutoHide(wantHotbar); } catch { /* ignore */ }
+    } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
+      try { await hyprAdapter.syncHyprWindowRules?.(); } catch { /* ignore */ }
+    }
+
+    await openTopBar();
+    if (wantHotbar) await openHotbar({ dockBottom: true });
+    if (wantLeft) await openLeft({ reserveBottom: 0 });
+    if (wantWinStrip) await openWinStrip();
+    if (wantRight) await openRight(savedPre?.rightTab || "connect");
+    if (wantLeft && autoHideLeft) await setAutoHideLeft(true);
+    if (wantRight && autoHideRight) await setAutoHideRight(true);
+
+    preZenShellState = null;
+    pinPaused = false;
+    if (appBar.isSupported()) {
+      try { await appBar.refitWindows?.(); } catch { /* ignore */ }
+      schedulePinSettle();
+    } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
+      await syncHyprShellMargins();
+    }
+    notifyState();
+    return getState();
+  }
+
+  async function setLayoutImpl(mode) {
+    const norm = normalizeLayoutMode(mode);
+    if (norm === "zen") return enterZenModeImpl();
+    if (norm === "command") return exitZenModeImpl();
+    return getState();
+  }
+
+  function setLayout(mode) {
+    return runLayoutTransition(() => setLayoutImpl(mode));
+  }
+
+  function toggleZen() {
+    return runLayoutTransition(() => setLayoutImpl(layoutMode === "zen" ? "command" : "zen"));
   }
 
   function ensureHoverWatcher() {
@@ -4077,42 +4543,53 @@ function createEncasingShell({
     return setAutoHideRight(!autoHideRight);
   }
 
-  async function restoreSavedState() {
-    const unifiedLinux = platform === "linux" && isUnifiedLinuxShellEnabled();
-    if (platform === "linux") startThemeWatcher();
-    if (platform !== "win32" && !unifiedLinux) return getState();
-    const hasSavedFile = fs.existsSync(statePath);
-    const saved = loadSavedShellState();
-    autoHideLeft = Boolean(saved.autoHideLeft);
-    leftOverlay = Boolean(saved.leftOverlay);
-    autoHideRight = Boolean(saved.autoHideRight);
-    const shouldOpenShell = hasSavedFile ? Boolean(saved.active) : unifiedLinux;
-    if (shouldOpenShell) {
-      await openShell({ withRight: Boolean(saved.rightOpen) });
-      if (autoHideLeft) await setAutoHideLeft(true);
-      if (autoHideRight && saved.rightOpen) await setAutoHideRight(true);
-    } else if (saved.hotbarOpen) {
-      await openHotbar({ dockBottom: true });
-      await syncHyprShellMargins();
-      notifyState();
-    }
-    return getState();
+  function restoreSavedState() {
+    return runLayoutTransition(async () => {
+      const unifiedLinux = platform === "linux" && isUnifiedLinuxShellEnabled();
+      if (platform === "linux") startThemeWatcher();
+      if (platform !== "win32" && !unifiedLinux) return getState();
+      const hasSavedFile = fs.existsSync(statePath);
+      const saved = loadSavedShellState();
+      autoHideLeft = Boolean(saved.autoHideLeft);
+      leftOverlay = Boolean(saved.leftOverlay);
+      autoHideRight = Boolean(saved.autoHideRight);
+      const savedLayout = normalizeLayoutMode(saved.layout_mode || saved.layoutMode) || "command";
+      const shouldOpenShell = hasSavedFile ? Boolean(saved.active) : unifiedLinux;
+      if (savedLayout === "zen" && shouldOpenShell) {
+        preZenShellState = (saved.preZen && typeof saved.preZen === "object") ? saved.preZen : null;
+        await enterZenModeImpl();
+        return getState();
+      }
+      layoutMode = "command";
+      pinPaused = false;
+      if (shouldOpenShell) {
+        await openShellImpl({ withRight: Boolean(saved.rightOpen) });
+        if (autoHideLeft) await setAutoHideLeft(true);
+        if (autoHideRight && saved.rightOpen) await setAutoHideRight(true);
+      } else if (saved.hotbarOpen) {
+        await openHotbar({ dockBottom: true });
+        await syncHyprShellMargins();
+        notifyState();
+      }
+      return getState();
+    });
   }
 
-  async function toggleShell() {
-    if (linuxDelegate("awnix-shell-mode", ["toggle"])) { active = !active; notifyState(); return getState(); }
-    if (active || (leftWin && !leftWin.isDestroyed())) {
-      const st = await closeShell();
-      try {
-        showBubble("AitherOS Shell hidden — press Ctrl+Alt+Shift+A to restore", 4000, {
-          title: "AitherOS Shell",
-          source: "encasing-shell",
-          persistent: false,
-        });
-      } catch { /* ignore */ }
-      return st;
-    }
-    return openShell();
+  function toggleShell() {
+    return runLayoutTransition(async () => {
+      if (linuxDelegate("awnix-shell-mode", ["toggle"])) { active = !active; notifyState(); return getState(); }
+      if (active || (leftWin && !leftWin.isDestroyed()) || (topWin && !topWin.isDestroyed())) {
+        const st = await closeShellImpl();
+        try {
+          showOsd("AitherOS Shell hidden", 2800, {
+            sub: "Ctrl+Alt+Shift+A to restore",
+            source: "encasing-shell",
+          });
+        } catch { /* ignore */ }
+        return st;
+      }
+      return openShellImpl();
+    });
   }
 
   async function toggleRight(tab = "connect") {
@@ -4297,7 +4774,7 @@ function createEncasingShell({
     });
     hotbarWin.setAlwaysOnTop(true, "screen-saver");
     hotbarWin.loadFile(resolveAwkitSurface("encasing-shell-hotbar.html"));
-    hotbarWin.on("moved", () => { if (appBar.isSupported() && docked) setTimeout(() => { void appBar.pinAll(); }, 30); });
+    hotbarWin.on("moved", () => { if (appBar.isSupported() && docked && !pinPaused && layoutMode !== "zen") setTimeout(() => { void safePinAll(); }, 30); });
     hotbarWin.on("closed", () => { hotbarWin = null; });
     if (docked && appBar.isSupported()) {
       const phys = toPhysicalRect(hotbarWin, dipRect, disp);
@@ -4338,14 +4815,21 @@ function createEncasingShell({
   }
 
   async function openDictate(mode = "once") {
-    if (linuxDelegate("awnix-dictate", [mode === "continuous" ? "continuous" : "toggle"])) return;
+    let effectiveMode = String(mode || "once");
+    if (effectiveMode === "once" && !(dictateWin && !dictateWin.isDestroyed())) {
+      try {
+        const hc = readHearthConsentState({ homeDir });
+        if (hc.continuous_voice && !hc.child_restricted) effectiveMode = "continuous";
+      } catch { /* ignore */ }
+    }
+    if (linuxDelegate("awnix-dictate", [effectiveMode === "continuous" ? "continuous" : "toggle"])) return;
     wireIpc();
     if (dictateWin && !dictateWin.isDestroyed()) {
-      if (mode === "once") {
+      if (effectiveMode === "once") {
         closeDictate();
         return;
       }
-      dictateWin.webContents.send("aither-shell:dictate-mode", mode);
+      dictateWin.webContents.send("aither-shell:dictate-mode", effectiveMode);
       return;
     }
     const disp = screen.getPrimaryDisplay();
@@ -4377,7 +4861,7 @@ function createEncasingShell({
     });
     dictateWin.setAlwaysOnTop(true, "screen-saver");
     dictateWin.loadFile(path.join(__dirname, "encasing-shell-dictate.html"), {
-      query: { mode: String(mode || "once") },
+      query: { mode: effectiveMode },
     });
     dictateWin.on("closed", () => { dictateWin = null; });
   }
@@ -4435,12 +4919,190 @@ function createEncasingShell({
     }
   }
 
+  function clearBubbleReconcile() {
+    if (bubbleReconcileTimer) {
+      clearInterval(bubbleReconcileTimer);
+      bubbleReconcileTimer = null;
+    }
+  }
+
+  function closeOsd() {
+    if (osdTimer) {
+      clearTimeout(osdTimer);
+      osdTimer = null;
+    }
+    if (osdWin && !osdWin.isDestroyed()) {
+      osdWin.close();
+      osdWin = null;
+    }
+  }
+
+  function isEphemeralOsdMeta(text, durationMs = 0, meta = {}) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    const src = String(m.source || "").trim().toLowerCase();
+    const kind = String(m.kind || m.surface || "").trim().toLowerCase();
+    if (kind === "osd" || src === "input-gesture" || src === "osd") return true;
+    const hasCard = Boolean(String(m.cardId || m.card_id || "").trim());
+    const hasOpts = Array.isArray(m.options) && m.options.length > 0;
+    const hasFacts = Array.isArray(m.facts) && m.facts.length > 0;
+    if (hasCard || hasOpts || hasFacts || kind === "decision_card" || m.interactive === true || m.persistent === true) {
+      return false;
+    }
+    if (m.persistent === false && Number(durationMs) > 0 && Number(durationMs) <= 4500 && !String(text || "").includes("?")) {
+      if (["fleet-power", "read-aloud", "encasing-shell", "shell-toggle"].includes(src)) return true;
+    }
+    return false;
+  }
+
+  function showOsd(text, durationMs = 1600, meta = {}) {
+    const cleanText = String(typeof text === "string" ? text : (text?.text || "")).trim();
+    if (!cleanText || !BrowserWindow || !screen) return { ok: false };
+    const m = meta && typeof meta === "object" ? meta : {};
+    const ms = Math.max(900, Math.min(4500, Number(durationMs) || 1600));
+    const sub = String(m.sub || "").trim();
+    const payload = {
+      text: cleanText,
+      sub,
+      durationMs: ms,
+      tone: String(m.tone || m.priority || "").trim(),
+      source: String(m.source || "osd").trim(),
+    };
+    const estWidth = Math.max(220, Math.min(480, Math.round((cleanText.length + sub.length) * 8 + 68)));
+    const estHeight = 42;
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea || disp.bounds;
+    const x = Math.round(wa.x + (wa.width - estWidth) / 2);
+    const y = Math.max(wa.y + 10, disp.bounds.y + TOPBAR_HEIGHT + 10);
+
+    if (osdTimer) {
+      clearTimeout(osdTimer);
+      osdTimer = null;
+    }
+    const armHide = () => {
+      osdTimer = setTimeout(() => {
+        osdTimer = null;
+        if (osdWin && !osdWin.isDestroyed()) {
+          osdWin.close();
+          osdWin = null;
+        }
+      }, ms);
+      if (osdTimer.unref) osdTimer.unref();
+    };
+
+    if (osdWin && !osdWin.isDestroyed()) {
+      try { osdWin.setBounds({ x, y, width: estWidth, height: estHeight }, false); } catch { /* ignore */ }
+      osdWin.showInactive?.();
+      osdWin.webContents.send("aither-shell:osd", payload);
+      armHide();
+      return { ok: true, surface: "osd" };
+    }
+
+    osdWin = new BrowserWindow({
+      x,
+      y,
+      width: estWidth,
+      height: estHeight,
+      show: false,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      focusable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      title: "AitherOS HUD",
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    osdWin.setAlwaysOnTop?.(true, "screen-saver");
+    osdWin.setIgnoreMouseEvents?.(true);
+    osdWin.webContents.once("did-finish-load", () => {
+      if (!osdWin || osdWin.isDestroyed()) return;
+      osdWin.webContents.send("aither-shell:osd", payload);
+      osdWin.showInactive?.();
+      armHide();
+    });
+    osdWin.loadFile(resolveAwkitSurface("encasing-shell-osd.html"));
+    osdWin.on("closed", () => {
+      if (osdTimer) { clearTimeout(osdTimer); osdTimer = null; }
+      osdWin = null;
+    });
+    return { ok: true, surface: "osd" };
+  }
+
   function closeBubble() {
     clearBubbleAutoClose();
+    clearBubbleReconcile();
+    bubbleCardId = "";
+    bubbleCardShownAt = 0;
+    bubbleCardMisses = 0;
+    bubblePersistent = false;
     if (bubbleWin && !bubbleWin.isDestroyed()) {
       bubbleWin.close();
       bubbleWin = null;
     }
+  }
+
+  function closeBubbleIfUnpinned() {
+    if (!bubbleWin || bubbleWin.isDestroyed()) return false;
+    if (bubblePersistent || bubbleCardId) return false;
+    closeBubble();
+    return true;
+  }
+
+  function reconcileBubbleWithInbox(items, { now = Date.now(), requiredMisses = 2, graceMs = 3000 } = {}) {
+    if (!bubbleWin || bubbleWin.isDestroyed() || !bubbleCardId) {
+      bubbleCardMisses = 0;
+      return false;
+    }
+    if (!Array.isArray(items)) return false;
+    if (bubbleCardShownAt && (now - bubbleCardShownAt) < graceMs) return false;
+    const stillOpen = items.some((c) => c && String(c.id || c.cardId || "").trim() === bubbleCardId);
+    if (stillOpen) {
+      bubbleCardMisses = 0;
+      return false;
+    }
+    bubbleCardMisses += 1;
+    if (bubbleCardMisses < Math.max(1, Number(requiredMisses) || 2)) return false;
+    const resolvedId = bubbleCardId;
+    bubbleCardId = "";
+    bubbleCardMisses = 0;
+    bubblePersistent = false;
+    clearBubbleReconcile();
+    try {
+      bubbleWin.webContents.send("aither-shell:bubble-resolved", {
+        cardId: resolvedId,
+        reason: "Answered on another device",
+      });
+    } catch { /* ignore */ }
+    clearBubbleAutoClose();
+    bubbleAutoCloseTimer = setTimeout(() => {
+      bubbleAutoCloseTimer = null;
+      if (bubbleWin && !bubbleWin.isDestroyed()) closeBubble();
+    }, 1500);
+    if (bubbleAutoCloseTimer.unref) bubbleAutoCloseTimer.unref();
+    return true;
+  }
+
+  function ensureBubbleReconcileLoop() {
+    clearBubbleReconcile();
+    if (!bubbleCardId || typeof getNeedsYou !== "function") return;
+    bubbleReconcileTimer = setInterval(() => {
+      if (!bubbleWin || bubbleWin.isDestroyed() || !bubbleCardId) {
+        clearBubbleReconcile();
+        return;
+      }
+      try {
+        const items = getNeedsYou();
+        if (Array.isArray(items)) reconcileBubbleWithInbox(items);
+      } catch { /* ignore */ }
+    }, 6000);
+    if (bubbleReconcileTimer.unref) bubbleReconcileTimer.unref();
   }
 
   function showBubble(text, durationMs = 0, meta = {}) {
@@ -4448,6 +5110,9 @@ function createEncasingShell({
     const cleanText = rawText.trim();
     if (!cleanText || !BrowserWindow || !screen) return;
     const m = meta && typeof meta === "object" ? meta : (text && typeof text === "object" ? text : {});
+    if (isEphemeralOsdMeta(cleanText, durationMs, m)) {
+      return showOsd(cleanText, durationMs || 1600, m);
+    }
     const options = Array.isArray(m.options) ? m.options.slice(0, 6) : [];
     const facts = Array.isArray(m.facts) ? m.facts.slice(0, 8) : [];
     const links = Array.isArray(m.links) ? m.links.slice(0, 4) : [];
@@ -4457,12 +5122,19 @@ function createEncasingShell({
     if (cardId && m.force !== true && snoozedCards.has(cardId) && snoozedCards.get(cardId) > now) {
       return { ok: true, snoozed: true, cardId };
     }
+    if (typeof onBeforeShowBubble === "function") {
+      try { onBeforeShowBubble({ cardId, source: m.source || "" }); } catch { /* ignore */ }
+    }
     wireIpc();
     clearBubbleAutoClose();
     const txt = cleanText;
     const persistent = m.persistent !== undefined
       ? Boolean(m.persistent)
       : Boolean(cardId || options.length > 0 || m.kind === "decision_card" || txt.includes("?"));
+    bubbleCardId = cardId;
+    bubbleCardShownAt = now;
+    bubbleCardMisses = 0;
+    bubblePersistent = persistent;
     const portraitDataUrl = String(m.portraitDataUrl || m.portrait || "").trim() || findAvatarPortraitDataUrl(rootDir);
     const priority = String(m.priority || (cardId ? "high" : "normal")).trim().toLowerCase();
     const importance = m.importance !== undefined ? m.importance : (cardId ? "high" : "normal");
@@ -4510,7 +5182,7 @@ function createEncasingShell({
       }, fallbackMs);
       if (bubbleAutoCloseTimer.unref) bubbleAutoCloseTimer.unref();
     };
-    const needHeight = Math.min(540, Math.max(BUBBLE_HEIGHT, 240 + (payload.title || facts.length ? 86 : 0) + (options.length ? 46 : 0)));
+    const needHeight = Math.min(540, Math.max(BUBBLE_HEIGHT, 210 + (payload.title || facts.length ? 86 : 0) + (options.length ? 46 : 0)));
     if (bubbleWin && !bubbleWin.isDestroyed()) {
       try {
         const b = bubbleWin.getBounds();
@@ -4519,6 +5191,7 @@ function createEncasingShell({
       bubbleWin.showInactive?.();
       bubbleWin.webContents.send("aither-shell:bubble", payload);
       armFallbackClose();
+      ensureBubbleReconcileLoop();
       return;
     }
     const disp = screen.getPrimaryDisplay();
@@ -4554,9 +5227,18 @@ function createEncasingShell({
       bubbleWin.webContents.send("aither-shell:bubble", payload);
       bubbleWin.showInactive?.();
       armFallbackClose();
+      ensureBubbleReconcileLoop();
     });
     bubbleWin.loadFile(resolveAwkitSurface("encasing-shell-bubble.html"));
-    bubbleWin.on("closed", () => { clearBubbleAutoClose(); bubbleWin = null; });
+    bubbleWin.on("closed", () => {
+      clearBubbleAutoClose();
+      clearBubbleReconcile();
+      bubbleCardId = "";
+      bubbleCardShownAt = 0;
+      bubbleCardMisses = 0;
+      bubblePersistent = false;
+      bubbleWin = null;
+    });
   }
 
   function closeCalendar() {
@@ -4777,20 +5459,28 @@ function createEncasingShell({
 
   function openGargbot() {
     wireIpc();
+    const disp = screen.getPrimaryDisplay();
+    const wa = disp.workArea || disp.bounds || { x: 0, y: 0, width: 1600, height: 960 };
+    const topReserved = activeTopReservedPx(disp);
+    const rect = clampWindowRectToWorkArea({
+      workArea: wa,
+      desiredWidth: 420,
+      desiredHeight: 680,
+      topReserved,
+      minWidth: 320,
+      minHeight: 240,
+      align: "bottom-right",
+      margin: 12,
+      bottomMargin: 24,
+    });
     if (gargbotWin && !gargbotWin.isDestroyed()) {
+      try { gargbotWin.setBounds(rect); } catch { /* ignore */ }
       gargbotWin.show();
       gargbotWin.focus();
       return;
     }
-    const disp = screen.getPrimaryDisplay();
-    const wa = disp.workArea;
-    const w = 420;
-    const h = Math.min(680, Math.max(520, wa.height - 80));
     gargbotWin = new BrowserWindow({
-      x: wa.x + wa.width - w - 24,
-      y: wa.y + wa.height - h - 24,
-      width: w,
-      height: h,
+      ...rect,
       frame: false,
       resizable: true,
       alwaysOnTop: false,
@@ -4812,7 +5502,8 @@ function createEncasingShell({
 
   async function shutdown() {
     // Preserve active=true in encasing-shell-state.json across graceful quit / relaunch.
-    await closeShell({ persist: false });
+    await layoutTransitionQueue.catch(() => {});
+    await closeShellImpl({ persist: false });
     if (hotbarWin && !hotbarWin.isDestroyed()) {
       hotbarWin.close();
       hotbarWin = null;
@@ -4830,7 +5521,7 @@ function createEncasingShell({
     closeCalendar();
     stopReadAloud();
     stopThemeWatcher();
-    if (pinTimer) { clearInterval(pinTimer); pinTimer = null; }
+    clearPinTimers();
     if (hoverTimer) { clearInterval(hoverTimer); hoverTimer = null; }
     unregisterStratagemShortcuts();
     if (stratagemWin && !stratagemWin.isDestroyed()) {
@@ -4842,6 +5533,8 @@ function createEncasingShell({
       try { if (entry?.win && !entry.win.isDestroyed()) entry.win.close(); } catch { /* ignore */ }
     }
     appWindows.clear();
+    closeOsd();
+    closeBubble();
     if (qwertyWin && !qwertyWin.isDestroyed()) {
       qwertyWin.close();
       qwertyWin = null;
@@ -4872,6 +5565,8 @@ function createEncasingShell({
     openShell,
     closeShell,
     toggleShell,
+    setLayout,
+    toggleZen,
     dispatchAction,
     restoreSavedState,
     getState,
@@ -4891,8 +5586,13 @@ function createEncasingShell({
     openDictate,
     closeDictate,
     toggleQwerty,
+    showOsd,
+    closeOsd,
+    isEphemeralOsdMeta,
     showBubble,
     closeBubble,
+    closeBubbleIfUnpinned,
+    reconcileBubbleWithInbox,
     openNativeAppWindow,
     toggleMissionControl,
     closeMissionControl,
@@ -4917,7 +5617,7 @@ function createEncasingShell({
     startThemeWatcher,
     stopThemeWatcher,
     applyLiveThemeUpdate,
-    isActive: () => active || Boolean(leftWin && !leftWin.isDestroyed()),
+    isActive: () => active || Boolean(leftWin && !leftWin.isDestroyed()) || Boolean(topWin && !topWin.isDestroyed()),
   };
 }
 
@@ -4959,12 +5659,19 @@ function shapeGenesisExpeditions(rawList) {
     const fullId = String(e?.id || "").trim();
     const gates = Number(e?.pending_gates || 0) || 0;
     const st = String(e?.status || "active");
+    const rawTitle = String(e?.title || fullId || "Expedition").replace(/\s+/g, " ").trim();
+    const cleanTitle = rawTitle
+      .replace(/^(?:atlas:)?task_[a-z0-9_-]+(?::run_[a-z0-9_-]+)?\s*[-:—|]*\s*/i, "")
+      .replace(/^\[awrise:[^\]]+\]\s*/i, "")
+      .replace(/^Investigate:\s*[-—]*\s*(?:NEW|FIXED|ALERT|WARN)?\s*:?\s*/i, "")
+      .replace(/^\s*[-:—|]+\s*/, "")
+      .trim() || rawTitle;
     return {
       kind: "expedition",
       id: fullId.slice(0, 8),
       fullId,
       owner: String(e?.owner || ""),
-      title: String(e?.title || fullId || "Expedition").slice(0, 76),
+      title: cleanTitle.slice(0, 76),
       status: gates > 0 ? `${st} · ${gates} gate${gates > 1 ? "s" : ""}` : st,
       pending_gates: gates,
       url: fullId ? `https://app.aitherium.com/expeditions/${encodeURIComponent(fullId)}` : "https://app.aitherium.com/expeditions",
@@ -5013,6 +5720,65 @@ function parseVirtualDesktopsRegistry(rawJson) {
 
 const DEFAULT_AITHER_WORKSPACES = Object.freeze(["Aitherium", "Garg", "Eusyra", "Wesyn"]);
 
+const CANONICAL_WORKSPACE_PRESETS = Object.freeze({
+  aitherium: {
+    id: "aitherium",
+    name: "Aitherium",
+    brand: "Aitherium",
+    brand_subtitle: "AitherOS",
+    slug: "aitherium",
+    tenant_id: "tnt_aitherium",
+    portal_url: "https://app.aitherium.com",
+    api_base_url: "https://api.aitherium.com",
+    oidc_issuer: "https://idp.aitherium.com",
+    accent: "#00E5FF",
+    theme: "aitherium-obsidian",
+    tier: "prime",
+  },
+  garg: {
+    id: "garg",
+    name: "Garg",
+    brand: "GargBot",
+    brand_subtitle: "Garg Consulting",
+    slug: "garg",
+    tenant_id: "tnt_garg",
+    portal_url: "https://garg.aitherium.com",
+    api_base_url: "https://api.aitherium.com",
+    oidc_issuer: "https://idp.aitherium.com",
+    accent: "#F4B740",
+    theme: "gargbot",
+    tier: "tenant",
+  },
+  eusyra: {
+    id: "eusyra",
+    name: "Eusyra",
+    brand: "Eusyra",
+    brand_subtitle: "Eusyra Studio",
+    slug: "eusyra",
+    tenant_id: "tnt_eusyra",
+    portal_url: "https://eusyra.aitherium.com",
+    api_base_url: "https://api.aitherium.com",
+    oidc_issuer: "https://idp.aitherium.com",
+    accent: "#A855F7",
+    theme: "aitherium-obsidian",
+    tier: "studio",
+  },
+  wesyn: {
+    id: "wesyn",
+    name: "Wesyn",
+    brand: "Wesyn",
+    brand_subtitle: "Wesyn",
+    slug: "wesyn",
+    tenant_id: "tnt_wesyn",
+    portal_url: "https://wesyn.aitherium.com",
+    api_base_url: "https://api.aitherium.com",
+    oidc_issuer: "https://idp.aitherium.com",
+    accent: "#22C55E",
+    theme: "aitherium-obsidian",
+    tier: "tenant",
+  },
+});
+
 const WORKSPACE_DETECT_RULES = Object.freeze([
   { re: /\bgarg\b/i, name: "Garg" },
   { re: /\beusyra\b/i, name: "Eusyra" },
@@ -5035,6 +5801,67 @@ function slugifyWorkspace(name) {
   return String(name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "aitherium";
 }
 
+function buildCanonicalWorkspaceRecord(raw, extra = {}) {
+  const rawObj = raw && typeof raw === "object" ? raw : {};
+  const extObj = extra && typeof extra === "object" ? extra : {};
+  const rawName = typeof raw === "string"
+    ? raw.trim()
+    : String(rawObj.name || rawObj.label || rawObj.brand || rawObj.slug || rawObj.id || "").trim();
+  const slug = slugifyWorkspace(extObj.slug || rawObj.slug || rawName || "aitherium");
+  const preset = CANONICAL_WORKSPACE_PRESETS[slug] || {};
+  const name = rawName || preset.name || slug;
+  const id = String(extObj.id || rawObj.id || preset.id || slug).trim();
+  const brand = String(extObj.brand || rawObj.brand || preset.brand || name).trim();
+  const brand_subtitle = String(extObj.brand_subtitle || rawObj.brand_subtitle || preset.brand_subtitle || (slug === "aitherium" ? "AitherOS" : brand)).trim();
+  const tenant_id = String(
+    extObj.tenant_id || rawObj.tenant_id || rawObj.tenant || preset.tenant_id || (slug === "aitherium" ? "tnt_aitherium" : `tnt_${slug.replace(/-/g, "_")}`),
+  ).trim();
+  const portalFromHost = rawObj.host ? `https://${String(rawObj.host).trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "")}` : "";
+  const portal_url = String(
+    extObj.portal_url || rawObj.portal_url || portalFromHost || preset.portal_url || (slug === "aitherium" ? "https://app.aitherium.com" : `https://${slug}.aitherium.com`),
+  ).trim();
+  const api_base_url = String(extObj.api_base_url || rawObj.api_base_url || preset.api_base_url || "https://api.aitherium.com").trim();
+  const oidc_issuer = String(extObj.oidc_issuer || rawObj.oidc_issuer || preset.oidc_issuer || "https://idp.aitherium.com").trim();
+  const accent = String(extObj.accent || rawObj.accent || preset.accent || "#00E5FF").trim();
+  const theme = String(
+    extObj.theme || (typeof rawObj.theme === "string" ? rawObj.theme : "") || preset.theme || "aitherium-obsidian",
+  ).trim();
+  const tier = String(extObj.tier || rawObj.tier || preset.tier || "prime").trim();
+  return {
+    schema_version: 1,
+    id,
+    name,
+    brand,
+    brand_subtitle,
+    slug,
+    tenant_id,
+    portal_url,
+    api_base_url,
+    oidc_issuer,
+    accent,
+    theme,
+    tier,
+    updated_at: String(extObj.updated_at || rawObj.updated_at || new Date().toISOString()),
+  };
+}
+
+function writeJsonWithFs(fsImpl, filePath, data) {
+  const dir = path.dirname(filePath);
+  fsImpl.mkdirSync(dir, { recursive: true });
+  const body = JSON.stringify(data, null, 2) + "\n";
+  if (typeof fsImpl.renameSync === "function") {
+    const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}`);
+    try {
+      fsImpl.writeFileSync(tmpPath, body, "utf8");
+      fsImpl.renameSync(tmpPath, filePath);
+      return;
+    } catch {
+      try { fsImpl.unlinkSync?.(tmpPath); } catch { /* ignore */ }
+    }
+  }
+  fsImpl.writeFileSync(filePath, body, "utf8");
+}
+
 function loadAitherWorkspaces({ homeDir = os.homedir(), fsImpl = fs, detectedHint = "" } = {}) {
   const aitherDir = path.join(homeDir, ".aither");
   const bySlug = new Map();
@@ -5042,16 +5869,25 @@ function loadAitherWorkspaces({ homeDir = os.homedir(), fsImpl = fs, detectedHin
   const add = (raw, extra = {}) => {
     const name = typeof raw === "string"
       ? raw.trim()
-      : String(raw?.name || raw?.label || raw?.slug || raw?.id || "").trim();
+      : String(raw?.name || raw?.label || raw?.slug || raw?.id || (raw?.host ? String(raw.host).split(".")[0] : "") || "").trim();
     if (!name) return;
-    const id = typeof raw === "object" && raw?.id ? String(raw.id).trim() : slugifyWorkspace(name);
-    const slug = slugifyWorkspace(typeof raw === "object" && raw?.slug ? raw.slug : name);
+    const rawObj = typeof raw === "object" && raw ? raw : {};
+    const slug = slugifyWorkspace(rawObj.slug || (rawObj.tenant_id ? String(rawObj.tenant_id).replace(/^tnt_/, "") : "") || name);
+    const id = rawObj.id ? String(rawObj.id).trim() : slug;
     if (!bySlug.has(slug)) order.push(slug);
     const prev = bySlug.get(slug) || {};
+    const mergedMeta = buildCanonicalWorkspaceRecord(
+      {
+        ...prev,
+        ...rawObj,
+        id: prev.id || id,
+        name: extra.preferMeta ? (rawObj.name || prev.name || name) : (prev.name || name),
+        slug,
+      },
+      extra.preferMeta ? rawObj : prev,
+    );
     bySlug.set(slug, {
-      id: prev.id || id,
-      name: prev.name || name,
-      slug,
+      ...mergedMeta,
       detected: Boolean(prev.detected || extra.detected),
     });
   };
@@ -5067,9 +5903,9 @@ function loadAitherWorkspaces({ homeDir = os.homedir(), fsImpl = fs, detectedHin
       if (auth?.workspace) add(auth.workspace);
       if (auth?.tenant_name) add(auth.tenant_name);
       const profiles = auth && typeof auth.profiles === "object" && auth.profiles ? auth.profiles : {};
-      const order = [auth?.active_profile, "api.aitherium.com", "idp.aitherium.com", "portal", "cloud", ...Object.keys(profiles)]
+      const profOrder = [auth?.active_profile, "api.aitherium.com", "idp.aitherium.com", "portal", "cloud", ...Object.keys(profiles)]
         .filter((k, idx, arr) => typeof k === "string" && k && k !== "local" && arr.indexOf(k) === idx);
-      for (const name of order) {
+      for (const name of profOrder) {
         const u = profiles[name]?.user;
         if (u && typeof u === "object") {
           const lbl = String(u.display_name || u.username || u.name || "").trim();
@@ -5093,54 +5929,238 @@ function loadAitherWorkspaces({ homeDir = os.homedir(), fsImpl = fs, detectedHin
   const detected = detectWorkspaceFromText(detectedHint);
   if (detected) add(detected, { detected: true });
 
-  let savedActive = "";
-  try {
-    const activeFile = path.join(aitherDir, "active-workspace.json");
-    if (fsImpl.existsSync(activeFile)) {
-      const parsed = JSON.parse(fsImpl.readFileSync(activeFile, "utf8"));
-      savedActive = String(parsed?.name || parsed?.slug || parsed?.id || "").trim();
-      if (savedActive) add(savedActive);
+  const readJsonIfExists = (p) => {
+    try {
+      if (fsImpl.existsSync(p)) {
+        const parsed = JSON.parse(fsImpl.readFileSync(p, "utf8"));
+        return parsed && typeof parsed === "object" ? parsed : null;
+      }
+    } catch { /* ignore */ }
+    return null;
+  };
+
+  // Precedence: ~/.aither/workspace.json > ~/.aither/active-workspace.json > ~/.aither/desk-tenant.json > ~/.config/awnix/desktop.json
+  const unifiedWs = readJsonIfExists(path.join(aitherDir, "workspace.json"));
+  const legacyActive = readJsonIfExists(path.join(aitherDir, "active-workspace.json"));
+  const deskTenant = readJsonIfExists(path.join(aitherDir, "desk-tenant.json"));
+  const linuxDesktopCfg = readJsonIfExists(path.join(homeDir, ".config", "awnix", "desktop.json"));
+
+  const isLegacyPlatformAither = (rawObj) => {
+    if (!rawObj || typeof rawObj !== "object") return false;
+    const nm = String(rawObj.name || rawObj.brand || rawObj.id || "").trim().toLowerCase();
+    const sl = String(rawObj.slug || "").trim().toLowerCase();
+    const tid = String(rawObj.tenant_id || rawObj.tenant || "").trim().toLowerCase();
+    const hasCustomTenant = Boolean((tid && tid !== "tnt_aitherium") || (sl && sl !== "aither" && sl !== "aitherium"));
+    return !hasCustomTenant && (nm === "aither" || sl === "aither");
+  };
+  const normalizeLegacyWorkspaceObj = (rawObj) => {
+    if (!isLegacyPlatformAither(rawObj)) return rawObj;
+    return {
+      ...rawObj,
+      id: "aitherium",
+      name: "Aitherium",
+      brand: "Aitherium",
+      slug: "aitherium",
+      tenant_id: "tnt_aitherium",
+    };
+  };
+  const stripEmptyFields = (obj) => {
+    if (!obj || typeof obj !== "object") return {};
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== undefined && v !== null && v !== "") out[k] = v;
     }
-  } catch { /* ignore */ }
+    return out;
+  };
+  const isSameWorkspaceHint = (a, b) => {
+    if (!a || !b) return false;
+    const normA = normalizeLegacyWorkspaceObj(a);
+    const normB = normalizeLegacyWorkspaceObj(b);
+    const sa = slugifyWorkspace(normA.slug || normA.name || normA.id);
+    const sb = slugifyWorkspace(normB.slug || normB.name || normB.id);
+    return sa === sb;
+  };
+
+  let savedActive = "";
+  let authoritativeRaw = null;
+  if (unifiedWs && (unifiedWs.name || unifiedWs.slug || unifiedWs.id || unifiedWs.brand)) {
+    const normUnified = normalizeLegacyWorkspaceObj(unifiedWs);
+    savedActive = String(normUnified.name || normUnified.slug || normUnified.id || normUnified.brand).trim();
+    authoritativeRaw = {
+      ...(deskTenant && isSameWorkspaceHint(deskTenant, normUnified) ? stripEmptyFields(deskTenant) : {}),
+      ...(legacyActive && isSameWorkspaceHint(legacyActive, normUnified) ? stripEmptyFields(normalizeLegacyWorkspaceObj(legacyActive)) : {}),
+      ...stripEmptyFields(normUnified),
+    };
+    add(authoritativeRaw, { preferMeta: true });
+  } else if (legacyActive && (legacyActive.name || legacyActive.slug || legacyActive.id)) {
+    const normLegacy = normalizeLegacyWorkspaceObj(legacyActive);
+    savedActive = String(normLegacy.name || normLegacy.slug || normLegacy.id).trim();
+    authoritativeRaw = {
+      ...(deskTenant && isSameWorkspaceHint(deskTenant, normLegacy) ? stripEmptyFields(deskTenant) : {}),
+      ...stripEmptyFields(normLegacy),
+    };
+    add(authoritativeRaw, { preferMeta: true });
+  } else if (deskTenant && (deskTenant.name || deskTenant.tenant_id || deskTenant.host)) {
+    const tenantSlug = deskTenant.slug
+      || (deskTenant.tenant_id ? String(deskTenant.tenant_id).replace(/^tnt_/, "") : "")
+      || (deskTenant.host ? String(deskTenant.host).split(".")[0] : "");
+    savedActive = String(deskTenant.name || tenantSlug).trim();
+    const tenantNorm = normalizeLegacyWorkspaceObj({
+      ...deskTenant,
+      name: tenantSlug === "garg" ? "Garg" : String(deskTenant.name || tenantSlug).trim(),
+      brand: String(deskTenant.brand || deskTenant.name || tenantSlug).trim(),
+      slug: slugifyWorkspace(tenantSlug || deskTenant.name),
+    });
+    authoritativeRaw = stripEmptyFields(tenantNorm);
+    add(tenantNorm, { preferMeta: true });
+  } else if (linuxDesktopCfg && (linuxDesktopCfg.brand || linuxDesktopCfg.tenant)) {
+    const cfgTenant = String(linuxDesktopCfg.tenant || "").replace(/^tnt_/, "");
+    savedActive = String(cfgTenant || linuxDesktopCfg.brand || "").trim();
+    if (savedActive && !/^(aither|aitheros)$/i.test(savedActive)) {
+      authoritativeRaw = stripEmptyFields(linuxDesktopCfg);
+      add({ ...linuxDesktopCfg, name: savedActive }, { preferMeta: true });
+    }
+  }
 
   const workspaces = order.map((slug) => bySlug.get(slug));
   const findWs = (q) => {
     if (!q) return null;
     const ql = q.toLowerCase();
-    return workspaces.find((w) => w.name.toLowerCase() === ql || w.slug === ql || w.id.toLowerCase() === ql) || null;
+    return workspaces.find((w) => w.name.toLowerCase() === ql || w.slug === ql || w.id.toLowerCase() === ql || (w.brand && w.brand.toLowerCase() === ql)) || null;
   };
-  const activeObj = findWs(savedActive) || findWs(detected) || workspaces[0] || { id: "aitherium", name: "Aitherium", slug: "aitherium", detected: false };
+  const activeObj = findWs(savedActive) || findWs(detected) || workspaces[0] || buildCanonicalWorkspaceRecord("Aitherium");
+  const activeRecord = buildCanonicalWorkspaceRecord(activeObj, authoritativeRaw || {});
 
   return {
     ok: true,
     active: activeObj.name,
     activeId: activeObj.id,
     activeSlug: activeObj.slug,
+    activeBrand: activeRecord.brand,
+    activeRecord,
+    workspace: activeRecord,
     detected: detected || null,
     ...(userLabel ? { userLabel } : {}),
     workspaces,
   };
 }
 
-function saveActiveWorkspace(nameOrId, { homeDir = os.homedir(), fsImpl = fs, detectedHint = "" } = {}) {
-  const clean = String(nameOrId || "").trim();
+function saveActiveWorkspace(nameOrId, { homeDir = os.homedir(), fsImpl = fs, detectedHint = "", overrides = null } = {}) {
+  const inputObj = nameOrId && typeof nameOrId === "object" ? nameOrId : null;
+  const rawClean = inputObj
+    ? String(inputObj.name || inputObj.brand || inputObj.slug || inputObj.id || "").trim()
+    : String(nameOrId || "").trim();
+  const hasCustomInputTenant = Boolean(inputObj && inputObj.tenant_id && inputObj.tenant_id !== "tnt_aitherium");
+  const clean = (!hasCustomInputTenant && /^aither$/i.test(rawClean)) ? "Aitherium" : rawClean;
   const current = loadAitherWorkspaces({ homeDir, fsImpl, detectedHint });
   const match = current.workspaces.find(
     (w) => w.name.toLowerCase() === clean.toLowerCase()
       || w.slug === clean.toLowerCase()
-      || w.id.toLowerCase() === clean.toLowerCase(),
-  ) || (clean ? { id: slugifyWorkspace(clean), name: clean, slug: slugifyWorkspace(clean) } : null);
+      || w.id.toLowerCase() === clean.toLowerCase()
+      || (w.brand && w.brand.toLowerCase() === clean.toLowerCase()),
+  ) || (clean ? buildCanonicalWorkspaceRecord(inputObj || clean) : null);
   if (!match) return current;
-  const activeFile = path.join(homeDir, ".aither", "active-workspace.json");
+
+  const extra = {
+    ...(inputObj || {}),
+    ...(overrides && typeof overrides === "object" ? overrides : {}),
+  };
+  delete extra.layout_mode;
+  delete extra.top_bar_mode;
+  const nowIso = new Date().toISOString();
+  const record = buildCanonicalWorkspaceRecord(match, { ...extra, updated_at: nowIso });
+  // Ensure layout_mode never lives in workspace.json
+  delete record.layout_mode;
+
+  const aitherDir = path.join(homeDir, ".aither");
+  const workspaceFile = path.join(aitherDir, "workspace.json");
+  const activeFile = path.join(aitherDir, "active-workspace.json");
+  const tenantFile = path.join(aitherDir, "desk-tenant.json");
+  const desktopCfgFile = path.join(homeDir, ".config", "awnix", "desktop.json");
+
   try {
-    fsImpl.mkdirSync(path.dirname(activeFile), { recursive: true });
-    fsImpl.writeFileSync(activeFile, JSON.stringify({
-      id: match.id,
-      name: match.name,
-      slug: match.slug,
-      updatedAt: new Date().toISOString(),
-    }, null, 2) + "\n", "utf8");
+    writeJsonWithFs(fsImpl, workspaceFile, record);
   } catch { /* ignore */ }
+
+  try {
+    writeJsonWithFs(fsImpl, activeFile, {
+      id: record.id,
+      name: record.name,
+      brand: record.brand,
+      slug: record.slug,
+      tenant_id: record.tenant_id,
+      portal_url: record.portal_url,
+      api_base_url: record.api_base_url,
+      oidc_issuer: record.oidc_issuer,
+      accent: record.accent,
+      updatedAt: nowIso,
+    });
+  } catch { /* ignore */ }
+
+  try {
+    const isTenantScoped = Boolean(record.slug !== "aitherium" && record.tenant_id && record.tenant_id !== "tnt_aitherium");
+    if (isTenantScoped) {
+      let host = `${record.slug}.aitherium.com`;
+      let origin = record.portal_url;
+      try {
+        const u = new URL(record.portal_url);
+        host = u.hostname;
+        origin = u.origin;
+      } catch { /* keep default host */ }
+      let existingTenant = {};
+      try {
+        if (fsImpl.existsSync(tenantFile)) {
+          const parsed = JSON.parse(fsImpl.readFileSync(tenantFile, "utf8"));
+          if (parsed && typeof parsed === "object" && (!parsed.host || parsed.host === host || parsed.tenant_id === record.tenant_id)) {
+            existingTenant = parsed;
+          }
+        }
+      } catch { /* ignore */ }
+      writeJsonWithFs(fsImpl, tenantFile, {
+        ...existingTenant,
+        host,
+        origin,
+        name: record.brand || record.name,
+        brand: record.brand,
+        brand_subtitle: record.brand_subtitle,
+        slug: record.slug,
+        tenant_id: record.tenant_id,
+        portal_url: record.portal_url,
+        api_base_url: record.api_base_url,
+        oidc_issuer: record.oidc_issuer,
+        accent: record.accent,
+        source: "workspace-switcher",
+        updated_at: nowIso,
+      });
+    } else if (fsImpl.existsSync(tenantFile)) {
+      try {
+        const prevTenant = JSON.parse(fsImpl.readFileSync(tenantFile, "utf8"));
+        if (prevTenant && (prevTenant.source === "workspace-switcher" || prevTenant.source === "owner-switch" || prevTenant.tenant_id === "tnt_aitherium")) {
+          fsImpl.unlinkSync?.(tenantFile);
+        }
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+
+  try {
+    if (fsImpl.existsSync(desktopCfgFile)) {
+      const prevCfg = JSON.parse(fsImpl.readFileSync(desktopCfgFile, "utf8"));
+      if (prevCfg && typeof prevCfg === "object") {
+        // Preserve device-local layout_mode and top_bar_mode!
+        const nextCfg = {
+          ...prevCfg,
+          brand: record.brand,
+          brand_subtitle: record.brand_subtitle,
+          tenant: record.tenant_id,
+          portal_url: record.portal_url,
+          accent: record.accent,
+          theme: record.theme,
+        };
+        writeJsonWithFs(fsImpl, desktopCfgFile, nextCfg);
+      }
+    }
+  } catch { /* ignore */ }
+
   return loadAitherWorkspaces({ homeDir, fsImpl, detectedHint });
 }
 
@@ -5248,6 +6268,326 @@ function loadStratagems(rootDir = path.join(__dirname, "..")) {
   return { version: 1, banks: [], stratagems: [] };
 }
 
+const MESH_TARGETS = Object.freeze(["auto", "dgx-spark", "pc", "awnix0", "optiplex", "phone"]);
+const MESH_POSTURES = Object.freeze(["fleet-multi", "heavy-moe", "creator", "quiet"]);
+const ANDROID_CLUSTERS = Object.freeze(["Home", "Agents", "Make", "Community", "You", "Fleet", "Market", "More"]);
+const WEAR_PALETTES = Object.freeze({
+  aither: { name: "Aither", preset: "aither", bg_base: "#090b10", bg_surface: "#0e1118", accent_primary: "#00E5FF", accent_secondary: "#8B5CF6" },
+  hearth: { name: "Hearth", preset: "hearth", bg_base: "#0A0604", bg_surface: "#140C08", accent_primary: "#FF8950", accent_secondary: "#F59E0B" },
+  violet: { name: "Violet", preset: "violet", bg_base: "#090812", bg_surface: "#110f1f", accent_primary: "#907AE9", accent_secondary: "#38BDF8" },
+  gargbot: { name: "GargBot", preset: "gargbot", bg_base: "#0D1117", bg_surface: "#111827", accent_primary: "#F4B740", accent_secondary: "#3B82F6" },
+});
+
+function readJsonObjSafe(filePath, fsImpl = fs) {
+  try {
+    if (filePath && fsImpl.existsSync(filePath)) {
+      const parsed = JSON.parse(fsImpl.readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch { /* ignore */ }
+  return {};
+}
+
+function normalizeMeshTarget(raw, fallback = "auto") {
+  const s = String(raw || "").trim().toLowerCase();
+  if (MESH_TARGETS.includes(s)) return s;
+  if (s === "spark" || s === "dgx") return "dgx-spark";
+  if (s === "5090" || s === "desktop") return "pc";
+  if (s === "5070" || s === "rtx5070" || s === "rtx5070-awnix0" || s === "laptop") return "awnix0";
+  if (s === "local" || s === "device" || s === "this-phone" || s === "this-device") return "phone";
+  if (fallback === "" || fallback === null) return "";
+  return MESH_TARGETS.includes(fallback) ? fallback : "auto";
+}
+
+function readDevicePolicy({ homeDir = os.homedir(), fsImpl = fs } = {}) {
+  const aitherDir = path.join(homeDir, ".aither");
+  const consent = readJsonObjSafe(path.join(aitherDir, "hearth-consent.json"), fsImpl);
+  const devPol = readJsonObjSafe(path.join(aitherDir, "device-policy.json"), fsImpl);
+  const auth = readJsonObjSafe(path.join(aitherDir, "auth.json"), fsImpl);
+  const deskCfg = readJsonObjSafe(path.join(homeDir, ".config", "awnix", "desktop.json"), fsImpl);
+
+  let profileKind = String(consent.profile_kind || devPol.profile_kind || deskCfg.profile_kind || "").trim().toLowerCase();
+  if (!profileKind) {
+    const profName = String(auth.active_profile || "");
+    const prof = (auth.profiles && typeof auth.profiles === "object") ? (auth.profiles[profName] || {}) : {};
+    const user = (prof && typeof prof.user === "object") ? prof.user : {};
+    profileKind = String(prof.profile_kind || user.profile_kind || auth.profile_kind || "owner").trim().toLowerCase();
+  }
+  const childDevice = Boolean(
+    consent.child_device || devPol.child_device || deskCfg.child_device || auth.child_device || profileKind === "child",
+  );
+  return {
+    child_device: childDevice,
+    profile_kind: childDevice ? "child" : (profileKind || "owner"),
+    child_restricted: Boolean(childDevice || profileKind === "child"),
+  };
+}
+
+function readMeshTargetState({ homeDir = os.homedir(), fsImpl = fs } = {}) {
+  const raw = readJsonObjSafe(path.join(homeDir, ".aither", "mesh-target.json"), fsImpl);
+  const target = normalizeMeshTarget(raw.target || "auto", "auto");
+  const rawPosture = String(raw.posture || "fleet-multi").trim().toLowerCase();
+  const posture = MESH_POSTURES.includes(rawPosture) ? rawPosture : "fleet-multi";
+  return {
+    schema_version: 1,
+    target,
+    posture,
+    updated_at: String(raw.updated_at || ""),
+  };
+}
+
+function writeMeshTargetState({ target, posture } = {}, { homeDir = os.homedir(), fsImpl = fs } = {}) {
+  const pol = readDevicePolicy({ homeDir, fsImpl });
+  const cur = readMeshTargetState({ homeDir, fsImpl });
+  if (pol.child_restricted) {
+    return {
+      ok: false,
+      error: "child_device_restricted",
+      detail: "Mesh target and posture switching are disabled on a child/lite device.",
+      ...cur,
+    };
+  }
+  let nextTarget = cur.target;
+  if (target !== undefined && target !== null) {
+    const rawTarget = String(target).trim();
+    if (!rawTarget) {
+      return { ok: false, error: "invalid mesh target: empty", ...cur };
+    }
+    const cand = normalizeMeshTarget(rawTarget, "");
+    if (!cand || !MESH_TARGETS.includes(cand)) {
+      return { ok: false, error: `invalid mesh target: ${target}`, ...cur };
+    }
+    nextTarget = cand;
+  }
+  let nextPosture = cur.posture;
+  if (posture !== undefined && posture !== null && String(posture).trim() !== "") {
+    const candP = String(posture).trim().toLowerCase();
+    if (!MESH_POSTURES.includes(candP)) {
+      return { ok: false, error: `invalid posture: ${posture}`, ...cur };
+    }
+    nextPosture = candP;
+  }
+  const doc = {
+    schema_version: 1,
+    target: nextTarget,
+    posture: nextPosture,
+    updated_at: new Date().toISOString(),
+  };
+  writeJsonWithFs(fsImpl, path.join(homeDir, ".aither", "mesh-target.json"), doc);
+  return { ok: true, ...doc };
+}
+
+function readWorkerLendingState({ homeDir = os.homedir(), fsImpl = fs } = {}) {
+  const raw = readJsonObjSafe(path.join(homeDir, ".aither", "worker-lending.json"), fsImpl);
+  const pol = readDevicePolicy({ homeDir, fsImpl });
+  const parNum = Number(raw.parallel);
+  const parallel = Number.isFinite(parNum) ? Math.max(1, Math.min(4, Math.round(parNum))) : 1;
+  return {
+    schema_version: 1,
+    worker_on: Boolean(raw.worker_on) && !pol.child_restricted,
+    kv_lending: Boolean(raw.kv_lending) && !pol.child_restricted,
+    only_charging: raw.only_charging === undefined ? true : Boolean(raw.only_charging),
+    only_wifi: raw.only_wifi === undefined ? true : Boolean(raw.only_wifi),
+    parallel,
+    child_restricted: pol.child_restricted,
+    updated_at: String(raw.updated_at || ""),
+  };
+}
+
+function writeWorkerLendingState(updates = {}, { homeDir = os.homedir(), fsImpl = fs } = {}) {
+  const pol = readDevicePolicy({ homeDir, fsImpl });
+  const cur = readWorkerLendingState({ homeDir, fsImpl });
+  if (pol.child_restricted) {
+    return {
+      ok: false,
+      error: "child_device_restricted",
+      detail: "Worker and KVHolder lending are disabled on a child/lite device.",
+      ...cur,
+    };
+  }
+  const u = updates && typeof updates === "object" ? updates : {};
+  const parRaw = u.parallel !== undefined ? Number(u.parallel) : cur.parallel;
+  const parallel = Number.isFinite(parRaw) ? Math.max(1, Math.min(4, Math.round(parRaw))) : cur.parallel;
+  const doc = {
+    schema_version: 1,
+    worker_on: u.worker_on !== undefined ? Boolean(u.worker_on) : cur.worker_on,
+    kv_lending: u.kv_lending !== undefined ? Boolean(u.kv_lending) : cur.kv_lending,
+    only_charging: u.only_charging !== undefined ? Boolean(u.only_charging) : cur.only_charging,
+    only_wifi: u.only_wifi !== undefined ? Boolean(u.only_wifi) : cur.only_wifi,
+    parallel,
+    updated_at: new Date().toISOString(),
+  };
+  writeJsonWithFs(fsImpl, path.join(homeDir, ".aither", "worker-lending.json"), doc);
+  return { ok: true, child_restricted: false, ...doc };
+}
+
+function readHearthConsentState({ homeDir = os.homedir(), fsImpl = fs } = {}) {
+  const raw = readJsonObjSafe(path.join(homeDir, ".aither", "hearth-consent.json"), fsImpl);
+  const pol = readDevicePolicy({ homeDir, fsImpl });
+  const styleRaw = String(raw.wear_style || "aither").trim().toLowerCase();
+  const wear_style = Object.prototype.hasOwnProperty.call(WEAR_PALETTES, styleRaw) ? styleRaw : "aither";
+  return {
+    schema_version: 1,
+    child_device: pol.child_device,
+    profile_kind: pol.profile_kind,
+    child_restricted: pol.child_restricted,
+    calendar_read_only: pol.child_restricted ? false : Boolean(raw.calendar_read_only),
+    mail_read_only: pol.child_restricted ? false : Boolean(raw.mail_read_only),
+    continuous_voice: pol.child_restricted ? false : Boolean(raw.continuous_voice),
+    wear_style,
+    updated_at: String(raw.updated_at || ""),
+  };
+}
+
+function writeHearthConsentState(updates = {}, { homeDir = os.homedir(), fsImpl = fs } = {}) {
+  const filePath = path.join(homeDir, ".aither", "hearth-consent.json");
+  const raw = readJsonObjSafe(filePath, fsImpl);
+  const pol = readDevicePolicy({ homeDir, fsImpl });
+  const cur = readHearthConsentState({ homeDir, fsImpl });
+  const u = updates && typeof updates === "object" ? updates : {};
+  const existingRestricted = Boolean(
+    pol.child_restricted
+    || cur.child_restricted
+    || raw.child_device
+    || String(raw.profile_kind || "").trim().toLowerCase() === "child",
+  );
+  const attemptsClearChild = u.child_device === false
+    || (u.profile_kind !== undefined && String(u.profile_kind).trim().toLowerCase() !== "child");
+  if (existingRestricted && (attemptsClearChild || u.calendar_read_only === true || u.mail_read_only === true || u.continuous_voice === true)) {
+    return {
+      ok: false,
+      error: "child_device_restricted",
+      detail: "Child/lite device restrictions cannot be cleared or bypassed.",
+      ...cur,
+    };
+  }
+  const nextChild = existingRestricted ? true : (u.child_device !== undefined ? Boolean(u.child_device) : cur.child_device);
+  const nextKind = nextChild ? "child" : String(u.profile_kind || cur.profile_kind || "owner").trim().toLowerCase();
+  const restricted = nextChild || nextKind === "child";
+  if (restricted && (u.calendar_read_only === true || u.mail_read_only === true || u.continuous_voice === true)) {
+    return {
+      ok: false,
+      error: "child_device_restricted",
+      detail: "Calendar, Mail, and continuous assistant switches are disabled on a child/lite device.",
+      ...cur,
+    };
+  }
+  const styleCand = String(u.wear_style || cur.wear_style || "aither").trim().toLowerCase();
+  const wear_style = Object.prototype.hasOwnProperty.call(WEAR_PALETTES, styleCand) ? styleCand : cur.wear_style;
+  const doc = {
+    schema_version: 1,
+    child_device: nextChild,
+    profile_kind: nextKind,
+    calendar_read_only: restricted ? false : (u.calendar_read_only !== undefined ? Boolean(u.calendar_read_only) : Boolean(raw.calendar_read_only)),
+    mail_read_only: restricted ? false : (u.mail_read_only !== undefined ? Boolean(u.mail_read_only) : Boolean(raw.mail_read_only)),
+    continuous_voice: restricted ? false : (u.continuous_voice !== undefined ? Boolean(u.continuous_voice) : Boolean(raw.continuous_voice)),
+    wear_style,
+    updated_at: new Date().toISOString(),
+  };
+  writeJsonWithFs(fsImpl, filePath, doc);
+  return { ok: true, child_restricted: restricted, ...doc };
+}
+
+function normalizePairCode(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (s.includes("://")) {
+    try {
+      const u = new URL(s);
+      const scheme = u.protocol.replace(/:$/, "").toLowerCase();
+      const host = u.hostname.toLowerCase();
+      const p = (u.pathname || "/").replace(/\/+$/, "") || "/";
+      if (scheme === "aither") {
+        if (host !== "link") return null;
+      } else if (scheme === "https") {
+        if (u.port) return null;
+        if (!(host === "aitherium.com" || host.endsWith(".aitherium.com"))) return null;
+        if (p !== "/auth/device" && p !== "/link") return null;
+      } else {
+        return null;
+      }
+      const cand = u.searchParams.get("user_code") || u.searchParams.get("code") || "";
+      return normalizePairCode(cand);
+    } catch {
+      return null;
+    }
+  }
+  const cleaned = s.replace(/[-\s\u2011\u2013]/g, "").toUpperCase();
+  if (!/^[A-Z0-9]{8}$/.test(cleaned)) return null;
+  return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
+}
+
+function buildDeviceLinkUrl(code) {
+  const norm = normalizePairCode(code);
+  return norm ? `https://app.aitherium.com/auth/device?code=${norm}` : "";
+}
+
+async function submitDevicePairCode(raw, {
+  homeDir = os.homedir(),
+  fsImpl = fs,
+  fetchImpl = globalThis.fetch,
+  openExternal = null,
+} = {}) {
+  const pol = readDevicePolicy({ homeDir, fsImpl });
+  if (pol.child_restricted) {
+    return {
+      ok: false,
+      error: "child_device_restricted",
+      detail: "A grown-up in your family links new devices. Ask them to approve the code.",
+    };
+  }
+  const code = normalizePairCode(raw);
+  if (!code) {
+    return { ok: false, error: "invalid_code", detail: "Enter an 8-character device code like ABCD-2345." };
+  }
+  const linkUrl = buildDeviceLinkUrl(code);
+  let token = "";
+  try {
+    const auth = readJsonObjSafe(path.join(homeDir, ".aither", "auth.json"), fsImpl);
+    const profs = auth.profiles && typeof auth.profiles === "object" ? auth.profiles : {};
+    for (const k of [auth.active_profile, "api.aitherium.com", "idp.aitherium.com", "portal", ...Object.keys(profs)]) {
+      if (!k || k === "local") continue;
+      const t = String(profs[k]?.access_token || profs[k]?.token || "").trim();
+      if (t) { token = t; break; }
+    }
+    if (!token) token = String(auth.access_token || auth.token || "").trim();
+  } catch { /* ignore */ }
+
+  if (token && typeof fetchImpl === "function") {
+    try {
+      const res = await fetchImpl("https://app.aitherium.com/api/auth/device-authorize", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ user_code: code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.status === "authorized") {
+        const clientName = String(data.client_name || "The device").trim();
+        return { ok: true, code, linkUrl, clientName, detail: `${clientName} is signed in.` };
+      }
+      if (res.status === 400 || res.status === 404) {
+        return { ok: false, code, linkUrl, error: `http_${res.status}`, detail: "Code wrong or expired." };
+      }
+      if (res.status === 401) {
+        return { ok: false, code, linkUrl, error: "unauthorized", detail: "Sign in to Aither first." };
+      }
+      if (res.status === 403) {
+        return { ok: false, code, linkUrl, error: "forbidden", detail: String(data?.detail || "Forbidden.") };
+      }
+    } catch (err) {
+      return { ok: false, code, linkUrl, error: "network_error", detail: String(err?.message || err) };
+    }
+  }
+  if (typeof openExternal === "function") {
+    try { openExternal(linkUrl); } catch { /* ignore */ }
+  }
+  return { ok: true, code, linkUrl, handedOff: true, detail: `Opened device link for ${code}.` };
+}
+
 module.exports = {
   LEFT_WIDTH,
   LEFT_MINI_WIDTH,
@@ -5257,6 +6597,21 @@ module.exports = {
   DEFAULT_THEME,
   SPIRIT_URLS,
   STRATAGEM_WIN_COMMANDS,
+  MESH_TARGETS,
+  MESH_POSTURES,
+  ANDROID_CLUSTERS,
+  WEAR_PALETTES,
+  normalizeMeshTarget,
+  readDevicePolicy,
+  readMeshTargetState,
+  writeMeshTargetState,
+  readWorkerLendingState,
+  writeWorkerLendingState,
+  readHearthConsentState,
+  writeHearthConsentState,
+  normalizePairCode,
+  buildDeviceLinkUrl,
+  submitDevicePairCode,
   isAitheriumHostedUrl,
   isAitheriumLoginUrl,
   isFirstVisitReturnBounce,
@@ -5270,8 +6625,11 @@ module.exports = {
   normalizeThemePayload,
   toAwnixLiveTheme,
   readThemeTimestampMs,
+  normalizeLayoutMode,
+  clampWindowRectToWorkArea,
   isLinuxZenLayout,
   findLinuxBinary,
+  buildCanonicalWorkspaceRecord,
   loadStratagems,
   shapeGenesisExpeditions,
   findAvatarPortraitDataUrl,

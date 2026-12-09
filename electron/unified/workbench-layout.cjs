@@ -52,11 +52,16 @@ function normalizeUrlInput(input, homeUrl = "https://aithr.net") {
 function computeLayout({ mode = "workbench", width = 1440, height = 900, layout = {}, splitCount = 1, customerSingleApp = false } = {}) {
   const W = Math.max(240, Math.round(Number(width) || 1440));
   const H = Math.max(220, Math.round(Number(height) || 900));
+  const rawLayoutMode = String(layout?.layoutMode || layout?.layout_mode || "").trim().toLowerCase();
+  const isZen = Boolean(layout?.zen === true || rawLayoutMode === "zen" || rawLayoutMode === "minimal");
 
-  // Pure single-app customer mode (e.g. GargBot): 100% of window = tenant app, zero extra chrome.
+  // Pure single-app customer mode (e.g. GargBot): 100% of window = tenant app, zero extra chrome;
+  // supports toggleable Zen mode cleanly without breaking full-bleed single-app geometry.
   if (customerSingleApp) {
     return {
       mode: "desktop",
+      zen: isZen,
+      layoutMode: isZen ? "zen" : "command",
       shell: { x: 0, y: 0, width: 0, height: 0 },
       rail: null,
       chat: null,
@@ -69,6 +74,8 @@ function computeLayout({ mode = "workbench", width = 1440, height = 900, layout 
   if (mode === "avatar") {
     return {
       mode: "avatar",
+      zen: false,
+      layoutMode: "command",
       shell: { x: 0, y: 0, width: W, height: H },
       rail: null,
       chat: null,
@@ -78,10 +85,35 @@ function computeLayout({ mode = "workbench", width = 1440, height = 900, layout 
     };
   }
 
+  if (isZen) {
+    const contentRect = { x: 0, y: 0, width: W, height: H };
+    const panes = mode === "workbench" ? Math.max(1, Math.min(2, Math.round(Number(splitCount) || 1))) : 1;
+    let browserViews = [contentRect];
+    let dividers = [];
+    if (panes > 1) {
+      const splitRes = browserPanes.layoutPanes(contentRect, browserPanes.defaultSizes(panes), "horizontal");
+      browserViews = splitRes.panes;
+      dividers = splitRes.dividers;
+    }
+    return {
+      mode: mode === "workbench" ? "workbench" : "desktop",
+      zen: true,
+      layoutMode: "zen",
+      shell: { x: 0, y: 0, width: 0, height: 0 },
+      rail: null,
+      chat: null,
+      browserChrome: null,
+      browserViews,
+      dividers,
+    };
+  }
+
   if (mode === "desktop") {
     const topH = DESKTOP_TOPBAR_HEIGHT;
     return {
       mode: "desktop",
+      zen: false,
+      layoutMode: "command",
       shell: { x: 0, y: 0, width: W, height: H },
       rail: null,
       chat: null,

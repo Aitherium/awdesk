@@ -29,9 +29,15 @@ contextBridge.exposeInMainWorld("aitherShell", {
   openUserHub: () => ipcRenderer.invoke("aither-shell:user-hub"),
   toggleVisionWatch: () => ipcRenderer.invoke("aither-shell:vision-watch"),
   getShellState: () => ipcRenderer.invoke("aither-shell:get-state"),
+  setLayout: (mode) => ipcRenderer.invoke("aither-shell:set-layout", String(mode || "")),
+  toggleZen: () => ipcRenderer.invoke("aither-shell:toggle-zen"),
   toggleLeftOverlay: () => ipcRenderer.invoke("aither-shell:toggle-left-overlay"),
   setLeftOverlay: (enabled) => ipcRenderer.invoke("aither-shell:set-left-overlay", Boolean(enabled)),
-  onShellState: (cb) => ipcRenderer.on("aither-shell:shell-state", (_e, st) => cb(st)),
+  onShellState: (cb) => {
+    const fn = (_e, st) => cb(st);
+    ipcRenderer.on("aither-shell:shell-state", fn);
+    return () => ipcRenderer.removeListener("aither-shell:shell-state", fn);
+  },
   getVirtualDesktops: (force = false) => ipcRenderer.invoke("aither-shell:virtual-desktops", Boolean(force)),
   switchDesktop: (index) => ipcRenderer.invoke("aither-shell:switch-desktop", Number(index) || 1),
   newDesktop: () => ipcRenderer.invoke("aither-shell:new-desktop"),
@@ -82,6 +88,8 @@ contextBridge.exposeInMainWorld("aitherShell", {
   onTab: (cb) => ipcRenderer.on("aither-shell:tab", (_e, tab) => cb(tab)),
   onDictateMode: (cb) => ipcRenderer.on("aither-shell:dictate-mode", (_e, mode) => cb(mode)),
   onBubble: (cb) => ipcRenderer.on("aither-shell:bubble", (_e, payload) => cb(payload)),
+  onBubbleResolved: (cb) => ipcRenderer.on("aither-shell:bubble-resolved", (_e, info) => cb(info)),
+  onOsd: (cb) => ipcRenderer.on("aither-shell:osd", (_e, payload) => cb(payload)),
   onHotbarLayer: (cb) => ipcRenderer.on("aither-shell:hotbar-layer", (_e, layer) => cb(layer)),
   getMeshStatus: () => ipcRenderer.invoke("aither-shell:mesh-status"),
   pingMeshPeer: (target) => ipcRenderer.invoke("aither-shell:mesh-ping", String(target || "")),
@@ -90,4 +98,17 @@ contextBridge.exposeInMainWorld("aitherShell", {
   appWindowControl: (key, action) => ipcRenderer.invoke("aither-shell:app-window-ctl", { key: String(key || ""), action: String(action || "") }),
   mcSnapshot: () => ipcRenderer.invoke("aither-shell:mc-snapshot"),
   mcExec: (cmd) => ipcRenderer.invoke("aither-shell:mc-exec", String(cmd || "")),
+  setMeshTarget: (target, posture = "") => ipcRenderer.invoke(
+    "aither-shell:mc-exec",
+    posture ? `mesh.target ${String(target || "")} ${String(posture)}` : `mesh.target ${String(target || "")}`,
+  ),
+  setWorkerLending: (opts = {}) => ipcRenderer.invoke(
+    "aither-shell:mc-exec",
+    `worker.set ${JSON.stringify(opts && typeof opts === "object" ? opts : {})}`,
+  ),
+  submitPairCode: (codeOrUrl = "") => ipcRenderer.invoke("aither-shell:mc-exec", `pair.code ${String(codeOrUrl || "")}`),
+  setHearthConsent: (opts = {}) => ipcRenderer.invoke(
+    "aither-shell:mc-exec",
+    `hearth.consent ${JSON.stringify(opts && typeof opts === "object" ? opts : {})}`,
+  ),
 });

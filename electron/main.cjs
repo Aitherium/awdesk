@@ -292,6 +292,7 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   switchVirtualDesktop: (delta) => ensureDesktopRightHook().switchVirtualDesktop(delta),
   newVirtualDesktop: () => ensureDesktopRightHook().newVirtualDesktop(),
   onReadContext: (opts) => orbWindow.readActiveContext(opts),
+  onBeforeShowBubble: () => { try { orbWindow.closeBubble?.(); } catch { /* ignore */ } },
   speakAloud: (text) => { try { speakAloud(String(text || "").slice(0, 320)); } catch { /* ignore */ } },
   getRecordingState: () => {
     try {
@@ -315,6 +316,14 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
     try { if (tray) refreshTrayMenu(); } catch { /* ignore */ }
   },
 });
+try {
+  orbWindow.setBeforeOpenBubble?.(() => {
+    try { encasingShell.closeBubbleIfUnpinned?.(); } catch { /* ignore */ }
+  });
+  orbWindow.setOpenCopilot?.((prefill) => {
+    try { encasingShell.dispatchAction?.("chat.open", { focusTab: "chat", prefill: String(prefill || "") }); } catch { /* ignore */ }
+  });
+} catch { /* ignore */ }
 
 // The empty-desktop right-click arrives from the native WH_MOUSE_LL helper
 // (desktop-right-hook.cjs + native/windows/DeskMouseHook.cs). Built lazily with the
@@ -335,18 +344,21 @@ function ensureDesktopRightHook() {
         // Suppress the initial boot mode announcement so no top-right bubble pops up on startup.
         if (prev && prev !== m) {
           const txt = m === "touchpad"
-            ? "Mouse Mode: TOUCHPAD (Mid-Click ↔/↕ · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
+            ? "Mouse Mode: TOUCHPAD"
             : (m === "browse"
-              ? "Mouse Mode: BROWSE (Native clicks · M4+Swipe=3F · M5+Swipe=4F · Super+Drag)"
-              : "Mouse Mode: OFF (Pure Windows · M4+M5 to re-enable)");
-          encasingShell.showBubble(txt, 2200, { source: "input-gesture", persistent: false });
+              ? "Mouse Mode: BROWSE"
+              : "Mouse Mode: OFF");
+          const sub = m === "touchpad"
+            ? "Mid-Click ↔/↕ · M4/M5 swipe"
+            : (m === "browse" ? "Native clicks · M4/M5 swipe" : "M4+M5 to re-enable");
+          encasingShell.showOsd(txt, 2000, { sub, source: "input-gesture" });
         }
         if (tray) refreshTrayMenu();
       } else if (g === "scroll_axis") {
-        encasingShell.showBubble(
-          ev.axis === "horizontal" ? "↔ Horizontal Scroll ON (Middle-click to return ↕)" : "↕ Vertical Scroll restored",
-          1600,
-          { source: "input-gesture", persistent: false },
+        encasingShell.showOsd(
+          ev.axis === "horizontal" ? "↔ Horizontal Scroll ON" : "↕ Vertical Scroll restored",
+          1500,
+          { sub: ev.axis === "horizontal" ? "Middle-click to return ↕" : "", source: "input-gesture" },
         );
       } else if (g === "3f_hold" || g === "super_3f_hold") {
         void encasingShell.openDictate("once");
@@ -372,9 +384,8 @@ function ensureDesktopRightHook() {
         if (!ev || !ev.handled) {
           try { void ensureDesktopRightHook().snapWindow?.(side); } catch { /* ignore */ }
         }
-        encasingShell.showBubble(side === "left" ? "◧ Window snapped Left" : "◨ Window snapped Right", 1400, {
+        encasingShell.showOsd(side === "left" ? "◧ Window snapped Left" : "◨ Window snapped Right", 1400, {
           source: "input-gesture",
-          persistent: false,
         });
       } else if (g === "4f_left" || g === "4f_right") {
         const delta = g === "4f_left" ? -1 : 1;
@@ -382,9 +393,8 @@ function ensureDesktopRightHook() {
           try { void ensureDesktopRightHook().switchVirtualDesktop?.(delta); } catch { /* ignore */ }
         }
         try { encasingShell.notifyVirtualDesktopsChanged?.(); } catch { /* ignore */ }
-        encasingShell.showBubble(delta < 0 ? "◂ Previous Desktop" : "▸ Next Desktop", 1300, {
+        encasingShell.showOsd(delta < 0 ? "◂ Previous Desktop" : "▸ Next Desktop", 1300, {
           source: "input-gesture",
-          persistent: false,
         });
       } else if (g === "desktop_switched") {
         try { encasingShell.notifyVirtualDesktopsChanged?.(); } catch { /* ignore */ }
@@ -5739,12 +5749,23 @@ function trayTemplateNow() {
     }
     return rows;
   })();
+  const layoutModeRow = (() => {
+    if (process.platform === "linux") return linuxLayoutRow;
+    const st = encasingShell.getState();
+    const isZen = Boolean(st && (st.zen || st.layoutMode === "zen"));
+    return {
+      label: isZen
+        ? "⇄ Exit Zen Mode → Command Cockpit (Super+Shift+A)"
+        : "⇄ Switch to Zen Mode (Super+Shift+A)",
+      click: () => void encasingShell.toggleZen().then(() => refreshTrayMenu()),
+    };
+  })();
   const compact = [
     {
       label: "✦ Radial Constellation (Ctrl+Alt+R)",
       click: () => void encasingShell.toggleRadial(),
     },
-    ...(linuxLayoutRow ? [linuxLayoutRow] : []),
+    ...(layoutModeRow ? [layoutModeRow] : []),
     ...linuxQuickRows,
     {
       label: encasingShell.isActive()
@@ -8916,6 +8937,10 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       // A desk hotkey while Ctrl+Alt is held is a CHORD, not hold-to-draw (ink-hold.cjs).
       const onPress = () => {
         try { require("./ink-window.cjs").noteHotkey(); } catch { /* ink not loaded */ }
+        if (id === "avatar.toggle" && encasingShell && (encasingShell.isActive?.() || deskPostureState.customer || process.argv.includes("--gargbot"))) {
+          void encasingShell.toggleZen().then(() => refreshTrayMenu());
+          return;
+        }
         return runCommand(id, undefined, { surface: "shortcut" });
       };
       if (!globalShortcut.register(key, onPress)) {
@@ -8932,6 +8957,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // Switchable Encasing OS Shell (Win32 AppBar / Wayland Layer-Shell), awconnect Sidecar, Multi-Ring Fairy Radial & MMO Hotbar
     const encasingShortcuts = [
       ["CommandOrControl+Alt+Shift+A", () => { void encasingShell.toggleShell().then(() => refreshTrayMenu()); }],
+      ["Super+Shift+A", () => { void encasingShell.toggleZen().then(() => refreshTrayMenu()); }],
       ["CommandOrControl+Alt+Shift+C", () => { void encasingShell.toggleRight("connect"); }],
       ["CommandOrControl+Alt+R", () => { void encasingShell.toggleRadial(); }],
       ["CommandOrControl+Alt+A", () => { encasingShell.dispatchAction?.("agent.do"); }],
