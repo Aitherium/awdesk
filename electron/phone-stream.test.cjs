@@ -10,6 +10,7 @@ const path = require("node:path");
 
 const {
   audienceOf,
+  bodySha256Hex,
   createPhoneLink,
   helloMessage,
   lanAddressesOf,
@@ -31,10 +32,10 @@ function phoneKey() {
   return { privateKey, pub: der.subarray(der.length - 32).toString("hex") };
 }
 
-function makeHello(key, deviceId, relay = audienceOf(DESK)) {
+function makeHello(key, deviceId, { relay = audienceOf(DESK), method = "GET", route = "/link/screen", rawBody = "" } = {}) {
   const ts = Math.floor(Date.now() / 1000);
   const nonce = nodeCrypto.randomBytes(12).toString("base64url");
-  const sig = nodeCrypto.sign(null, helloMessage(relay, deviceId, ts, nonce), key.privateKey).toString("base64");
+  const sig = nodeCrypto.sign(null, helloMessage(relay, deviceId, ts, nonce, method, route, bodySha256Hex(rawBody)), key.privateKey).toString("base64");
   return Buffer.from(JSON.stringify({ auth: "device", device_id: deviceId, relay, ts, nonce, sig })).toString("base64url");
 }
 
@@ -126,18 +127,20 @@ test("POST /link/pair-qr pairs an enrolled phone over Wi-Fi/LAN with a single-us
 
     // 2. Wrong QR code is refused
     const issued = link.issuePairCode({ ttlMs: 60_000 });
+    const badBody = JSON.stringify({ code: "deadbeef0000000000000000", model: "Pixel 10 Pro Fold" });
     const badPair = await fetch(`http://127.0.0.1:${port}/link/pair-qr`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-aither-device-hello": makeHello(k, "kvh-fold") },
-      body: JSON.stringify({ code: "deadbeef0000000000000000", model: "Pixel 10 Pro Fold" }),
+      headers: { "content-type": "application/json", "x-aither-device-hello": makeHello(k, "kvh-fold", { method: "POST", route: "/link/pair-qr", rawBody: badBody }) },
+      body: badBody,
     });
     assert.equal(badPair.status, 403);
 
     // 3. Valid one-time QR code pins the phone immediately
+    const okPairRaw = JSON.stringify({ code: issued.code, model: "Pixel 10 Pro Fold" });
     const okPair = await fetch(`http://127.0.0.1:${port}/link/pair-qr`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-aither-device-hello": makeHello(k, "kvh-fold") },
-      body: JSON.stringify({ code: issued.code, model: "Pixel 10 Pro Fold" }),
+      headers: { "content-type": "application/json", "x-aither-device-hello": makeHello(k, "kvh-fold", { method: "POST", route: "/link/pair-qr", rawBody: okPairRaw }) },
+      body: okPairRaw,
     });
     assert.equal(okPair.status, 200);
     const okBody = await okPair.json();
@@ -148,8 +151,8 @@ test("POST /link/pair-qr pairs an enrolled phone over Wi-Fi/LAN with a single-us
     // 4. Single-use: replaying the same QR code fails
     const replay = await fetch(`http://127.0.0.1:${port}/link/pair-qr`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-aither-device-hello": makeHello(k, "kvh-fold") },
-      body: JSON.stringify({ code: issued.code, model: "Pixel 10 Pro Fold" }),
+      headers: { "content-type": "application/json", "x-aither-device-hello": makeHello(k, "kvh-fold", { method: "POST", route: "/link/pair-qr", rawBody: okPairRaw }) },
+      body: okPairRaw,
     });
     assert.equal(replay.status, 403);
 

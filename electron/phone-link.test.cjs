@@ -11,7 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const {
-  adkEnrollment, audienceOf, createFileShelf, createPhoneLink, helloMessage, safeFileName,
+  adkEnrollment, audienceOf, bodySha256Hex, createFileShelf, createPhoneLink, helloMessage, safeFileName,
 } = require("./phone-link.cjs");
 
 const DESK = "desk-pc-1234abcd";
@@ -22,18 +22,38 @@ function phoneKey() {
   return { privateKey, pub: der.subarray(der.length - 32).toString("hex") };
 }
 
-function hello(key, deviceId, { relay = audienceOf(DESK), ts = Math.floor(Date.now() / 1000), nonce } = {}) {
+function hello(
+  key,
+  deviceId,
+  {
+    relay = audienceOf(DESK),
+    ts = Math.floor(Date.now() / 1000),
+    nonce,
+    method = "POST",
+    route = "/link/hello",
+    body = {},
+    rawBody,
+  } = {},
+) {
   const n = nonce || nodeCrypto.randomBytes(12).toString("base64url");
-  const sig = nodeCrypto.sign(null, helloMessage(relay, deviceId, ts, n), key.privateKey).toString("base64");
+  const raw = rawBody !== undefined ? rawBody : (method === "POST" ? JSON.stringify(body || {}) : "");
+  const bodyHash = bodySha256Hex(raw);
+  const sig = nodeCrypto.sign(null, helloMessage(relay, deviceId, ts, n, method, route, bodyHash), key.privateKey).toString("base64");
   return Buffer.from(JSON.stringify({ auth: "device", device_id: deviceId, relay, ts, nonce: n, sig })).toString("base64url");
 }
 
-async function call(port, route, { header, body, method = "POST", origin } = {}) {
+function signFor(key, deviceId, route, body, opts = {}) {
+  return hello(key, deviceId, { ...opts, method: opts.method || "POST", route, body });
+}
+
+async function call(port, route, { header, key, deviceId, helloOpts, body, method = "POST", origin } = {}) {
+  const raw = method === "POST" ? JSON.stringify(body || {}) : undefined;
   const headers = { "content-type": "application/json" };
-  if (header) headers["x-aither-device-hello"] = header;
+  const h = header || (key ? signFor(key, deviceId || "phone-1", route, body, { ...helloOpts, method, rawBody: raw || "" }) : undefined);
+  if (h) headers["x-aither-device-hello"] = h;
   if (origin) headers.origin = origin;
   const res = await fetch(`http://127.0.0.1:${port}${route}`, {
-    method, headers, body: method === "POST" ? JSON.stringify(body || {}) : undefined,
+    method, headers, body: raw,
   });
   return { status: res.status, body: await res.json() };
 }
@@ -63,7 +83,7 @@ test("handshake: an unenrolled device is refused and never reaches the approval 
   assert.equal(r.status, 403);
   assert.match(r.body.error, /cannot confirm this phone is enrolled/);
   assert.equal(approvals.length, 0);
-  const d = await call(port, "/link/do", { header: hello(stranger, "phone-stranger"), body: { action: "state" } });
+  const d = await call(port, "/link/do", { header: signFor(stranger, "phone-stranger", "/link/do", { action: "state" }), body: { action: "state" } });
   assert.equal(d.status, 403);
   link.closeAll();
 });
@@ -95,13 +115,13 @@ test("enrolled phone: pending until the owner approves on the PC, then pinned an
   const k = phoneKey();
   const { link, approvals } = setup({ enrolled: { "phone-1": k.pub } });
   const port = await link.openFor("R5CT", "Pixel 8");
-  const first = await call(port, "/link/hello", { header: hello(k, "phone-1"), body: { model: "Pixel 8" } });
+  const first = await call(port, "/link/hello", { header: signFor(k, "phone-1", "/link/hello", { model: "Pixel 8" }), body: { model: "Pixel 8" } });
   assert.equal(first.body.state, "pending");
-  assert.equal((await call(port, "/link/do", { header: hello(k, "phone-1"), body: { action: "state" } })).status, 403);
+  assert.equal((await call(port, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "state" }), body: { action: "state" } })).status, 403);
   await settle();
   assert.deepEqual(approvals, [{ deviceId: "phone-1", model: "Pixel 8" }]);
   assert.equal((await call(port, "/link/hello", { header: hello(k, "phone-1") })).body.state, "approved");
-  const ok = await call(port, "/link/do", { header: hello(k, "phone-1"), body: { action: "state" } });
+  const ok = await call(port, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "state" }), body: { action: "state" } });
   assert.deepEqual(ok.body, { ok: true, desktop: "shown" });
   assert.equal(link.pinned()["phone-1"].pub, k.pub);
   link.closeAll();
@@ -120,11 +140,11 @@ test("bridge: a non-allowlisted action is a 403, even for an approved phone", as
   await settle();
   await call(port, "/link/hello", { header: hello(k, "phone-1") });
   for (const action of ["shell.exec", "commands/run", "fleet.down", "", "__proto__"]) {
-    const r = await call(port, "/link/do", { header: hello(k, "phone-1"), body: { action } });
+    const r = await call(port, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action }), body: { action } });
     assert.equal(r.status, 403, action);
   }
   // an allowlisted name the desk did not wire is refused too
-  assert.equal((await call(port, "/link/do", { header: hello(k, "phone-1"), body: { action: "file.get" } })).status, 403);
+  assert.equal((await call(port, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "file.get" }), body: { action: "file.get" } })).status, 403);
   assert.deepEqual(ran, []);
   assert.equal((await call(port, "/commands/run", { header: hello(k, "phone-1") })).status, 404);
   link.closeAll();
@@ -170,12 +190,12 @@ test("revocable from both sides: phone /link/revoke and the desk's forget unpin"
   await call(port, "/link/hello", { header: hello(k, "phone-1") });
   await settle();
   assert.ok(link.pinned()["phone-1"]);
-  assert.equal((await call(port, "/link/revoke", { header: hello(k, "phone-1") })).body.state, "forgotten");
+  assert.equal((await call(port, "/link/revoke", { header: signFor(k, "phone-1", "/link/revoke", {}) })).body.state, "forgotten");
   assert.equal(link.pinned()["phone-1"], undefined);
   await call(port, "/link/hello", { header: hello(k, "phone-1") });
   await settle();
   assert.equal(link.forget("phone-1"), true);
-  assert.equal((await call(port, "/link/do", { header: hello(k, "phone-1"), body: { action: "state" } })).status, 403);
+  assert.equal((await call(port, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "state" }), body: { action: "state" } })).status, 403);
   link.closeAll();
 });
 
@@ -194,7 +214,7 @@ test("offline: a pinned phone keeps working without Identity; removed in Devices
     approve: async () => true, actions: { state: async () => ({ ok: true }) } });
   const p2 = await offline.openFor("R5CT", "Pixel 8");
   assert.equal((await call(p2, "/link/hello", { header: hello(k, "phone-1") })).body.state, "approved");
-  assert.equal((await call(p2, "/link/do", { header: hello(k, "phone-1"), body: { action: "state" } })).status, 200);
+  assert.equal((await call(p2, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "state" }), body: { action: "state" } })).status, 200);
   offline.closeAll();
   identity = { status: "removed" };
   const removed = createPhoneLink({ dataDir, deskId: () => DESK, enrollment: async () => identity,
@@ -303,11 +323,11 @@ test("mesh/remote: only a phone approved over the cable; never a new approval pr
   const m = await meshCall(mport, "/link/hello", { header: hello(k, "phone-1") });
   assert.equal(m.body.state, "approved");
   assert.equal(m.transport, "mesh");
-  const r = await meshCall(mport, "/link/do", { header: hello(k, "phone-1"), body: { action: "state" }, via: "tunnel" });
+  const r = await meshCall(mport, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "state" }), body: { action: "state" }, via: "tunnel" });
   assert.equal(r.status, 200);
   assert.equal(r.transport, "remote");
   // the same allowlist on every transport
-  assert.equal((await meshCall(mport, "/link/do", { header: hello(k, "phone-1"), body: { action: "shell.exec" } })).status, 403);
+  assert.equal((await meshCall(mport, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "shell.exec" }), body: { action: "shell.exec" } })).status, 403);
   const info = await meshCall(mport, "/link/info");
   assert.equal(info.body.desk_id, DESK);
   assert.equal(info.body.name, undefined, "the mesh does not tell strangers the PC's name");
@@ -322,19 +342,19 @@ test("remote session idles out; the phone must say hello again", async () => {
   const link = createPhoneLink({ dataDir, deskId: () => DESK, now: () => t, approve: async () => true,
     enrollment: async () => ({ status: "enrolled", pub: k.pub }), actions: { state: async () => ({ ok: true }) } });
   const cport = await link.openFor("R5CT", "Pixel 8");
-  const sign = () => hello(k, "phone-1", { ts: Math.floor(t / 1000) });
-  await call(cport, "/link/hello", { header: sign() });
+  const sign = (route = "/link/hello", body = {}) => signFor(k, "phone-1", route, body, { ts: Math.floor(t / 1000) });
+  await call(cport, "/link/hello", { header: sign("/link/hello") });
   await settle();
   link.closeFor("R5CT");
   const mport = await link.openMesh("127.0.0.1", 0);
-  await meshCall(mport, "/link/hello", { header: sign() });
-  assert.equal((await meshCall(mport, "/link/do", { header: sign(), body: { action: "state" } })).status, 200);
+  await meshCall(mport, "/link/hello", { header: sign("/link/hello") });
+  assert.equal((await meshCall(mport, "/link/do", { header: sign("/link/do", { action: "state" }), body: { action: "state" } })).status, 200);
   t += IDLE_MS + 1000;
-  const idle = await meshCall(mport, "/link/do", { header: sign(), body: { action: "state" } });
+  const idle = await meshCall(mport, "/link/do", { header: sign("/link/do", { action: "state" }), body: { action: "state" } });
   assert.equal(idle.status, 403);
   assert.equal(idle.body.idle, true);
-  await meshCall(mport, "/link/hello", { header: sign() });
-  assert.equal((await meshCall(mport, "/link/do", { header: sign(), body: { action: "state" } })).status, 200);
+  await meshCall(mport, "/link/hello", { header: sign("/link/hello") });
+  assert.equal((await meshCall(mport, "/link/do", { header: sign("/link/do", { action: "state" }), body: { action: "state" } })).status, 200);
   link.closeAll();
 });
 
@@ -348,9 +368,9 @@ test("revocation kills every transport at once", async () => {
   const mport = await link.openMesh("127.0.0.1", 0);
   await meshCall(mport, "/link/hello", { header: hello(k, "phone-1"), via: "tunnel" });
   // forgotten from the phone over the REMOTE path
-  assert.equal((await meshCall(mport, "/link/revoke", { header: hello(k, "phone-1"), via: "tunnel" })).body.state, "forgotten");
-  assert.equal((await call(cport, "/link/do", { header: hello(k, "phone-1"), body: { action: "state" } })).status, 403);
-  assert.equal((await meshCall(mport, "/link/do", { header: hello(k, "phone-1"), body: { action: "state" } })).status, 403);
+  assert.equal((await meshCall(mport, "/link/revoke", { header: signFor(k, "phone-1", "/link/revoke", {}), via: "tunnel" })).body.state, "forgotten");
+  assert.equal((await call(cport, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "state" }), body: { action: "state" } })).status, 403);
+  assert.equal((await meshCall(mport, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "state" }), body: { action: "state" } })).status, 403);
   assert.deepEqual(link.sessions(), []);
   link.closeAll();
 });
@@ -384,17 +404,17 @@ test("pins + ink verbs: an approved phone can push a pin; the pairing gate still
   });
   const port = await link.openFor("R5CT", "Pixel 8");
   // Not yet approved: refused, nothing pinned.
-  const early = await call(port, "/link/do", { header: hello(k, "phone-1"), body: { action: "pin.add", args: { url: "https://example.com" } } });
+  const early = await call(port, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "pin.add", args: { url: "https://example.com" } }), body: { action: "pin.add", args: { url: "https://example.com" } } });
   assert.equal(early.status, 403);
   await call(port, "/link/hello", { header: hello(k, "phone-1") });
   await settle();
   await call(port, "/link/hello", { header: hello(k, "phone-1") });
-  const ok = await call(port, "/link/do", { header: hello(k, "phone-1"), body: { action: "pin.add", args: { url: "https://youtu.be/dQw4w9WgXcQ" } } });
+  const ok = await call(port, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "pin.add", args: { url: "https://youtu.be/dQw4w9WgXcQ" } }), body: { action: "pin.add", args: { url: "https://youtu.be/dQw4w9WgXcQ" } } });
   assert.equal(ok.status, 200);
   assert.deepEqual(pushed, ["https://youtu.be/dQw4w9WgXcQ"]);
-  assert.equal((await call(port, "/link/do", { header: hello(k, "phone-1"), body: { action: "ink.toggle" } })).status, 200);
+  assert.equal((await call(port, "/link/do", { header: signFor(k, "phone-1", "/link/do", { action: "ink.toggle" }), body: { action: "ink.toggle" } })).status, 200);
   // A key the desk never enrolled cannot use the new verbs either.
-  const bad = await call(port, "/link/do", { header: hello(stranger, "phone-1"), body: { action: "pin.add", args: { url: "https://x.example" } } });
+  const bad = await call(port, "/link/do", { header: signFor(stranger, "phone-1", "/link/do", { action: "pin.add", args: { url: "https://x.example" } }), body: { action: "pin.add", args: { url: "https://x.example" } } });
   assert.notEqual(bad.status, 200);
   assert.deepEqual(pushed, ["https://youtu.be/dQw4w9WgXcQ"]);
   link.closeAll();
