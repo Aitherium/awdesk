@@ -5,7 +5,7 @@
  *
  * Until v0.1.10 Desk had NO update path: every fix reached a Steam Deck only if the owner
  * downloaded the AppImage again by hand (2026-10-04). Now a running install checks the
- * latest GitHub release of Aitherium/awdesk shortly after start and every hour, and
+ * latest GitHub release of Aitherium/aitheros-ui shortly after start and every hour, and
  * every byte it acts on is first checked against the release's own SHA256SUMS.txt (the
  * install_awdesk rule in install.sh). What happens next depends on how Desk was installed:
  *
@@ -42,7 +42,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const RELEASE_API = "https://api.github.com/repos/Aitherium/awdesk/releases/latest";
+const RELEASE_API = "https://api.github.com/repos/Aitherium/aitheros-ui/releases/latest";
 const ASSET_SUFFIX = "-linux-x86_64.AppImage";
 const FIRST_CHECK_MS = 90_000;
 // Hourly (was 6 h): a customer running Desk all day waited up to six hours to even hear
@@ -50,11 +50,11 @@ const FIRST_CHECK_MS = 90_000;
 const EVERY_MS = 3600 * 1000;
 const KINDS = Object.freeze(["appimage", "nsis", "mac", "deb"]);
 
-/** "v0.1.10" > "0.1.9"? Numeric, dotted; the monorepo's "awdesk-v" tag prefix is allowed;
+/** "v0.1.10" > "0.1.9"? Numeric, dotted; "desk-v" and legacy "awdesk-v" tag prefixes are allowed;
  *  anything unparseable (a pre-release included) is never newer. Pure. */
 function isNewer(tag, current) {
   const parse = (v) => {
-    const m = /^(?:awdesk-)?v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v || "").trim());
+    const m = /^(?:desk-|awdesk-)?v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v || "").trim());
     return m ? m.slice(1).map(Number) : null;
   };
   const a = parse(tag);
@@ -440,24 +440,24 @@ class DeskUpdater {
  *  restartNow is the only way a Mac update is ever applied. Pure. */
 function updateTrayItems(staged, kind, restartNow, available = null, installNow = null) {
   if (staged && (kind === "nsis" || (kind === "mac" && staged.bundle))) {
-    const version = String(staged.tag || "").replace(/^(?:awdesk-)?v/, "");
+    const version = String(staged.tag || "").replace(/^(?:desk-|awdesk-)?v/, "");
     return [{ label: `Restart to update (${version})`, click: () => restartNow() }];
   }
   if (available && available.tag && typeof installNow === "function") {
-    const version = String(available.tag).replace(/^(?:awdesk-)?v/, "");
+    const version = String(available.tag).replace(/^(?:desk-|awdesk-)?v/, "");
     return [{ label: `Update available — install (${version})`, click: () => { void installNow(); } }];
   }
   return [];
 }
 
-const RELEASES_PAGE = "https://github.com/Aitherium/awdesk/releases";
+const RELEASES_PAGE = "https://github.com/Aitherium/aitheros-ui/releases";
 
 /** A release URL from the API, opened only when it is on Desk's own releases; anything
  *  else (another host, file:, a custom scheme) becomes the fixed releases page. Pure. */
 function safeReleaseUrl(url) {
   let u;
   try { u = new URL(String(url || "")); } catch { return RELEASES_PAGE; }
-  if (u.protocol !== "https:" || u.host !== "github.com" || !u.pathname.startsWith("/Aitherium/awdesk/")) {
+  if (u.protocol !== "https:" || u.host !== "github.com" || !u.pathname.startsWith("/Aitherium/aitheros-ui/")) {
     return RELEASES_PAGE;
   }
   return u.href;

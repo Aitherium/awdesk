@@ -137,4 +137,41 @@ function matchReply(card, transcript) {
   return { kind: "steer", text: String(transcript).trim() };
 }
 
-module.exports = { cardPrompt, cardChatContext, matchReply, norm };
+/** The owner pressed the talk key and spoke: an explicit, deliberate capture. */
+const CAPTURE_PUSH_TO_TALK = "push-to-talk";
+/** The always-on / auto-armed recorder: heard, but nobody chose to be heard. */
+const CAPTURE_OPEN_MIC = "open-mic";
+
+/**
+ * Was this capture POSITIVELY the owner speaking? Returns {verified, reason}.
+ */
+function classifyCapture({ capture = CAPTURE_OPEN_MIC, speakerVerified = false, mediaPlaying = false } = {}) {
+  if (speakerVerified === true) return { verified: true, reason: "speaker-match" };
+  if (mediaPlaying === true) return { verified: false, reason: "media-playing" };
+  if (capture === CAPTURE_PUSH_TO_TALK) return { verified: true, reason: "explicit-push-to-talk" };
+  return { verified: false, reason: "ambient" };
+}
+
+/**
+ * Gate a spoken reply to a card.
+ */
+function gateReply(card, transcript, options = {}) {
+  const text = String(transcript || "").trim();
+  if (!text) return { kind: "none", verified: false, reason: "empty" };
+  const capture = classifyCapture(options);
+  if (!capture.verified) {
+    return { kind: "unverified", text, reason: capture.reason, verified: false };
+  }
+  return { ...matchReply(card, transcript), verified: true };
+}
+
+module.exports = {
+  cardPrompt,
+  cardChatContext,
+  matchReply,
+  norm,
+  CAPTURE_PUSH_TO_TALK,
+  CAPTURE_OPEN_MIC,
+  classifyCapture,
+  gateReply,
+};

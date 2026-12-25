@@ -59,8 +59,8 @@ test("a versioned AppImage moves to the new name; a stable name is replaced in p
 
 test("pickAsset prefers AitherOS-* release assets and falls back to legacy Desk-* assets", () => {
   const rel = {
-    tag_name: "v0.1.45",
-    html_url: "https://github.com/Aitherium/awdesk/releases/tag/v0.1.45",
+    tag_name: "desk-v0.1.45",
+    html_url: "https://github.com/Aitherium/aitheros-ui/releases/tag/desk-v0.1.45",
     assets: [
       { name: "Desk-0.1.45-windows-x64-setup.exe", browser_download_url: "https://dl/old" },
       { name: "AitherOS-0.1.45-windows-x64-setup.exe", browser_download_url: "https://dl/new" },
@@ -131,7 +131,7 @@ const MAC = "Desk-0.1.10-macos-arm64.zip";
 const DEB = "Desk-0.1.10-linux-amd64.deb";
 
 function fullRelease(tag = "v0.1.10") {
-  return { tag_name: tag, html_url: `https://github.com/Aitherium/awdesk/releases/tag/${tag}`, assets: [
+  return { tag_name: tag, html_url: `https://github.com/Aitherium/aitheros-ui/releases/tag/${tag}`, assets: [
     ...[NAME, WIN, MAC, DEB, "Desk-0.1.10-macos-arm64.dmg", "Desk-0.1.10-macos-x64.zip"]
       .map((n) => ({ name: n, browser_download_url: `https://dl/${n}` })),
     { name: "SHA256SUMS.txt", browser_download_url: "https://dl/SHA256SUMS.txt" },
@@ -188,7 +188,9 @@ test("assetSuffix + pickAsset choose the one installer for this install and arch
     du.assetSuffix("nsis", "x64")), null, "no sums, no update");
 });
 
-test("isNewer accepts the monorepo's awdesk-v tag and never downgrades", () => {
+test("isNewer accepts desk-v, awdesk-v, and v tags and never downgrades", () => {
+  assert.equal(du.isNewer("desk-v0.1.51", "0.1.50"), true);
+  assert.equal(du.isNewer("desk-v0.1.50", "0.1.50"), false);
   assert.equal(du.isNewer("awdesk-v0.1.13", "0.1.12"), true);
   assert.equal(du.isNewer("awdesk-v0.1.12", "0.1.12"), false);
   assert.equal(du.isNewer("v0.2.0", "0.10.0"), false);
@@ -403,20 +405,24 @@ test("updateTrayItems: a Restart to update line only while something can be rest
   const [mac] = du.updateTrayItems({ tag: "v0.1.10", bundle: "/A/.desk-update-v0.1.10/Desk.app" }, "mac", go);
   assert.equal(mac.label, "Restart to update (0.1.10)");
   mac.click();
-  const [win] = du.updateTrayItems({ tag: "awdesk-v0.1.11", file: "x" }, "nsis", go);
-  assert.equal(win.label, "Restart to update (0.1.11)");
+  const [win] = du.updateTrayItems({ tag: "desk-v0.1.51", file: "x" }, "nsis", go);
+  assert.equal(win.label, "Restart to update (0.1.51)");
+  const [winLegacy] = du.updateTrayItems({ tag: "awdesk-v0.1.11", file: "x" }, "nsis", go);
+  assert.equal(winLegacy.label, "Restart to update (0.1.11)");
   win.click();
-  assert.equal(clicked, 2);
+  winLegacy.click();
+  assert.equal(clicked, 3);
 });
 
 test("safeReleaseUrl opens only Desk's own GitHub release pages", () => {
-  const ok = "https://github.com/Aitherium/awdesk/releases/tag/v0.1.10";
+  const ok = "https://github.com/Aitherium/aitheros-ui/releases/tag/desk-v0.1.51";
   assert.equal(du.safeReleaseUrl(ok), ok);
-  assert.equal(du.safeReleaseUrl("https://github.com/Aitherium/awdesk/releases/download/v0.1.10/x.deb"),
-    "https://github.com/Aitherium/awdesk/releases/download/v0.1.10/x.deb");
-  for (const bad of ["file:///etc/passwd", "http://github.com/Aitherium/awdesk/releases", "smb://host/share",
-    "https://github.com.evil.example/Aitherium/awdesk/", "https://github.com/Aitherium/awdeskx/", "", undefined,
-    "https://user@github.com:444/Aitherium/awdesk/"]) {
+  assert.equal(du.safeReleaseUrl("https://github.com/Aitherium/aitheros-ui/releases/download/desk-v0.1.51/x.deb"),
+    "https://github.com/Aitherium/aitheros-ui/releases/download/desk-v0.1.51/x.deb");
+  for (const bad of ["file:///etc/passwd", "http://github.com/Aitherium/aitheros-ui/releases", "smb://host/share",
+    "https://github.com.evil.example/Aitherium/aitheros-ui/", "https://github.com/Aitherium/aitheros-uix/",
+    "https://github.com/Aitherium/awdesk/releases/tag/v0.1.10", "", undefined,
+    "https://user@github.com:444/Aitherium/aitheros-ui/"]) {
     assert.equal(du.safeReleaseUrl(bad), du.RELEASES_PAGE, String(bad));
   }
 });
@@ -508,8 +514,8 @@ test("available: a .deb / a failed retry opens Desk's own release page, never an
   const deb = winUpdater({ kind: "deb" });
   await deb.u.check();
   assert.deepEqual(deb.notes.map((n) => n.action), ["open"], "the .deb keeps its single 'open' notice");
-  assert.equal((await deb.u.installNow()).opened, "https://github.com/Aitherium/awdesk/releases/tag/v0.1.10");
-  assert.deepEqual(deb.opened, ["https://github.com/Aitherium/awdesk/releases/tag/v0.1.10"]);
+  assert.equal((await deb.u.installNow()).opened, "https://github.com/Aitherium/aitheros-ui/releases/tag/v0.1.10");
+  assert.deepEqual(deb.opened, ["https://github.com/Aitherium/aitheros-ui/releases/tag/v0.1.10"]);
 
   const rel = fullRelease();
   rel.html_url = "https://evil.example/x";

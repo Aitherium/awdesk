@@ -66,6 +66,7 @@ const GROUPS = Object.freeze({
   // Nested 2026-11-13: the tray ran past the top and bottom of the screen (61 rows).
   audio: Object.freeze({ menu: "Sound" }),
   capture: Object.freeze({ menu: "Capture and draw" }),
+  xr: Object.freeze({ menu: "XR & Hand Gestures" }),
 });
 
 /**
@@ -78,7 +79,7 @@ const GROUPS = Object.freeze({
  * ITEMS are one list; only the reading order differs.
  */
 const LAYOUT = Object.freeze({
-  tray: Object.freeze(["go", "desktop", "avatar", "window-size", "talk", "audio", "stage", "fleet", "arc", "blog", "sprite", "sandbox", "aw", "capture", "app"]),
+  tray: Object.freeze(["go", "desktop", "avatar", "window-size", "talk", "audio", "stage", "fleet", "arc", "blog", "sprite", "sandbox", "aw", "capture", "xr", "app"]),
   // ONE menu (owner, 2026-10-04: "the 3 different menu surfaces are still confusing").
   // A body's menu is the tray's menu with what is about THAT body on top: the rows
   // after "body"/"slot" read in exactly the tray's order, and the browser's Aither
@@ -768,7 +769,7 @@ const COMMANDS = Object.freeze([
     whySingle: "The pane has one switcher; the palette and Alt+Space `rooms net` are its keyboard paths.",
   }),
   Object.freeze({
-    id: "rooms.world", label: "Rooms: show the World (ShadowBroker board)", group: "go", icon: "globe",
+    id: "rooms.world", label: "Rooms: show the World (AitherNet board)", group: "go", icon: "globe",
     surfaces: ["palette"],
     whySingle: "The pane has one switcher; the palette and Alt+Space `rooms world` are its keyboard paths.",
   }),
@@ -1805,6 +1806,34 @@ const COMMANDS = Object.freeze([
     id: "app.artcraft", label: "ArtCraft Image Studio", group: "app",
     surfaces: ["palette"],
     whySingle: "Opens ArtCraft Image Studio in a native Obsidian window from the Hotbar, Rolodex, or Ctrl+K palette.",
+  }),
+  Object.freeze({
+    id: "xr.cam-toggle",
+    label: "XR: toggle Hand Cam (webcam gestures)",
+    menuLabel: "Toggle Hand Cam (webcam)",
+    group: "xr",
+    surfaces: ["tray", "palette"],
+  }),
+  Object.freeze({
+    id: "xr.glass-toggle",
+    label: "XR: toggle OLED Glasses Mode",
+    menuLabel: "Toggle OLED Glasses Mode",
+    group: "xr",
+    surfaces: ["tray", "palette"],
+  }),
+  Object.freeze({
+    id: "xr.hud-open",
+    label: "XR: open Spatial HUD (:9455)",
+    menuLabel: "Open Spatial HUD (:9455)",
+    group: "xr",
+    surfaces: ["tray", "palette"],
+  }),
+  Object.freeze({
+    id: "xr.uprize-open",
+    label: "XR: open UprizeOS Spatial (?xr=1)",
+    menuLabel: "Open UprizeOS Spatial (?xr=1)",
+    group: "xr",
+    surfaces: ["tray", "palette"],
   }),
   Object.freeze({
     id: "setup.open", label: "Set up AitherOS…", group: "app",

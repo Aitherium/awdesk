@@ -62,6 +62,10 @@ const DOCK_MAX = 1200;
 const DOCK_HEIGHT = 300;
 /** What the page keeps when the dock is dragged tall: the dock gives way, not the page. */
 const PAGE_MIN_HEIGHT = 120;
+/** Minimum readable width for the center page before sidebars step aside responsively. */
+const PAGE_MIN_WIDTH = 380;
+/** Window width below which an expanded left rail auto-collapses to icon width (56 px). */
+const NARROW_RAIL_BREAKPOINT = 960;
 /** The brand row: the Aither button that opens THE menu (the tray's), and the collapse toggle. */
 const BRAND_HEIGHT = 44;
 /** The avatar's slot, portrait like the floating window's default (430 x 680). */
@@ -453,7 +457,9 @@ function normalizeLayout(raw = {}) {
     panelWidth: clamp(r.panelWidth, PANEL_MIN, PANEL_MAX, 340),
     railCollapsed: Boolean(r.railCollapsed),
     panelCollapsed: Boolean(r.panelCollapsed),
-    taskbar: r.taskbar !== false,
+    // The AitherOS taskbar strip is optional and OFF by default across all OSes
+    // (Super+Space / Alt+Space launch apps & actions; users can opt in via Settings).
+    taskbar: r.taskbar === true,
     // The terminal dock: open (dragged height) or its strip; present unless switched off.
     dock: r.dock !== false,
     dockOpen: r.dockOpen === true,
@@ -486,7 +492,7 @@ function normalizeLayout(raw = {}) {
     // Rooms (one-app plan slice 3): the company room docked LEFT of the page, kept open
     // across restarts until the owner closes it. Off until asked for.
     roomsOpen: r.roomsOpen === true,
-    // Which room that pane shows: Relay's company room, or the World (ShadowBroker).
+    // Which room that pane shows: Relay's company room, or the World (AitherNet).
     // One pane, one sidebar; the source survives a restart like its width.
     roomsSource: ["world", "net"].includes(r.roomsSource) ? r.roomsSource : "relay",
     roomsWidth: clamp(r.roomsWidth, ROOMS_MIN, ROOMS_MAX, ROOMS_WIDTH),
@@ -562,17 +568,23 @@ function railWidth(collapsed, width = RAIL_WIDTH) {
  */
 function railLayout(content, { collapsed = false, docked = false, chromeHeight, panelWidth = 340,
   railWidth: wantRail = RAIL_WIDTH, panelCollapsed = false, taskbarHeight = 0, dockHeight = 0,
+  bottomInset = 0,
   railSide = "left", panelSide = "right", dockSide = "bottom", avatarSide = "top", layersSide = "bottom",
   layersVisible = true, avatarOrder = 0, layersOrder = 1 }) {
   const width = Math.max(0, Math.floor(content.width || 0));
-  const height = Math.max(0, Math.floor(content.height || 0));
+  const insetB = Math.max(0, Math.floor(Number(bottomInset) || 0));
+  const height = Math.max(0, Math.floor(content.height || 0) - insetB);
   const railRight = railSide === "right";
-  const railW = Math.min(railWidth(collapsed, wantRail), width);
+  const effectiveCollapsed = collapsed || (width > 0 && width < NARROW_RAIL_BREAKPOINT);
+  const railW = Math.min(railWidth(effectiveCollapsed, wantRail), width);
   const railX = railRight ? width - railW : 0;
   // The inner area: everything that is not the rail, minus the rail's gutter.
   const innerX = railRight ? 0 : railW + GUTTER;
   const innerW = Math.max(0, width - railW - GUTTER);
-  const panelW = panelCollapsed ? 0 : Math.min(clamp(panelWidth, PANEL_MIN, PANEL_MAX, 340), Math.floor(innerW / 2));
+  const rawPanelW = panelCollapsed ? 0 : Math.min(clamp(panelWidth, PANEL_MIN, PANEL_MAX, 340), Math.floor(innerW / 2));
+  // Never crush the center page below PAGE_MIN_WIDTH (e.g. a 720px floating window):
+  // when both sidebars cannot leave a readable page, fold the assistant panel away.
+  const panelW = (rawPanelW > 0 && innerW - (rawPanelW + GUTTER) < PAGE_MIN_WIDTH) ? 0 : rawPanelW;
   const taskH = Math.min(Math.max(0, taskbarHeight), Math.max(0, height - chromeHeight));
   const room = Math.max(0, height - chromeHeight - taskH);
   const wantDock = Math.max(0, Math.floor(Number(dockHeight) || 0));
@@ -593,7 +605,7 @@ function railLayout(content, { collapsed = false, docked = false, chromeHeight, 
     panel: { x: panelX, y: bodyY, width: panelW, height: bodyH },
     taskbar: { x: 0, y: height - taskH, width, height: taskH },
     dock: { x: innerX, y: dockTop ? chromeHeight : height - taskH - dockH, width: innerW, height: dockH },
-    avatar: avatarSlot({ width, height: height - taskH }, { collapsed, docked, railWidth: railW, railX,
+    avatar: avatarSlot({ width, height: height - taskH }, { collapsed: effectiveCollapsed, docked, railWidth: railW, railX,
       avatarSide, layersSide, layersVisible, avatarOrder, layersOrder }),
     sides: { rail: railRight ? "right" : "left", panel: panelLeft ? "left" : "right", dock: dockTop ? "top" : "bottom" },
   };
@@ -669,6 +681,8 @@ module.exports = {
   DOCK_MAX,
   DOCK_HEIGHT,
   PAGE_MIN_HEIGHT,
+  PAGE_MIN_WIDTH,
+  NARROW_RAIL_BREAKPOINT,
   ROOMS_MAX,
   ROOMS_MIN,
   ROOMS_WIDTH,

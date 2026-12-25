@@ -5,7 +5,7 @@ const path = require("node:path");
 const packageVersion = require(path.join(__dirname, "..", "package.json")).version;
 
 function expectedReleaseTag(version = packageVersion) {
-  return `v${version}`;
+  return `desk-v${version}`;
 }
 
 function validateReleaseTag(tag, version = packageVersion) {

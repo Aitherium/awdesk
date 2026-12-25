@@ -116,6 +116,8 @@ type AvatarBridgeEvent =
   // `volume` is cast.json's master x actor fader, already multiplied (0..2).
   // Optional: an absent value plays at full volume (see speech-gain.ts).
   | { type: 'speak'; audioBase64: string; slotId?: string; volume?: number }
+  // Barge-in: stop active TTS playback immediately when the owner starts talking.
+  | { type: 'stop-speech'; slotId?: string }
   // A P0 preempted the line this slot was playing (speech-arbiter.cjs `preempt` ->
   // main's onCut): close that slot's AudioContext so it cannot talk under the alarm.
   | { type: 'speak-stop'; slotId?: string }

@@ -15,6 +15,7 @@ const SURFACE_MAP = Object.freeze({
   hotbar: "encasing-shell-hotbar.html",
   winstrip: "encasing-shell-winstrip.html",
   topbar: "encasing-shell-topbar.html",
+  workspaceMenu: "encasing-shell-workspace-menu.html",
   left: "encasing-shell-left.html",
   right: "encasing-shell-right.html",
   bubble: "encasing-shell-bubble.html",
@@ -25,12 +26,18 @@ const SURFACE_MAP = Object.freeze({
   mesh: "encasing-shell-mesh.html",
   winfx: "encasing-shell-winfx.html",
   gargbot: "gargbot-shell.html",
+  uprizeos: "uprizeos-shell.html",
+  aitherBeadspace: "aither-beadspace.html",
 });
 
 function resolveSurfacePath(nameOrFilename) {
   const mapped = SURFACE_MAP[nameOrFilename] || String(nameOrFilename || "");
   const clean = path.basename(mapped);
   const full = path.join(SURFACES_DIR, clean);
+  if (!fs.existsSync(full) && /beadspace\.html$/i.test(clean)) {
+    const canonical = path.join(SURFACES_DIR, "aither-beadspace.html");
+    if (fs.existsSync(canonical)) return canonical;
+  }
   return fs.existsSync(full) ? full : null;
 }
 

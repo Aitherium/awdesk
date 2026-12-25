@@ -975,7 +975,10 @@ test("detectWslHostInterfaces picks only Windows vEthernet (WSL) private IPv4 an
   assert.equal(hostAllowed("172.20.176.1:47931"), false);
 });
 
-test("WSL listener allows GET /health from WSL subnet and requires bearer on POST routes", async (context) => {
+test(
+  "WSL listener allows GET /health from WSL subnet and requires bearer on POST routes",
+  { skip: process.platform === "darwin" ? "macOS lo0 only binds 127.0.0.1 without root ifconfig alias" : false },
+  async (context) => {
   const ran = [];
   const bridge = createBridgeServer({
     port: 0,
@@ -1494,4 +1497,67 @@ test("desk gate: require_decision_card:false allows allowlisted peer+command wit
   });
   assert.equal(forcedRes.status, 403);
   assert.deepEqual(ran, ["snip.region", "shell.exec"]);
+});
+
+test("GAP-9 / GAP-10-4: /speak, /chrome/result, /browser/open, /console/open, /roster/capture return 400 on invalid JSON and 413 on oversized body", async (context) => {
+  const bridge = createBridgeServer({
+    host: "127.0.0.1",
+    port: 0,
+    onEvent: () => {},
+    bridgeToken: "test-token",
+    chromeBridge: { next: async () => null, result: () => false },
+    browserHandler: (url) => ({ ok: true, opened: url }),
+    consoleHandler: (pane) => ({ ok: true, pane }),
+    rosterCaptureHandler: () => ({ ok: true }),
+    speakHandler: async () => ({ ok: true }),
+  });
+  context.after(() => bridge.close());
+  const address = await bridge.listen();
+  const oversized = JSON.stringify({ pad: "x".repeat(65 * 1024) });
+
+  for (const [route, headers] of [
+    ["/speak", { origin: PINNED_EXT, "content-type": "application/json" }],
+    ["/chrome/result", { origin: PINNED_EXT, "content-type": "application/json" }],
+    ["/browser/open", { origin: PINNED_EXT, "content-type": "application/json" }],
+    ["/console/open", { origin: PINNED_EXT, "content-type": "application/json" }],
+    ["/roster/capture", { authorization: "Bearer test-token", "content-type": "application/json" }],
+  ]) {
+    const bad = await requestServer(address, { path: route, method: "POST", headers, body: "{bad" });
+    assert.equal(bad.status, 400, `${route} invalid JSON`);
+    const big = await requestServer(address, { path: route, method: "POST", headers, body: oversized });
+    assert.equal(big.status, 413, `${route} oversized`);
+  }
+});
+
+test("GAP-11-3: POST /chrome/next returns HTTP 500 JSON on rejection without unhandledRejection", async (context) => {
+  let unhandled = 0;
+  const onUnhandled = () => {
+    unhandled += 1;
+  };
+  process.on("unhandledRejection", onUnhandled);
+  context.after(() => process.off("unhandledRejection", onUnhandled));
+
+  const bridge = createBridgeServer({
+    host: "127.0.0.1",
+    port: 0,
+    onEvent: () => {},
+    chromeBridge: {
+      next: async () => {
+        throw new Error("chrome poll boom");
+      },
+      result: () => true,
+    },
+  });
+  context.after(() => bridge.close());
+  const address = await bridge.listen();
+
+  const res = await requestServer(address, {
+    path: "/chrome/next",
+    method: "POST",
+    headers: { origin: PINNED_EXT },
+  });
+  assert.equal(res.status, 500);
+  assert.deepEqual(JSON.parse(res.body), { ok: false, error: "chrome poll boom" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(unhandled, 0);
 });

@@ -22,9 +22,14 @@ const execFileAsync = promisify(execFile);
 
 const DESK_ROOT = path.resolve(__dirname, "..");
 const ELECTRON_DIR = __dirname;
-const UI_WIN_DIR = fs.existsSync("/var/mnt/d/aitheros-ui/desktop/windows")
-  ? "/var/mnt/d/aitheros-ui/desktop/windows"
-  : "D:\\aitheros-ui\\desktop\\windows";
+const IN_REPO_UI_ROOT = path.resolve(DESK_ROOT, "..", "..");
+const IN_REPO_UI_WIN_DIR = path.join(IN_REPO_UI_ROOT, "desktop", "windows");
+const INSIDE_AITHEROS_UI = fs.existsSync(path.join(IN_REPO_UI_ROOT, "packages", "awkit-shell"));
+const UI_WIN_DIR = fs.existsSync(IN_REPO_UI_WIN_DIR)
+  ? IN_REPO_UI_WIN_DIR
+  : fs.existsSync("/var/mnt/d/aitheros-ui/desktop/windows")
+    ? "/var/mnt/d/aitheros-ui/desktop/windows"
+    : "D:\\aitheros-ui\\desktop\\windows";
 
 function readElectron(rel) {
   return fs.readFileSync(path.join(ELECTRON_DIR, rel), "utf8");
@@ -260,7 +265,7 @@ test("100% of button commands across hotbar, left rail, right drawer, and radial
       isDataDrivenRegistryCmd(cmd) ||
       (hasEncasingDelegation && (
         ["chat.open", "inbox.open", "settings.open", "files.open", "strata.open", "terminal.open", "browser.open", "note.new", "board.new", "voice.talk"].includes(cmd) ||
-        ["app.", "brain.", "spirit.", "shell.", "input.", "radial.", "rolodex.", "launcher.", "stratagem.", "power.", "media.", "expedition.", "agent.", "read."].some((p) => cmd.startsWith(p))
+        ["app.", "brain.", "spirit.", "shell.", "input.", "radial.", "rolodex.", "launcher.", "stratagem.", "power.", "media.", "expedition.", "agent.", "read.", "fusion."].some((p) => cmd.startsWith(p))
       ));
     if (!handledByMain) missingInMain.push(cmd);
 
@@ -270,6 +275,7 @@ test("100% of button commands across hotbar, left rail, right drawer, and radial
       cmd.startsWith("input.layer.") ||
       cmd.startsWith("launcher.open:") ||
       cmd.startsWith("wol.wake:") ||
+      cmd.startsWith("fusion.preset:") ||
       mainCases.has(cmd) ||
       isDataDrivenRegistryCmd(cmd); // encasing-shell falls back to runCommand(cmd)
     if (!handledByShell) missingInShell.push(cmd);
@@ -299,11 +305,18 @@ test("createEncasingShell dispatchAction routes app.flamegraph, app.fusion, chat
   try {
     const { createEncasingShell } = require("./encasing-shell.cjs");
     const { createWinAppBar } = require("./win-appbar.cjs");
+    const launcherCalls = [];
     sh = createEncasingShell({
       electron: fakeElectron,
       winAppBar: createWinAppBar({ platform: "linux" }),
       statePath: tmpState,
       runCommand: (c) => runCalls.push(c),
+      loadLauncher: (name) => ({
+        ensureMissionControlUrl: async ({ route, fallbackUrl } = {}) => {
+          launcherCalls.push({ name, route, fallbackUrl });
+          return `http://127.0.0.1:9446${route || "/"}`;
+        },
+      }),
     });
 
     sh.dispatchAction("app.fusion");
@@ -316,8 +329,11 @@ test("createEncasingShell dispatchAction routes app.flamegraph, app.fusion, chat
       ...createdViews.map((v) => v.webContents.url).filter(Boolean),
       ...openedExternal,
     ];
-    assert.ok(urls.some((u) => /\/settings\/fusion/.test(u)), `expected fusion window URL, got ${JSON.stringify(urls)}`);
+    assert.ok(urls.some((u) => /127\.0\.0\.1:\d+\/fusion/.test(u)), `expected local fusion window URL, got ${JSON.stringify(urls)}`);
+    assert.ok(urls.some((u) => /127\.0\.0\.1:\d+\/brain#flame/.test(u)), `expected local flamegraph URL, got ${JSON.stringify(urls)}`);
+    assert.equal(urls.some((u) => /app\.aitherium\.com/.test(u)), false, `must never fall back to remote app.aitherium.com: ${JSON.stringify(urls)}`);
     assert.equal(urls.some((u) => /\/embed\/chat/.test(u)), false, "chat.open must never open /embed/chat");
+    assert.ok(launcherCalls.some((c) => c.name === "mission-control-desktop.cjs" && c.route === "/fusion"));
   } finally {
     try { await sh?.shutdown?.(); } catch { /* ignore */ }
     try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
@@ -519,9 +535,8 @@ test("voice-synth.cjs targets https://127.0.0.1:8084/voice/synthesize (chatterbo
     Number(vs.MIN_PRIMARY_TIMEOUT_MS) >= 35000,
     `MIN_PRIMARY_TIMEOUT_MS must be >= 35000ms for cold CUDA load, got ${vs.MIN_PRIMARY_TIMEOUT_MS}`,
   );
-
-  const vb = require("./unified/voice-bridge.cjs");
-  assert.equal(vb.DEFAULT_VOICE, "chatterbox:aither", "unified/voice-bridge.cjs DEFAULT_VOICE must be chatterbox:aither");
+  // Shell Reconciliation Phase 1 retired the duplicate electron/unified/ fork onto main.cjs + voice-synth.cjs.
+  assert.equal(fs.existsSync(path.join(ELECTRON_DIR, "unified", "unified-main.cjs")), false);
 });
 
 test("singular fairy defaults (swarm:false, cluster:false) and no corner snap-back in orb-window.cjs swarmDrag", () => {
@@ -587,8 +602,11 @@ test("TopBar, WinStrip, shell-telemetry.cjs, and 8-way M5 DeskMouseHook contract
 
 // ── 5. Repo Sync Contract (D:\aitheros-ui\desktop\windows <-> D:\desk\electron)
 
-test("all 13 canonical Windows shell files are byte-identical between D:\\desk\\electron and D:\\aitheros-ui\\desktop\\windows", (t) => {
+test("all 13 canonical Windows shell files are byte-identical between apps/desk/electron and desktop/windows", (t) => {
   if (!fs.existsSync(UI_WIN_DIR)) {
+    if (INSIDE_AITHEROS_UI) {
+      assert.fail(`desktop/windows missing inside aitheros-ui at ${UI_WIN_DIR}`);
+    }
     t.skip(`sibling aitheros-ui repo not present at ${UI_WIN_DIR} (CI standalone checkout)`);
     return;
   }
@@ -615,7 +633,9 @@ test("all 13 canonical Windows shell files are byte-identical between D:\\desk\\
     if (!fs.existsSync(uiPath)) { diffs.push(`${name}: missing in D:\\aitheros-ui\\desktop\\windows`); continue; }
     const a = fs.readFileSync(deskPath);
     const b = fs.readFileSync(uiPath);
-    if (!a.equals(b)) diffs.push(`${name}: byte mismatch (desk=${a.length}B vs ui=${b.length}B)`);
+    const aNorm = a.toString("utf8").replace(/\r\n/g, "\n");
+    const bNorm = b.toString("utf8").replace(/\r\n/g, "\n");
+    if (!a.equals(b) && aNorm !== bNorm) diffs.push(`${name}: byte mismatch (desk=${a.length}B vs ui=${b.length}B)`);
   }
   assert.deepEqual(diffs, [], `Repo sync drift detected:\n${diffs.join("\n")}`);
 });

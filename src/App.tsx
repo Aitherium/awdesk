@@ -383,6 +383,18 @@ function AvatarSceneApp() {
             });
           }
         }
+      } else if (event.type === 'stop-speech') {
+        // Barge-in: immediately stop avatar TTS audio and lip sync so the owner is never talked over.
+        audioCtxRef.current?.close().catch(() => {});
+        audioCtxRef.current = null;
+        setLevel('slot0', 0);
+        setVoice((current) => (current.activity === 'speaking' ? { ...current, activity: 'idle' } : current));
+        for (const [sid, ref] of slotAudioRefs.current.entries()) {
+          ref.current?.close().catch(() => {});
+          ref.current = null;
+          setLevel(sid, 0);
+        }
+        setSlotVoices({});
       } else if (event.type === 'listen') {
         // Slice C. The recorder lives outside React (src/voice/pushToTalk.ts) so
         // the mic is released on every exit path, including a throw from the

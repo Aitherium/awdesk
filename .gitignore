@@ -5,6 +5,7 @@ node_modules/
 dist/
 release/
 native/bin/
+build/DeskMouseHook.exe
 coverage/
 .vite/
 .cache/

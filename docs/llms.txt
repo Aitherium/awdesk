@@ -22,7 +22,7 @@ Run it, and the next decision card an agent raises pops on your desktop instead 
 - [awvision](https://aitherium.github.io/awvision/) — See an image — describe it, ask it a question, compare two.
 - [awsprite](https://aitherium.github.io/awsprite/) — Hatch a companion that grows only from what you teach it, then take it home.
 - [awavatar](https://aitherium.github.io/awavatar/) — One character spec in, a rigged, animated, multi-style avatar pack out.
-- [awcopilot](https://aitherium.github.io/awcopilot/) — Browser extension — federated AI search, page context, and the Living OS overlay.
+- [AitherConnect](https://aitherium.github.io/AitherConnect/) — Browser extension — federated AI search, page context, and the Living OS overlay.
 - [awdaemons](https://aitherium.github.io/awdaemons/) — The AitherOS daemons as one file — no Python, no signing, no install.
 - [awsettings](https://aitherium.github.io/awsettings/) — Your agent's permissions and config, following you to the next machine.
 - [awnode](https://aitherium.github.io/awnode/) — A lightweight local gateway — bridges your apps to the AI backends you chose.
@@ -33,5 +33,7 @@ Run it, and the next decision card an agent raises pops on your desktop instead 
 - Repo: https://github.com/Aitherium/awdesk
 - Docs: https://aitherium.github.io/awdesk/
 - Manifest (keys + the one-line adoption story): https://aitherium.github.io/awdesk/aither-manifest.json
+
+This repository is mirrored from the AitherOS monorepo by `.github/workflows/sync-awdesk.yml`; hand edits made here are overwritten on the next sync — change the source instead.
 
 Everything Aitherium, in one file for agents: https://aitherium.com/llms.txt

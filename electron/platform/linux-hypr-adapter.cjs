@@ -277,6 +277,7 @@ function createLinuxHyprAdapter({ execFn = defaultExec } = {}) {
     const candidates = [
       sourcePath,
       path.join(__dirname, "..", "..", "vendor", "awkit-shell", "linux", "70-awkit-unified-shell.conf"),
+      path.join(__dirname, "..", "..", "..", "..", "packages", "awkit-shell", "linux", "70-awkit-unified-shell.conf"),
       path.join(__dirname, "..", "..", "..", "aitheros-ui", "packages", "awkit-shell", "linux", "70-awkit-unified-shell.conf"),
     ].filter(Boolean);
     const src = candidates.find((p) => { try { return fsImpl.existsSync(p); } catch { return false; } });

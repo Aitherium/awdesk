@@ -72,7 +72,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['electron/**/*.cjs', 'scripts/**/*.cjs'],
+    files: ['electron/**/*.cjs', 'scripts/**/*.cjs', 'test/**/*.cjs'],
     languageOptions: {
       globals: globals.node,
       sourceType: 'commonjs',
@@ -85,7 +85,7 @@ export default tseslint.config(
     // ESM siblings get node globals WITHOUT the commonjs wrapper — declaring
     // `const __dirname = ...` is correct runtime code in a real .mjs and must
     // not be reported as a redeclare of a builtin.
-    files: ['electron/**/*.mjs', 'scripts/**/*.mjs'],
+    files: ['electron/**/*.mjs', 'scripts/**/*.mjs', 'test/**/*.mjs'],
     languageOptions: {
       globals: globals.node,
     },
@@ -96,7 +96,7 @@ export default tseslint.config(
   {
     // The preload bridges run in the renderer with contextIsolation, so they
     // legitimately reach DOM globals the electron/node scope omits.
-    files: ['electron/preload.cjs', 'electron/living-desktop-preload.cjs', 'electron/browser-taskbar-preload.cjs', 'electron/awcopilot-preload.cjs', 'electron/unified/desktop-preload.cjs'],
+    files: ['electron/preload.cjs', 'electron/living-desktop-preload.cjs', 'electron/browser-taskbar-preload.cjs', 'electron/awcopilot-preload.cjs'],
     languageOptions: {
       globals: {
         ...globals.node,

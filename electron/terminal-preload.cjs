@@ -32,6 +32,23 @@ contextBridge.exposeInMainWorld("aitherTerminal", {
   resume: (id, cwd) => ipcRenderer.invoke("desk:terminal-resume", String(id), String(cwd || "")),
   /** The browser's bottom dock: "open" | "close" | "toggle" | "state" | "split" (arg = session id). */
   dock: (action, arg) => ipcRenderer.invoke("desk:terminal-dock", String(action), arg == null ? null : String(arg)),
+  /** Unified live Browser + Desktop context bus (:8362/context/live). */
+  contextLive: () => ipcRenderer.invoke("desk:terminal-context-live"),
+  setCaptureMode: (patch) => ipcRenderer.invoke("desk:terminal-capture-mode", patch || {}),
+  /** Continue this live session inside the browser / awcopilot web shell (:8362/shell). */
+  openInBrowser: (id) => ipcRenderer.invoke("desk:terminal-open-in-browser", String(id || "")),
+  /** Symmetric zoom controls ("in" | "out" | "reset" | "get" | numeric factor). */
+  zoom: (action) => ipcRenderer.invoke("desk:terminal-zoom", String(action || "get")),
+  onZoom: (listener) => {
+    const handler = (_event, state) => listener(state || {});
+    ipcRenderer.on("desk:terminal-zoom-changed", handler);
+    return () => ipcRenderer.off("desk:terminal-zoom-changed", handler);
+  },
+  onCommand: (listener) => {
+    const handler = (_event, cmd) => listener(cmd || {});
+    ipcRenderer.on("desk:terminal-command", handler);
+    return () => ipcRenderer.off("desk:terminal-command", handler);
+  },
   onDockState: (listener) => {
     const handler = (_event, s) => listener({ open: Boolean(s && s.open) });
     ipcRenderer.on("desk:terminal-dock-state", handler);

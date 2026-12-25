@@ -427,7 +427,12 @@ test("a chat send that refuses is a failure; one still working is accepted", asy
     { ok: false, error: "1 chat message failed — no agent on this desk" });
   assert.deepEqual(await searchWindow.sendChat(async () => { throw new Error("relay down"); }, "hi"),
     { ok: false, error: "1 chat message failed — relay down" });
-  assert.deepEqual(await searchWindow.sendChat(() => new Promise(() => {}), "hi", { acceptMs: 20 }), { ok: true, did: "sent to Aither chat" });
+  const hold = setTimeout(() => {}, 250);
+  try {
+    assert.deepEqual(await searchWindow.sendChat(() => new Promise(() => {}), "hi", { acceptMs: 20 }), { ok: true, did: "sent to Aither chat" });
+  } finally {
+    clearTimeout(hold);
+  }
   let hides = 0;
   const h = searchWindow.searchHandlers({}, { hide: () => { hides++; }, chat: () => async () => ({ ok: false, error: "Chat pane closed" }) });
   const r = await h["desk:usearch-ask"]({ sender: { getURL: () => "aither://search/" } }, "what is on my calendar");
@@ -468,19 +473,27 @@ test("Windows Search and adk discover pass the signal to execFile and read an ab
   assert.equal(spawned, 0, "an already-aborted run spawns nothing");
 });
 
-test("the universal search wires the signal through files and agents to their children", async () => {
+test("the universal search wires the signal through files, agents, memory, graph and proton to their children", async () => {
   const signals = [];
   const execFile = (cmd, _a, o, cb) => { signals.push([cmd, o.signal || null]); setImmediate(() => cb(null, "[]", "")); };
   const empty = tmp("us-sig-");
-  const s = us.createUniversalSearch({ execFile, platform: "win32", env: { APPDATA: empty, ProgramData: empty },
-    roots: () => [], actionRows: () => [], screenshotDir: () => empty });
+  const s = us.createUniversalSearch({
+    execFile,
+    httpPostJson: async () => ({ results: [] }),
+    httpGetJson: async () => ({ messages: [] }),
+    platform: "win32",
+    env: { APPDATA: empty, ProgramData: empty },
+    roots: () => [],
+    actionRows: () => [],
+    screenshotDir: () => empty,
+  });
   // Creation starts ONE background Get-StartApps load (no signal: it belongs to no query).
   await new Promise((r) => setImmediate(r));
   const atCreation = signals.splice(0);
   assert.deepEqual(atCreation.map(([c, sig]) => [c, sig]), [["powershell.exe", null]]);
   const ctl = new AbortController();
   await s.run("notepad", { phase: "all", signal: ctl.signal });
-  assert.deepEqual(signals.map(([c]) => c).sort(), ["adk", "powershell.exe"]);
+  assert.deepEqual(signals.map(([c]) => c).sort(), ["adk", "awgraph", "awm", "pass-cli", "powershell.exe"]);
   for (const [, sig] of signals) assert.equal(sig, ctl.signal);
 });
 
@@ -726,4 +739,256 @@ test("ensureSearchIpc warms the universal search after boot (the first-Alt+Space
   assert.match(body, /setTimeout\(\(\) => \{ try \{ universal\(\); \}/, "ensureSearchIpc schedules universal()");
   assert.match(src, /const UNIVERSAL_WARM_MS = 10_000;/);
   assert.match(body, /t\.unref\(\)/, "the warm timer never holds the process open");
+});
+
+// ── M4B: local memory (AitherNexus :8225 + awm) & graph (awgraph) providers ──
+
+test("memoryProvider fuses AitherNexus personal+company hits with awm recall rows", async () => {
+  const posted = [];
+  const cliCalls = [];
+  const p = us.memoryProvider({
+    nexusUrl: "http://127.0.0.1:8225",
+    httpPostJson: async (url, body) => {
+      posted.push([url, body]);
+      return {
+        ok: true,
+        results: [
+          { id: "m1", title: "Q4 Detether Plan", scope: "company", workspace: "acme", snippet: "Migrate Salesforce", score: 0.9 },
+          { id: "m2", title: "Personal Hearth Notes", scope: "personal", snippet: "Local recipes", score: 0.7 },
+        ],
+      };
+    },
+    execFile: (cmd, args, _o, cb) => {
+      cliCalls.push([cmd, ...args]);
+      setImmediate(() => cb(null, JSON.stringify([
+        { id: 11, scope: "acme:alice:desk", key: "detether_pref", value: "Prefer local AitherSearch", score: 0.8 },
+      ]), ""));
+    },
+  });
+  assert.equal(p.id, "memory");
+  assert.equal(p.fast, false);
+  const res = await p.search("detether");
+  assert.equal(res.ok, true);
+  assert.equal(posted[0][0], "http://127.0.0.1:8225/api/nexus/search");
+  assert.deepEqual(posted[0][1].scopes, ["personal", "company"]);
+  assert.equal(cliCalls[0][0], "awm");
+  assert.equal(res.items.length, 3);
+  assert.match(res.items[0].subtitle, /^Company Brain · acme/);
+  assert.match(res.items[1].subtitle, /^Personal Brain/);
+  assert.match(res.items[2].subtitle, /^awm \(acme:alice:desk\)/);
+});
+
+test("memoryProvider and graphProvider fail soft when Nexus, awm, or awgraph are offline", async () => {
+  const mp = us.memoryProvider({
+    httpPostJson: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:8225"); },
+    execFile: (_c, _a, _o, cb) => setImmediate(() => cb(Object.assign(new Error("ENOENT"), { code: "ENOENT" }), "", "")),
+  });
+  const mr = await mp.search("detether");
+  assert.equal(mr.ok, true);
+  assert.deepEqual(mr.items, []);
+  assert.match(mr.note, /AitherNexus unavailable/);
+  assert.match(mr.note, /awm unavailable/);
+
+  const gp = us.graphProvider({
+    graphPath: "/tmp/repo",
+    execFile: (_c, _a, _o, cb) => setImmediate(() => cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "awgraph: no index for /tmp/repo")),
+  });
+  const gr = await gp.search("createSearchClient");
+  assert.equal(gr.ok, true);
+  assert.deepEqual(gr.items, []);
+  assert.match(gr.note, /awgraph unavailable/);
+});
+
+test("graphProvider maps awgraph query --json rows and integrates into createUniversalSearch", async () => {
+  const execFile = (cmd, args, _o, cb) => {
+    if (cmd === "awgraph") {
+      return setImmediate(() => cb(null, JSON.stringify([
+        { name: "createSearchClient", type: "function", path: "apps/desk/electron/search-client.cjs", line: 392, signature: "function createSearchClient(opts)" },
+      ]), ""));
+    }
+    return setImmediate(() => cb(null, "[]", ""));
+  };
+  const empty = tmp("us-graph-");
+  const u = us.createUniversalSearch({
+    execFile,
+    httpPostJson: async () => ({ results: [{ id: "n1", title: "Search Client Memory", scope: "personal", snippet: "auto-resolves :8114", score: 0.85 }] }),
+    graphPath: empty,
+    platform: "linux",
+    env: {},
+    roots: () => [],
+    actionRows: () => [],
+    screenshotDir: () => empty,
+  });
+  const fastRun = await u.run("createSearchClient", { phase: "fast" });
+  assert.equal(fastRun.groups.some((g) => g.id === "memory" || g.id === "graph"), false, "fast phase stays non-blocking");
+
+  const allRun = await u.run("search", { phase: "all", only: ["memory", "graph"] });
+  assert.equal(allRun.ok, true);
+  assert.deepEqual(allRun.groups.map((g) => g.id).sort(), ["graph", "memory"]);
+  const gGroup = allRun.groups.find((g) => g.id === "graph");
+  assert.equal(gGroup.label, "Code Graph");
+  assert.equal(gGroup.items[0].title, "createSearchClient");
+  assert.match(gGroup.items[0].subtitle, /\[function\] apps\/desk\/electron\/search-client\.cjs:392/);
+});
+
+// ── M7: Proton Sovereign Suite provider (Mail :8205 + Suite actions + SoD Pass metadata) ──
+
+test("protonProvider surfaces Suite actions, live AitherMail :8205 matches, and safe Pass vault metadata while hard-excluding Aither-Breakglass", async () => {
+  const cfgDir = tmp("us-proton-");
+  const cfgPath = path.join(cfgDir, "proton.json");
+  fs.writeFileSync(cfgPath, JSON.stringify({
+    mirror_vault: "AitherSecrets-Mirror",
+    breakglass_vault: "Aither-Breakglass",
+  }));
+  const gotUrls = [];
+  const p = us.protonProvider({
+    mailUrl: "http://127.0.0.1:8205",
+    protonConfigPath: cfgPath,
+    httpGetJson: async (url) => {
+      gotUrls.push(url);
+      return {
+        messages: [
+          { id: "msg-1", subject: "Proton Detether Proposal", sender: "ops@acme.test", snippet: "Ready for review" },
+          { id: "msg-secret", subject: "ghp_" + "A".repeat(36), sender: "leak@acme.test", snippet: "should be dropped" },
+        ],
+      };
+    },
+    execFile: (cmd, args, _o, cb) => {
+      assert.equal(cmd, "pass-cli");
+      assert.deepEqual(args, ["vault", "list", "--output", "json"]);
+      setImmediate(() => cb(null, JSON.stringify({
+        vaults: [
+          { name: "AitherSecrets-Mirror", vault_id: "v-mirror", item_count: 12, password: "NEVER-EXPOSE-PASSWORD", token: "ghp_secret" },
+          { name: "Aither-Breakglass", vault_id: "v-bg", item_count: 4 },
+          { name: "Custom-Breakglass-Vault", vault_id: "v-bg2", item_count: 2 },
+        ],
+      }), ""));
+    },
+  });
+  assert.equal(p.id, "proton");
+  assert.equal(p.fast, false);
+
+  const res = await p.search("proton");
+  assert.equal(res.ok, true);
+  assert.match(gotUrls[0], /^http:\/\/127\.0\.0\.1:8205\/mail\/inbox\?limit=/);
+
+  const titles = res.items.map((i) => i.title);
+  for (const appName of ["Proton Mail", "Proton Pass", "Proton Drive Escrow", "Proton Calendar", "Proton VPN", "Proton Lumo"]) {
+    assert.ok(titles.includes(appName), `missing Proton Suite action: ${appName}`);
+  }
+  assert.ok(titles.includes("Proton Detether Proposal"), "live AitherMail match surfaced");
+  assert.ok(!titles.some((t) => t.startsWith("ghp_")), "credential-shaped mail subject dropped");
+
+  const vaults = res.items.filter((i) => i.kind === "proton-vault");
+  assert.deepEqual(vaults.map((v) => v.title), ["AitherSecrets-Mirror"], "Aither-Breakglass and any breakglass vault are hard-excluded");
+  assert.match(vaults[0].subtitle, /metadata only · 12 items/);
+  const serialized = JSON.stringify(res.items);
+  assert.equal(serialized.includes("NEVER-EXPOSE-PASSWORD"), false, "no raw password ever leaves protonProvider");
+  assert.equal(serialized.includes("Aither-Breakglass"), false, "breakglass vault never appears anywhere");
+});
+
+test("protonProvider fails soft when AitherMail :8205 and pass-cli are offline, still returning Suite actions", async () => {
+  const p = us.protonProvider({
+    httpGetJson: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:8205"); },
+    execFile: (_c, _a, _o, cb) => setImmediate(() => cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "Error: This operation requires an authenticated client")),
+  });
+  const res = await p.search("aithermail");
+  assert.equal(res.ok, true);
+  assert.ok(res.items.some((i) => i.title === "AitherMail" && i.target === "proton:service:aithermail"));
+  assert.match(res.note, /AitherMail unavailable/);
+  assert.match(res.note, /Proton Pass unavailable/);
+});
+
+test("isBreakglassVault enforces SoD for default, custom, and substring breakglass names", () => {
+  assert.equal(us.isBreakglassVault("Aither-Breakglass"), true);
+  assert.equal(us.isBreakglassVault("aither-breakglass"), true);
+  assert.equal(us.isBreakglassVault("Org-Emergency-Breakglass"), true);
+  assert.equal(us.isBreakglassVault("Custom-BG", "Custom-BG"), true);
+  assert.equal(us.isBreakglassVault("AitherSecrets-Mirror", "Aither-Breakglass"), false);
+});
+
+// ── M8: Local / Hybrid / Cloud Inference Backends provider ──────────────────
+
+test("backendsProvider reads backends.json + config.json metadata, surfaces routing & quick-switch actions, and leaks zero secrets", async () => {
+  const dir = tmp("us-backends-");
+  const bPath = path.join(dir, "backends.json");
+  const cPath = path.join(dir, "config.json");
+  fs.writeFileSync(bPath, JSON.stringify({
+    version: 1,
+    active_backend_id: "awzeal-local",
+    active_model: "aithercore/auto",
+    routing_mode: "hybrid_fusion",
+    fallback_backend_id: "proton-lumo",
+    api_key: "sk-ant-" + "X".repeat(32),
+    custom: {
+      "lab-vllm": {
+        id: "lab-vllm",
+        label: "Lab vLLM Cluster",
+        base_url: "https://user:supersecret@llm.internal:8000/v1",
+        model: "qwen-72b",
+        api_key: "ghp_" + "Y".repeat(36),
+        key_configured: true,
+      },
+    },
+  }));
+  fs.writeFileSync(cPath, JSON.stringify({
+    inference_url: "http://127.0.0.1:10000/v1",
+    model: "aithercore/auto",
+    token: "sk-live-never-echo",
+  }));
+
+  const p = us.backendsProvider({ backendsConfigPath: bPath, aitherConfigPath: cPath });
+  assert.equal(p.id, "backends");
+  assert.equal(p.fast, true);
+
+  const res = p.search("backend");
+  assert.equal(res.ok, true);
+  const titles = res.items.map((i) => i.title);
+  assert.ok(titles.includes("Active Backend: awzeal-local (Hybrid Fusion)"));
+  assert.ok(titles.includes("Routing Mode: Hybrid Fusion [Active]"));
+  assert.ok(titles.includes("Routing Mode: Local Only ($0)"));
+  assert.ok(titles.includes("Switch Backend: awzeal Local (AitherCore) [Active]"));
+  assert.ok(titles.includes("Switch Backend: Ollama Local"));
+  assert.ok(titles.includes("Switch Backend: Proton Lumo"));
+  assert.ok(titles.includes("Switch Backend: Anthropic (BYOK)"));
+  assert.ok(titles.includes("Switch Backend: Lab vLLM Cluster"));
+
+  const customRow = res.items.find((i) => i.target === "backend:switch:lab-vllm");
+  assert.match(customRow.subtitle, /https:\/\/llm\.internal:8000\/v1/);
+  const serialized = JSON.stringify(res.items);
+  assert.equal(serialized.includes("supersecret"), false, "URL userinfo credentials stripped");
+  assert.equal(serialized.includes("sk-ant-"), false, "no API key leaked");
+  assert.equal(serialized.includes("ghp_"), false, "no custom token leaked");
+  assert.equal(serialized.includes("sk-live-never-echo"), false, "no config token leaked");
+});
+
+test("backendsProvider fails soft on absent or corrupt configs and works in createUniversalSearch fast phase", async () => {
+  const dir = tmp("us-backends-bad-");
+  const badPath = path.join(dir, "backends.json");
+  const missingConfig = path.join(dir, "missing-config.json");
+  fs.writeFileSync(badPath, "{not valid json");
+
+  const empty = tmp("us-backends-run-");
+  const u = us.createUniversalSearch({
+    execFile: (_c, _a, _o, cb) => setImmediate(() => cb(null, "[]", "")),
+    httpPostJson: async () => ({ results: [] }),
+    httpGetJson: async () => ({ messages: [] }),
+    backendsConfigPath: badPath,
+    aitherConfigPath: missingConfig,
+    platform: "linux",
+    env: {},
+    roots: () => [],
+    actionRows: () => [],
+    screenshotDir: () => empty,
+  });
+
+  const fast = await u.run("ollama", { phase: "fast", only: ["backends"] });
+  assert.equal(fast.ok, true);
+  assert.equal(fast.groups.length, 1);
+  assert.equal(fast.groups[0].id, "backends");
+  assert.equal(fast.groups[0].label, "Inference Backends");
+  assert.ok(fast.groups[0].items.some((i) => i.target === "backend:switch:ollama"));
+
+  const lumo = await u.run("lumo", { phase: "fast", only: ["backends"] });
+  assert.ok(lumo.groups[0].items.some((i) => i.target === "backend:switch:proton-lumo"));
 });

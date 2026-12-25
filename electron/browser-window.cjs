@@ -42,6 +42,8 @@
  * tools -> browserAgent() -> the gate -> the driver below.
  */
 
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const policy = require("./browser-policy.cjs");
 const internal = require("./browser-internal.cjs");
@@ -212,15 +214,17 @@ let editingLayout = false;
  * SPLIT of the page area. They are different things.)
  */
 let stagingMenu = false;
+/** The Tab Manager / Search popover (#tabmanager) is open: page views step aside so it stays above them. */
+let tabManagerOpen = false;
 /**
  * A tab is being dragged onto the page area to split it (browser-chrome.html's tab
  * drag). The page views step aside for the gesture -- a view under the cursor would
  * swallow the drop -- and the chrome page draws the left/right drop zones.
  */
 let stageDragging = false;
-/** Page views give the chrome page the whole window (a drag, edit-layout, a split drag, the stage panel). */
+/** Page views give the chrome page the whole window (a drag, edit-layout, a split drag, the stage/tab manager panel). */
 function viewsAside() {
-  return dragging || editingLayout || stageDragging || stagingMenu;
+  return dragging || editingLayout || stageDragging || stagingMenu || (typeof tabManagerOpen !== "undefined" && tabManagerOpen);
 }
 
 /**
@@ -281,7 +285,9 @@ const dockSplitState = { axis: "vertical", ratio: 0.5 };
  * tab id -> its own BrowserWindow. The tab stays in the TabSet (same owner, same agent
  * rules); only its VIEW lives in the pop window. Closing that window docks it back.
  */
+const POPOUT_BAR_HEIGHT = 30;
 const popped = new Map();
+const poppedMeta = new Map();
 /** awconnect loaded into the web partition (browser-extensions.cjs): {ok, id, version} | {ok: false, error}. */
 let awconnect = { ok: false, error: "not loaded yet" };
 let awconnectLoading = null;
@@ -348,7 +354,90 @@ function hostOwner() {
 function hostSignedIn() {
   try { return !shellHost || typeof shellHost.signedIn !== "function" || Boolean(shellHost.signedIn()); } catch { return true; }
 }
+let engineBridges = { obscura: null, chuzz: null, proton: null };
+function setEngineBridges(bridges = {}) {
+  engineBridges = {
+    obscura: bridges && bridges.obscura ? bridges.obscura : engineBridges.obscura,
+    chuzz: bridges && bridges.chuzz ? bridges.chuzz : engineBridges.chuzz,
+    proton: bridges && bridges.proton ? bridges.proton : engineBridges.proton,
+  };
+}
+
+/**
+ * True when the Linux/Hyprland compositor explicitly mutes awdesk's separate
+ * `AitherOS` avatar window into `special:desk-nudge-muted` (or AWDESK_DISABLE_ORB=1).
+ * In that case reserving a 360px top-left avatar slot leaves a giant empty void.
+ */
+function isAvatarHiddenByOs({
+  env = process.env,
+  platform = process.platform,
+  fsImpl = fs,
+  home = os.homedir(),
+} = {}) {
+  if (platform !== "linux") return false;
+  if (env && String(env.AWDESK_FORCE_DOCKED_AVATAR || "").trim() === "1") return false;
+  const orbRaw = env && env.AWDESK_DISABLE_ORB;
+  if (orbRaw != null && ["1", "true", "yes", "on"].includes(String(orbRaw).trim().toLowerCase())) {
+    return true;
+  }
+  try {
+    const ruleFile = path.join(home, ".config", "hypr", "conf.d", "72-desk-avatar-clickthrough.conf");
+    if (fsImpl.existsSync(ruleFile)) {
+      const txt = fsImpl.readFileSync(ruleFile, "utf8");
+      if (/special:desk-nudge-muted/.test(txt) && /title:\^\(Aither\|AitherOS\)\$/.test(txt)) {
+        return true;
+      }
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+/**
+ * Default zoom factor for AitherBrowser subviews (web pages, Connect panel, terminal dock).
+ * Under Linux XWayland + Hyprland `force_zero_scaling = true` on HiDPI panels
+ * (e.g. 2560x1600 @ 1.33x reported as width>=2200, scaleFactor=1), 1.0 renders tiny.
+ */
+function defaultBrowserZoom({ platform = process.platform, displayWidth = 0, scaleFactor = 1 } = {}) {
+  const sf = Number(scaleFactor) || 1;
+  const w = Number(displayWidth) || 0;
+  if (platform === "linux" && sf <= 1.05 && w >= 2200) {
+    return w >= 3200 ? 1.5 : 1.25;
+  }
+  return 1.0;
+}
+
+function resolveBrowserBaseZoom() {
+  try {
+    const scr = electron().screen;
+    const disp = scr && typeof scr.getPrimaryDisplay === "function" ? scr.getPrimaryDisplay() : null;
+    if (disp) {
+      return defaultBrowserZoom({
+        platform: process.platform,
+        displayWidth: (disp.size && disp.size.width) || 0,
+        scaleFactor: disp.scaleFactor || 1,
+      });
+    }
+  } catch { /* headless / tests */ }
+  return 1.0;
+}
+
+function applyDefaultViewZoom(wc) {
+  if (!wc || (typeof wc.isDestroyed === "function" && wc.isDestroyed())) return;
+  const z = resolveBrowserBaseZoom();
+  if (z <= 1.01) return;
+  const apply = () => {
+    try {
+      if (!wc.isDestroyed() && typeof wc.setZoomFactor === "function") wc.setZoomFactor(z);
+    } catch { /* closing */ }
+  };
+  apply();
+  if (typeof wc.on === "function") {
+    wc.on("dom-ready", apply);
+  }
+}
+
 function hostDocked() {
+  if (isAvatarHiddenByOs()) return false;
   try { return Boolean(shellHost && shellHost.docked()); } catch { return false; }
 }
 let pushTimer = null;
@@ -440,11 +529,14 @@ function tabList() {
     const view = viewOf(t.id);
     const tab = tabs.get(t.id) || {};
     const url = view ? view.webContents.getURL() : (discarded.get(t.id) || {}).url || "";
+    let audible = false;
+    try { audible = Boolean(view && view.webContents.isCurrentlyAudible()); } catch { /* gone */ }
     return {
       id: t.id,
       by: t.by,
       kind: t.kind || "web",
       pinned: Boolean(t.pinned),
+      systemPinned: Boolean(t.pinned && tab.key),
       label: tab.label || "",
       badge: tab.key === "inbox" && inbox.count > 0 ? inbox.count : 0,
       active: t.id === snap.active,
@@ -452,6 +544,7 @@ function tabList() {
       url,
       title: view ? view.webContents.getTitle() : (discarded.get(t.id) || {}).title || "",
       loading: view ? view.webContents.isLoading() : false,
+      audible,
       popped: popped.has(t.id),
       // The split pane this tab shows in (0, 1, 2), or -1 when the page is not split
       // or this tab is not one of its panes.
@@ -481,6 +574,7 @@ function state() {
     agent: gate.snapshot(),
     contextPush: lastContextPush,
     tabs: tabList(),
+    recentlyClosed: closedTabs.list(),
     // The stage switcher (left of the strip): every stage, the one you are in, and what
     // its workspace binding really means right now (stageScope().live / .reason).
     stages: { list: browserStages.list(getStages()), active: activeStageId(),
@@ -635,6 +729,121 @@ const loaderBusy = new WeakSet(); // pages loadInView is loading right now
 const lastBounds = new WeakMap();
 const lastVisible = new WeakMap();
 let lastLayoutKey = "";
+let chromeViewport = null;
+let showLayoutTimers = [];
+
+/** Reconcile Electron's getContentBounds() with the rendered chrome viewport.
+ *  Under Hyprland/XWayland with force_zero_scaling, BrowserWindow.getContentBounds()
+ *  can briefly or persistently report minWidth x minHeight (e.g. 720x480) after map
+ *  while browser-chrome.html already fills the full mapped window. */
+function reconcileContentBounds(bounds, viewport = null) {
+  const b = bounds && typeof bounds === "object"
+    ? { x: Number(bounds.x) || 0, y: Number(bounds.y) || 0, width: Math.max(0, Math.floor(Number(bounds.width) || 0)), height: Math.max(0, Math.floor(Number(bounds.height) || 0)) }
+    : { x: 0, y: 0, width: 0, height: 0 };
+  if (!viewport || typeof viewport !== "object") return b;
+  const vw = Math.max(0, Math.floor(Number(viewport.width) || 0));
+  const vh = Math.max(0, Math.floor(Number(viewport.height) || 0));
+  if (vw > 0 && vh > 0 && (vw > b.width || vh > b.height)) {
+    return { x: b.x, y: b.y, width: Math.max(b.width, vw), height: Math.max(b.height, vh) };
+  }
+  return b;
+}
+
+function effectiveContentBounds() {
+  if (!win || win.isDestroyed()) return { x: 0, y: 0, width: 0, height: 0 };
+  return reconcileContentBounds(win.getContentBounds(), chromeViewport);
+}
+
+function clearShowLayoutTimers() {
+  for (const t of showLayoutTimers) clearTimeout(t);
+  showLayoutTimers = [];
+}
+
+function schedulePostShowLayout() {
+  clearShowLayoutTimers();
+  for (const delay of [80, 300]) {
+    const t = setTimeout(() => {
+      if (win && !win.isDestroyed()) {
+        layout();
+        pushState();
+      }
+    }, delay);
+    if (typeof t.unref === "function") t.unref();
+    showLayoutTimers.push(t);
+  }
+}
+/** Keep a child WebContentsView filling a popped-out / detached BrowserWindow reliably,
+ *  even under Hyprland XWayland (`force_zero_scaling`) where `getContentBounds()` can lag
+ *  or clamp to initial/minimum dimensions while the mapped X11 window is larger. */
+function attachChildWindowResizer(hostWin, childView, { onResize = null, topInset = 0 } = {}) {
+  const inset = Math.max(0, Math.floor(Number(topInset) || 0));
+  let lastViewport = null;
+  const timers = [];
+  const clearTimers = () => {
+    while (timers.length) clearTimeout(timers.pop());
+  };
+  const applyBounds = (vp = lastViewport) => {
+    if (!hostWin || hostWin.isDestroyed() || !alive(childView)) return;
+    let raw = hostWin.getContentBounds();
+    try {
+      const cs = typeof hostWin.getContentSize === "function" ? hostWin.getContentSize() : null;
+      if (Array.isArray(cs) && cs.length >= 2) {
+        raw = {
+          ...raw,
+          width: Math.max(Number(raw.width) || 0, Number(cs[0]) || 0),
+          height: Math.max(Number(raw.height) || 0, Number(cs[1]) || 0),
+        };
+      }
+    } catch { /* ignore */ }
+    const rect = reconcileContentBounds(raw, vp);
+    if (rect.width <= 0 || rect.height <= 0) return;
+    forgetPlacement(childView);
+    if (typeof childView.setVisible === "function") childView.setVisible(true);
+    childView.setBounds({ x: 0, y: inset, width: rect.width, height: Math.max(1, rect.height - inset) });
+  };
+  const probeAndFit = () => {
+    if (!hostWin || hostWin.isDestroyed() || !alive(childView)) return;
+    applyBounds();
+    const wc = hostWin.webContents;
+    if (wc && typeof wc.isDestroyed === "function" && !wc.isDestroyed() && typeof wc.executeJavaScript === "function") {
+      Promise.resolve(wc.executeJavaScript("({width:window.innerWidth||0,height:window.innerHeight||0})", true))
+        .then((vp) => {
+          if (vp && Number(vp.width) > 0 && Number(vp.height) > 0) {
+            lastViewport = { width: Math.floor(Number(vp.width)), height: Math.floor(Number(vp.height)) };
+            applyBounds(lastViewport);
+          }
+        })
+        .catch(() => {});
+    }
+  };
+  const scheduleSettle = () => {
+    clearTimers();
+    for (const delay of [60, 180, 450]) {
+      const t = setTimeout(probeAndFit, delay);
+      if (typeof t.unref === "function") t.unref();
+      timers.push(t);
+    }
+  };
+  const onEvt = () => {
+    lastViewport = null;
+    probeAndFit();
+    if (typeof onResize === "function") onResize();
+  };
+  probeAndFit();
+  scheduleSettle();
+  for (const ev of ["resize", "resized", "show", "ready-to-show", "maximize", "unmaximize", "enter-full-screen", "leave-full-screen"]) {
+    hostWin.on(ev, onEvt);
+  }
+  if (hostWin.webContents && typeof hostWin.webContents.on === "function") {
+    hostWin.webContents.on("did-finish-load", () => {
+      probeAndFit();
+      scheduleSettle();
+    });
+  }
+  hostWin.on("closed", clearTimers);
+  return { fit: probeAndFit, dispose: clearTimers };
+}
+
 function placeView(view, visible, rect) {
   if (lastVisible.get(view) !== visible) {
     lastVisible.set(view, visible);
@@ -678,7 +887,8 @@ function layout() {
   // own left column; page views and the panel sit to its right (browser-rail.cjs).
   // A page in full screen (a video) takes the whole window instead (browser-fullscreen.cjs).
   endStaleFullscreen();
-  const rects = htmlFullscreen.rects(currentRects(), win.getContentBounds(), tabs.active);
+  const contentBounds = effectiveContentBounds();
+  const rects = htmlFullscreen.rects(currentRects(), contentBounds, tabs.active);
   // Rooms takes the left of the page area; a page in full screen takes it all back.
   const pageFullscreen = htmlFullscreen.tab() != null && htmlFullscreen.tab() === tabs.active;
   const roomsCut = rail.roomsRects(rects.page, {
@@ -703,7 +913,7 @@ function layout() {
       // Only panes whose tab is in the ACTIVE arrangement: a suspended arrangement's
       // split is never drawn over this one's.
       const shown = paneShown[i];
-      if (shown) shownAt.set(id, now);
+      if (shown) { shownAt.set(id, now); thawTab(id); }
       placeView(view, shown, geo.panes[i]);
     }
     // Every tab outside the stage is off screen (its place and address stay); a
@@ -716,7 +926,7 @@ function layout() {
       // Only the ACTIVE arrangement's active tab is on screen. A suspended arrangement's
       // views stay alive but placed hidden -- switching back is a filter change, not a reload.
       const shown = id === tabs.active && !viewsAside() && inActiveStage(id);
-      if (shown) shownAt.set(id, now);
+      if (shown) { shownAt.set(id, now); thawTab(id); }
       placeView(view, shown, rects.page);
     }
   }
@@ -969,6 +1179,7 @@ function stageResize(index, x) {
 // ── Hidden tabs give their renderer back (tab-discard.cjs) ─────────────────────────
 const shownAt = new Map(); // tab id -> when it was last on screen
 const discarded = new Map(); // tab id -> { url, title }
+const frozen = new Map(); // tab id -> { attached: we attached the debugger to freeze it }
 let discardTimer = null;
 
 function tabFacts() {
@@ -976,8 +1187,10 @@ function tabFacts() {
     const view = views.get(t.id);
     let audible = false;
     try { audible = alive(view) && view.webContents.isCurrentlyAudible(); } catch { /* gone */ }
+    let pid = 0;
+    try { pid = alive(view) ? Number(view.webContents.getOSProcessId()) || 0 : 0; } catch { /* gone */ }
     return { id: t.id, by: t.by, kind: t.kind, pinned: t.pinned, active: t.id === tabs.active || stageHas(t.id),
-      popped: popped.has(t.id),
+      popped: popped.has(t.id), pid, frozen: frozen.has(t.id),
       audible, discarded: discarded.has(t.id), shownAt: shownAt.get(t.id) || 0,
       // Never discarded: a site that may notify the owner, a page with the camera or microphone.
       notifies: alive(view) && siteNotifies(view.webContents.getURL(), t), capturing: mediaTabs.has(t.id) };
@@ -1040,6 +1253,78 @@ function restoreDiscarded(id) {
 }
 
 /**
+ * A protected hidden tab (pinned, notifies, unsaved, agent, aither://) whose renderer stays
+ * hot is FROZEN rather than discarded: the Page lifecycle "frozen" state stops its timers,
+ * animation frames and tasks, and keeps the page and its state. thawTab undoes it the
+ * moment the tab is on screen again (layout/pop-out call it). tab-discard.cjs pickCpuActions.
+ */
+function freezeTab(id) {
+  const view = views.get(id);
+  if (!alive(view) || frozen.has(id) || id === tabs.active || stageHas(id) || popped.has(id)) return false;
+  const dbg = view.webContents.debugger;
+  let attached = false;
+  try {
+    if (!dbg.isAttached()) { dbg.attach("1.3"); attached = true; }
+  } catch { return false; }
+  frozen.set(id, { attached });
+  dbg.sendCommand("Page.setWebLifecycleState", { state: "frozen" }).catch(() => {
+    frozen.delete(id);
+    try { if (attached && dbg.isAttached()) dbg.detach(); } catch { /* gone */ }
+  });
+  return true;
+}
+
+function thawTab(id) {
+  const was = frozen.get(id);
+  if (!was) return;
+  frozen.delete(id);
+  const view = views.get(id);
+  if (!alive(view)) return;
+  const dbg = view.webContents.debugger;
+  try {
+    if (!dbg.isAttached()) return; // detached elsewhere: Chromium thaws a page it can no longer reach
+    void dbg.sendCommand("Page.setWebLifecycleState", { state: "active" })
+      .catch(() => {})
+      .finally(() => { try { if (was.attached && dbg.isAttached()) dbg.detach(); } catch { /* gone */ } });
+  } catch { /* gone */ }
+}
+
+/**
+ * CPU runaway guard (main.cjs, resource-watchdog.cjs cpuReclaim): renderers that stayed hot
+ * for a minute. Hidden discardable tabs on them are discarded (unsaved input still kept),
+ * protected ones frozen. Returns what was picked.
+ */
+function relieveBusyRenderers(busyPids) {
+  if (!win || win.isDestroyed() || !tabs) return { discard: [], freeze: [] };
+  const picked = tabDiscard.pickCpuActions(tabFacts(), { now: Date.now(), busyPids });
+  const frozenNow = picked.freeze.filter((id) => freezeTab(id));
+  if (picked.discard.length) {
+    void tabDiscard.discardUnlessUnsaved(picked.discard, pageHasUnsaved, (id) => {
+      const view = views.get(id);
+      if (!alive(view) || !win || win.isDestroyed() || id === tabs.active || stageHas(id) || popped.has(id)) return;
+      const wc = view.webContents;
+      discarded.set(id, { url: wc.getURL(), title: wc.getTitle() });
+      views.delete(id);
+      frozen.delete(id);
+      try { win.contentView.removeChildView(view); } catch { /* already detached */ }
+      try { wc.close(); } catch { /* already closing */ }
+    }).then((r) => { if (r.discarded.length) pushState(); });
+  }
+  return { discard: picked.discard, freeze: frozenNow };
+}
+
+/** Which tab each renderer paints (for /health and the CPU guard's log). */
+function tabRenderers() {
+  if (!tabs) return [];
+  return tabFacts().filter((t) => t.pid).map((t) => {
+    const view = views.get(t.id);
+    let url = "";
+    try { url = alive(view) ? String(view.webContents.getURL()).slice(0, 120) : ""; } catch { /* gone */ }
+    return { id: t.id, pid: t.pid, url, active: t.active, frozen: t.frozen, pinned: Boolean(t.pinned) };
+  });
+}
+
+/**
  * THE page-view builder: every tab's view (a new tab, a discarded tab coming back) is made
  * here. Web content gets NO preload (tabPreferences("web")); an aither:// tab gets the one
  * internal preload, which hands the page only its own pane's bridge. awconnect's own page
@@ -1057,11 +1342,12 @@ function createPageView(kind, target, hostedPartition, webPartition = PARTITION)
       webPartition, hostedPartition: target.partition || hostedPartition,
     }))),
   });
+  applyDefaultViewZoom(view.webContents);
   return view;
 }
 
 function currentRects() {
-  return currentRectsFor(win.getContentBounds(), hostDocked());
+  return currentRectsFor(effectiveContentBounds(), hostDocked());
 }
 
 /** The rail's avatar slot in screen DIP, or null (no window, rail collapsed, avatar floating). */
@@ -1071,8 +1357,19 @@ function avatarSlotRect() {
   const slot = currentRectsFor(bounds, true).avatar;
   return slot ? { x: bounds.x + slot.x, y: bounds.y + slot.y, width: slot.width, height: slot.height } : null;
 }
-/** The strip is enabled and its route is served (it may still step aside, below). */
+/** The strip is enabled and its route is served (it may still step aside, below).
+ *  Suppressed inside awnix Linux Hyprland (which already renders native Waybar + MMO Hotbar)
+ *  unless explicitly overridden with `AWDESK_FORCE_INNER_TASKBAR=1`. */
+function isInnerTaskbarSuppressedByOs(env = process.env, platform = process.platform) {
+  if (platform !== "linux") return false;
+  if (env && String(env.AWDESK_FORCE_INNER_TASKBAR || "").trim() === "1") return false;
+  const orbRaw = env && env.AWDESK_DISABLE_ORB;
+  const orbOff = orbRaw != null && ["1", "true", "yes", "on"].includes(String(orbRaw).trim().toLowerCase());
+  return Boolean((env && env.HYPRLAND_INSTANCE_SIGNATURE) || orbOff);
+}
+
 function stripEnabled() {
+  if (isInnerTaskbarSuppressedByOs()) return false;
   return Boolean(getPrefs().taskbar) && taskbarStatus !== "unavailable";
 }
 /** Who owns the browser's taskbar right now (browser-taskbar.cjs stripOwner). */
@@ -1097,8 +1394,8 @@ function syncEncasingShell(shellActive) {
         win.maximize();
       } else {
         const b = win.getBounds();
-        const nx = Math.max(wa.x, Math.min(b.x, wa.x + Math.max(0, wa.width - 720)));
-        const ny = Math.max(wa.y, Math.min(b.y, wa.y + Math.max(0, wa.height - 480)));
+        const nx = Math.max(wa.x, Math.min(b.x, wa.x + Math.max(0, wa.width - 960)));
+        const ny = Math.max(wa.y, Math.min(b.y, wa.y + Math.max(0, wa.height - 620)));
         const nw = Math.min(b.width, wa.width);
         const nh = Math.min(b.height, wa.height);
         win.setBounds({ x: nx, y: ny, width: nw, height: nh });
@@ -1736,7 +2033,13 @@ function syncAllCosmetics() {
 let vaultImpl = null;
 function passwordsMod() { return require("./browser-passwords.cjs"); }
 function getVault() {
-  if (!vaultImpl) vaultImpl = passwordsMod().createVault({ file: userDataPath("browser-passwords.json"), safeStorage: electron().safeStorage });
+  if (!vaultImpl) {
+    const pm = passwordsMod();
+    const storage = typeof pm.createSovereignSafeStorage === "function"
+      ? pm.createSovereignSafeStorage(electron().safeStorage, userDataPath("browser-vault.key"))
+      : electron().safeStorage;
+    vaultImpl = pm.createVault({ file: userDataPath("browser-passwords.json"), safeStorage: storage });
+  }
   return vaultImpl;
 }
 
@@ -2317,7 +2620,7 @@ function runBrowserAction(action, arg, id = tabs.active) {
   if (getWorkspace().blocksAction(id, action)) return true;
   switch (action) {
     case "new-tab": return openTab("you", homeUrl()).ok || true;
-    case "close-tab": closeTab(tabs.active, "you"); return true;
+    case "close-tab": closeTab(id != null && popped.has(id) ? id : tabs.active, "you"); return true;
     case "focus-address": return sendToChrome("desk:browser-focus-address");
     case "find": return sendToChrome("desk:browser-find-open", (findResults.get(id) || {}).text || "");
     case "find-next":
@@ -2335,6 +2638,12 @@ function runBrowserAction(action, arg, id = tabs.active) {
       const last = closedTabs.pop();
       if (last) openTab("you", last.url);
       return true;
+    }
+    case "tab-search": {
+      if (win && !win.isDestroyed()) {
+        try { win.webContents.focus(); } catch { /* ignore */ }
+      }
+      return sendToChrome("desk:browser-tab-search-toggle");
     }
     case "next-tab": case "prev-tab": {
       if (order.length > 1) showTab(order[(at + (action === "next-tab" ? 1 : -1) + order.length) % order.length]);
@@ -2571,6 +2880,223 @@ async function importFromEdgeProfile(dir) {
   return r;
 }
 
+async function importFromChromiumProfile({
+  profileDir = "",
+  importCookies = true,
+  importPasswords = true,
+  syncObscura = false,
+  domainFilter = "",
+} = {}) {
+  const id = tabs ? tabs.active : null;
+  if (id != null) setNotice(id, { kind: "info", text: "Importing Chromium bookmarks, history, cookies & logins…" });
+  let ses = null;
+  try { ses = electron().session.fromPartition(PARTITION); } catch { /* headless */ }
+  let vault = null;
+  try { vault = getVault(); } catch { /* headless */ }
+  const r = await require("./browser-edge-import.cjs").importFromChromium({
+    profileDir: profileDir || undefined,
+    library: getLibrary(),
+    electronSession: ses,
+    vault,
+    obscuraBridge: engineBridges.obscura,
+    importCookies: importCookies !== false,
+    importPasswords: importPasswords !== false,
+    syncObscura: Boolean(syncObscura),
+    domainFilter: String(domainFilter || ""),
+  }).catch((error) => ({
+    ok: false,
+    bookmarks: 0,
+    history: 0,
+    cookiesImported: 0,
+    passwordsImported: 0,
+    errors: [String((error && error.message) || error)],
+  }));
+  if (id != null) {
+    setNotice(id, {
+      kind: "info",
+      text: `Chromium import: ${r.bookmarks || 0} bookmarks, ${r.history || 0} history, `
+        + `${r.cookiesImported || 0} cookies (${r.domains || 0} sites), ${r.passwordsImported || 0} saved logins`
+        + `${r.obscuraSynced ? " · synced to Obscura" : ""}`
+        + `${r.errors && r.errors.length ? ` · warnings: ${r.errors.join("; ")}` : ""}.`,
+    });
+  }
+  pushState();
+  return r;
+}
+
+/**
+ * Reconcile AitherBrowser's internal rails with the OS shell mode (Zen vs Command).
+ * - Command mode: OS owns Left Rail (Avatar + Needs You) & Right Rail (awcopilot),
+ *   so AitherBrowser collapses its duplicate inner left rail, right panel & terminal dock.
+ * - Zen mode: AitherBrowser restores its self-contained workspace rails.
+ */
+let savedZenRails = null;
+let lastShellMode = "zen";
+function setRailsState({ railCollapsed, panelCollapsed, dockOpen, shellMode } = {}) {
+  const p = getPrefs();
+  const patch = {};
+  const mode = typeof shellMode === "string" ? shellMode.trim().toLowerCase() : "";
+  if (mode === "command" || mode === "desktop") {
+    if (lastShellMode !== "command") {
+      savedZenRails = {
+        railCollapsed: Boolean(p.railCollapsed),
+        panelCollapsed: Boolean(p.panelCollapsed),
+        dockOpen: Boolean(p.dockOpen),
+      };
+    }
+    lastShellMode = "command";
+    patch.railCollapsed = railCollapsed != null ? Boolean(railCollapsed) : true;
+    patch.panelCollapsed = panelCollapsed != null ? Boolean(panelCollapsed) : true;
+    patch.dockOpen = dockOpen != null ? Boolean(dockOpen) : false;
+  } else if (mode === "zen" || mode === "minimal") {
+    lastShellMode = "zen";
+    const restore = savedZenRails || { railCollapsed: false, panelCollapsed: false, dockOpen: false };
+    patch.railCollapsed = railCollapsed != null ? Boolean(railCollapsed) : restore.railCollapsed;
+    patch.panelCollapsed = panelCollapsed != null ? Boolean(panelCollapsed) : restore.panelCollapsed;
+    patch.dockOpen = dockOpen != null ? Boolean(dockOpen) : false;
+  } else {
+    if (typeof railCollapsed === "boolean") patch.railCollapsed = railCollapsed;
+    if (typeof panelCollapsed === "boolean") patch.panelCollapsed = panelCollapsed;
+    if (typeof dockOpen === "boolean") patch.dockOpen = dockOpen;
+  }
+  if (Object.keys(patch).length) setPrefs(patch);
+  if (win && !win.isDestroyed()) {
+    layout();
+    pushState();
+    sendDockState();
+  }
+  const now = getPrefs();
+  return {
+    ok: true,
+    shellMode: mode || lastShellMode,
+    railCollapsed: Boolean(now.railCollapsed),
+    panelCollapsed: Boolean(now.panelCollapsed),
+    dockOpen: Boolean(now.dockOpen),
+  };
+}
+
+let panelSurfaceMode = "connect";
+
+/**
+ * Upgrade the right-hand assistant panel to the real full awcopilot UI
+ * (:9446 on awnix, or awdesk's own :47931/copilot/ cross-platform bridge) while
+ * keeping ASSISTANT_PANEL as the instant zero-dependency fallback.
+ */
+async function mountAwcopilotPanel(view) {
+  if (!alive(view)) return { ok: false, mode: "connect" };
+  const host = require("./copilot-panel-host.cjs");
+  const bridgePort = Number(process.env.DESK_BRIDGE_PORT || 47931);
+  const targetUrl = await host.resolveAwcopilotUrl({ env: process.env, bridgePort }).catch(() => null);
+  if (!targetUrl || !alive(view)) return { ok: false, mode: "connect" };
+  const wc = view.webContents;
+  // Allow loopback /copilot/ navigations; route external links straight into a new AitherBrowser tab!
+  wc.removeAllListeners("will-navigate");
+  wc.on("will-navigate", (event, nextUrl) => {
+    if (host.isCopilotPanelUrl(nextUrl)) return;
+    event.preventDefault();
+    if (/^https?:\/\//i.test(String(nextUrl || ""))) openTab("you", nextUrl, { activate: true });
+  });
+  wc.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(String(url || ""))) openTab("you", url, { activate: true });
+    return { action: "deny" };
+  });
+  // awcopilot's 6-tab bar looks crisp at 1.05x on HiDPI without clipping tab titles.
+  const copilotZoom = resolveBrowserBaseZoom() > 1.05 ? 1.05 : 1.0;
+  const applyZoom = () => {
+    try { if (!wc.isDestroyed()) wc.setZoomFactor(copilotZoom); } catch { /* closing */ }
+  };
+  wc.on("dom-ready", applyZoom);
+  try {
+    await wc.loadURL(targetUrl);
+    applyZoom();
+    panelSurfaceMode = "awcopilot";
+    return { ok: true, mode: "awcopilot", url: targetUrl };
+  } catch {
+    panelSurfaceMode = "connect";
+    return { ok: false, mode: "connect" };
+  }
+}
+
+function getActiveTabInfo() {
+  const view = activeView();
+  if (!view) return { open: Boolean(win && !win.isDestroyed()), url: "", title: "", panelMode: panelSurfaceMode };
+  return {
+    open: true,
+    url: view.webContents.getURL() || "",
+    title: view.webContents.getTitle() || "",
+    panelMode: panelSurfaceMode,
+  };
+}
+
+function launchExternalChromium(url) {
+  const cp = require("node:child_process");
+  const target = String(url || "").trim();
+  if (process.platform === "linux") {
+    const helper = path.join(os.homedir(), ".local", "bin", "awnix-open-browser");
+    if (fs.existsSync(helper)) {
+      const child = cp.spawn(helper, ["--chromium", target], {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, AWNIX_BROWSER_REENTRY: "1" },
+      });
+      if (child && typeof child.unref === "function") child.unref();
+      return { ok: true, url: target, via: "awnix-open-browser --chromium" };
+    }
+    for (const bin of ["chromium", "chromium-browser", "google-chrome"]) {
+      try {
+        const child = cp.spawn(bin, [target], {
+          detached: true,
+          stdio: "ignore",
+          env: { ...process.env, AWNIX_BROWSER_REENTRY: "1" },
+        });
+        if (child && typeof child.unref === "function") child.unref();
+        return { ok: true, url: target, via: bin };
+      } catch { /* next */ }
+    }
+  }
+  return electron().shell.openExternal(target).then(() => ({ ok: true, url: target, via: "shell.openExternal" }));
+}
+
+function triggerDesktopCopilotRail() {
+  const postCmd = (port) => new Promise((resolve) => {
+    const http = require("node:http");
+    const body = Buffer.from(JSON.stringify({ action: "copilot" }));
+    const req = http.request(`http://127.0.0.1:${port}/cmd`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": body.length },
+      timeout: 1200,
+    }, (res) => {
+      res.resume();
+      res.on("end", () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, port }));
+    });
+    req.on("timeout", () => { req.destroy(); resolve({ ok: false, error: `port ${port} timed out` }); });
+    req.on("error", () => resolve({ ok: false, error: `port ${port} unreachable` }));
+    req.end(body);
+  });
+
+  const primaryPort = process.platform === "linux" ? 47935 : (Number(process.env.AITHER_DESK_PORT) || 47931);
+  const fallbackPort = primaryPort === 47935 ? (Number(process.env.AITHER_DESK_PORT) || 47931) : 47935;
+
+  return postCmd(primaryPort).then((first) => {
+    if (first.ok) return first;
+    return postCmd(fallbackPort).then((second) => {
+      if (second.ok) return second;
+      // Fallback: spawn awnix-shell-mode copilot directly on Linux
+      if (process.platform === "linux") {
+        const bin = path.join(os.homedir(), ".local", "bin", "awnix-shell-mode");
+        if (fs.existsSync(bin)) {
+          try {
+            const c = require("node:child_process").spawn(bin, ["copilot"], { detached: true, stdio: "ignore" });
+            if (c && typeof c.unref === "function") c.unref();
+            return { ok: true, via: "awnix-shell-mode" };
+          } catch { /* ignore */ }
+        }
+      }
+      return { ok: false, error: "desktop awcopilot rail is not running" };
+    });
+  });
+}
+
 async function makeDefaultBrowser() {
   const { app, shell } = electron();
   const id = tabs.active;
@@ -2617,6 +3143,8 @@ function browserMenu() {
   const zoom = wc ? Math.round(wc.getZoomFactor() * 100) : 100;
   let edgeProfiles = [];
   try { edgeProfiles = require("./browser-edge-import.cjs").edgeProfileDirs(); } catch { /* no Edge */ }
+  let chromiumProfiles = [];
+  try { chromiumProfiles = require("./browser-edge-import.cjs").chromiumProfileDirs(); } catch { /* no Chromium */ }
   const store = require("./browser-webstore.cjs").parseExtensionId(url);
   const { accounts, items: pwSubmenu } = savedPasswordItems(clipboard);
   const template = [
@@ -2642,6 +3170,25 @@ function browserMenu() {
       click: (item) => setPrefs({ translateOffer: item.checked }) },
     { label: "Read aloud", click: () => runBrowserAction("read-aloud") },
     { label: "Open in Edge", enabled: /^https?:/i.test(url) && Boolean(everyday.edgeExecutable()), click: () => runBrowserAction("open-edge") },
+    { label: "Open in Obscura (Stealth)", enabled: /^https?:/i.test(url) && Boolean(engineBridges.obscura), click: () => {
+      if (engineBridges.obscura) void engineBridges.obscura.call("browser_navigate", { url }).catch(() => {});
+    } },
+    { label: "Open in Chuzz (Rust/Blitz)", enabled: /^https?:/i.test(url) && Boolean(engineBridges.chuzz), click: () => {
+      if (engineBridges.chuzz) engineBridges.chuzz.openUrl(url);
+    } },
+    { label: "Proton", submenu: [
+      { label: "Proton Mail", click: () => openTab("you", "https://mail.proton.me") },
+      { label: "Proton Pass", click: () => openTab("you", "https://pass.proton.me") },
+      { label: "Proton Drive", click: () => openTab("you", "https://drive.proton.me") },
+      { label: "Proton Calendar", click: () => openTab("you", "https://calendar.proton.me") },
+      { type: "separator" },
+      { label: "Sync Proton Pass CLI → Vault", click: () => {
+        if (!engineBridges.proton) return;
+        void engineBridges.proton.syncPassToVault({ vault: getVault() }).then((r) => {
+          setNotice(id, { kind: "info", text: r.ok ? `Proton Pass: ${r.imported} logins synced to vault (${r.skipped} already saved).` : (r.error || "Proton Pass sync unavailable") });
+        });
+      } },
+    ] },
     { label: widevineMod.widevineMenuLabel(widevineMod.getWidevine().snapshot()), click: () => runBrowserAction("widevine-check") },
     { type: "separator" },
     { label: "Block ads and trackers", type: "checkbox", checked: ab.enabled(), click: (item) => { ab.setEnabled(item.checked); syncAllCosmetics(); pushState(); } },
@@ -2655,6 +3202,9 @@ function browserMenu() {
       click: () => { void ab.refresh({ force: true }).then(() => pushState()); } },
     { type: "separator" },
     { label: `Passwords (${accounts.length})`, submenu: pwSubmenu },
+    { label: "Import from Chromium (bookmarks, history, cookies & logins)", submenu: chromiumProfiles.length
+      ? chromiumProfiles.map((p) => ({ label: p.name, click: () => { void importFromChromiumProfile({ profileDir: p.dir, importCookies: true, importPasswords: true }); } }))
+      : [{ label: "No Chromium/Chrome profile found", enabled: false }] },
     { label: "Import from Edge", submenu: edgeProfiles.length
       ? edgeProfiles.map((p) => ({ label: `${p.name}: bookmarks and history`, click: () => { void importFromEdgeProfile(p.dir); } }))
       : [{ label: "No Edge profile found", enabled: false }] },
@@ -3335,6 +3885,21 @@ function syncPageTaskbars() {
   for (const view of views.values()) if (alive(view)) syncPageTaskbar(view.webContents);
 }
 
+/** Reserve clearance above Windows' auto-hide taskbar when maximized to full screen height. */
+function winAutoHideBottomInset() {
+  if (process.platform !== "win32" || !win || win.isDestroyed() || !win.isMaximized()) return 0;
+  try {
+    const { screen } = electron();
+    const disp = screen.getDisplayMatching(win.getBounds());
+    if (!disp || !disp.bounds || !disp.workArea) return 0;
+    const dispBottom = disp.bounds.y + disp.bounds.height;
+    const waBottom = disp.workArea.y + disp.workArea.height;
+    // Only when Windows auto-hide taskbar leaves workArea flush with the physical bottom edge
+    if (waBottom >= dispBottom - 2) return 40;
+  } catch { /* display metrics optional in headless tests */ }
+  return 0;
+}
+
 function currentRectsFor(bounds, docked) {
   const p = getPrefs();
   const panes = p.desk.panes;
@@ -3344,6 +3909,7 @@ function currentRectsFor(bounds, docked) {
     panelWidth: p.panelWidth, panelCollapsed: p.panelCollapsed || paneDetached("panel"),
     taskbarHeight: stripShown() && !paneDetached("taskbar") ? rail.TASKBAR_HEIGHT : 0,
     dockHeight: dockShown() && !paneDetached("dock") ? rail.dockHeightFor(p) : 0,
+    bottomInset: winAutoHideBottomInset(),
     railSide: panes.rail.side, panelSide: panes.panel.side, dockSide: panes.dock.side,
     avatarSide: panes.avatar.side, layersSide: panes.layers.side, layersVisible: panes.layers.visible,
     avatarOrder: panes.avatar.order, layersOrder: panes.layers.order,
@@ -3697,9 +4263,9 @@ function ensureDock() {
 /** awconnect, built in: a row under Online that opens its own UI (browser-extensions.cjs). */
 function withAwconnectRow(sections, active) {
   const row = {
-    kind: "browser", id: "awconnect", label: "awconnect", icon: "globe", active: Boolean(active && active.kind === "extension"),
-    hint: awconnect.ok ? `The awconnect extension ${awconnect.version}, built into this browser`
-      : `awconnect is not loaded: ${awconnect.error}`,
+    kind: "browser", id: "awconnect", label: "awcopilot", icon: "globe", active: Boolean(active && active.kind === "extension"),
+    hint: awconnect.ok ? `awcopilot ${awconnect.version}, built into AitherBrowser`
+      : `awcopilot is not loaded: ${awconnect.error}`,
   };
   const online = sections.find((sec) => sec.name === "Online");
   if (online) {
@@ -3741,6 +4307,7 @@ function railState() {
     // Reveal the non-primary destinations (the rail's "More destinations").
     allSections: Boolean(p.railAllSections),
     docked,
+    avatarHiddenByOs: isAvatarHiddenByOs(),
     slot: rects ? rects.avatar : null,
     // The owner's arrangement (desk-layout arrangeRail) BEFORE the five-row cap, so
     // "+N more" applies to the rail they arranged. Pinned is always a primary section.
@@ -4192,13 +4759,11 @@ function roomsUrl() {
 }
 
 /**
- * The World room: ShadowBroker's own board, in the SAME pane. Owner 2026-11-24: "the
- * super cool chatrooms for relay and shadowbroker" -- one sidebar, two rooms, not two
- * windows. ShadowBroker is a hosted app of another project; the desk only frames it
- * (its frame-ancestors allowlist is what makes that work) and reads its public map
- * through world-client.cjs.
+ * The World room: AitherNet's own OSINT board (formerly ShadowBroker), in the SAME pane.
+ * One sidebar, two rooms, not two windows. The desk frames it (its frame-ancestors
+ * allowlist is what makes that work) and reads its public map through world-client.cjs.
  */
-const WORLD_URL = "https://shadowbroker.aitherium.com/";
+const WORLD_URL = "https://aithernet.aitherium.com/";
 // The AitherNet universe: every mesh, live (Veil /aithernet behind arc.aitherium.com).
 // Public and anonymous by design -- the owner's view is decided by the API on his session.
 const NET_URL = "https://arc.aitherium.com/";
@@ -4315,28 +4880,9 @@ function tabForPane(paneId) {
  * pinned tabs in place. Reuses the pane's tab; `param` (a card id) reloads it on
  * that card. Returns false for a pane that does not exist.
  */
-function _externalUrlForPane(paneId, param = null) {
-  const id = typeof param === "string" && param ? param : null;
-  const map = {
-    cards: id ? `https://app.aitherium.com/decisions?card=${encodeURIComponent(id)}` : "https://app.aitherium.com/decisions",
-    settings: "https://app.aitherium.com/settings",
-    fleet: "https://pulse.aitherium.com/",
-    spend: "https://app.aitherium.com/workspace/spend",
-    sessions: "https://app.aitherium.com/workspace/agents",
-    desktop: "https://aitherium.com/os/",
-    space: "https://aitherium.com/os/",
-    canvas: "https://app.aitherium.com/studio",
-    forge: "https://app.aitherium.com/studio",
-    notebooks: "https://app.aitherium.com/workspace/one",
-    "local-ai": "https://app.aitherium.com/settings/fusion",
-  };
-  return map[String(paneId || "").toLowerCase()] || "https://app.aitherium.com/";
-}
-
 function openInternal(paneId, param = null, opts = {}) {
-  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
-    try { void electron().shell.openExternal(_externalUrlForPane(paneId, param)); } catch { /* ignore */ }
-    return true;
+  if (process.env.AITHER_DISABLE_ELECTRON_BROWSER === "1") {
+    return false;
   }
   const pane = internal.paneById(paneId);
   if (!pane) return false;
@@ -4350,10 +4896,8 @@ function openInternal(paneId, param = null, opts = {}) {
  */
 function openInternalUrl(url, opts = {}) {
   const parsed = internal.parseInternalUrl(url);
-  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
-    const paneId = parsed ? parsed.paneId : "";
-    try { void electron().shell.openExternal(_externalUrlForPane(paneId, null)); } catch { /* ignore */ }
-    return true;
+  if (process.env.AITHER_DISABLE_ELECTRON_BROWSER === "1") {
+    return false;
   }
   const pane = parsed && internal.paneById(parsed.paneId);
   if (!pane) return false;
@@ -4436,19 +4980,15 @@ function closeTab(id, by = "you") {
   forgetTabExtras(id);
   // A closed tab's pane goes with it (a split settles to one pane if that was its last).
   stageRemoveTab(id);
-  const pop = popped.get(id);
-  popped.delete(id);
-  if (pop && !pop.isDestroyed()) {
-    const v = views.get(id);
-    if (alive(v)) pop.contentView.removeChildView(v);
-    pop.destroy();
-  }
+  cleanupPopped(id, { destroyWindow: true });
   const view = views.get(id);
   views.delete(id);
   discarded.delete(id);
   shownAt.delete(id);
   if (alive(view)) {
-    if (win && !win.isDestroyed()) win.contentView.removeChildView(view);
+    if (win && !win.isDestroyed()) {
+      try { win.contentView.removeChildView(view); } catch { /* not attached */ }
+    }
     view.webContents.close();
   }
   if (before && before.private) clearPrivateIfLast();
@@ -4458,13 +4998,118 @@ function closeTab(id, by = "you") {
     const next = tabs.tabs.find((t) => tabStage(t.id) === activeStageId() && !popped.has(t.id));
     if (next) tabs.activate(next.id);
   }
-  if (tabs.tabs.length === 0 && win && !win.isDestroyed()) openTab("you", homeUrl());
+  const hasActiveStageTab = tabs.tabs.some((t) => tabStage(t.id) === activeStageId());
+  if ((tabs.tabs.length === 0 || !hasActiveStageTab) && win && !win.isDestroyed()) {
+    openTab("you", homeUrl(), { activate: true, stage: activeStageId() });
+  }
   // The document follows the strip: a closed tab is not brought back by a later switch.
   captureStage(before && before.stage ? before.stage : activeStageId());
   layout();
   pushState();
   if (before && before.by === "you" && !before.private) touchSync();
   return { ok: true, closed: id, active: tabs.active };
+}
+
+/** Reorder a tab in the strip relative to `targetId` ("before" | "after"), respecting pinned tabs. */
+function reorderTab(id, targetId, position = "before") {
+  const res = tabs.moveRelative(Number(id), Number(targetId), position === "after" ? "after" : "before");
+  if (!res.ok) return res;
+  captureStage();
+  pushState();
+  return res;
+}
+
+/** Pin or unpin an owner tab (built-in console tabs with `key` remain pinned). */
+function pinTab(id, pinned = true) {
+  const tab = tabs.get(Number(id));
+  if (!tab) return { ok: false, error: `no tab ${id}` };
+  if (!pinned && tab.key) return { ok: false, error: "built-in console tabs stay pinned" };
+  const res = tabs.pin(Number(id), Boolean(pinned));
+  if (!res.ok) return res;
+  captureStage();
+  layout();
+  pushState();
+  return res;
+}
+
+/** Duplicate a tab right beside itself in the active stage. */
+function duplicateTab(id) {
+  const tab = tabs.get(Number(id));
+  if (!tab) return { ok: false, error: `no tab ${id}` };
+  const view = viewOf(tab.id);
+  const url = (view ? view.webContents.getURL() : (discarded.get(tab.id) || {}).url) || homeUrl();
+  const opened = openTab("you", url, { activate: true, after: tab.id, private: Boolean(tab.private) });
+  return opened.ok ? { ok: true, id: opened.id } : opened;
+}
+
+/** Bulk close ("left" | "right" | "others" | "all") unpinned tabs in the active stage.
+ *  If zero tabs remain in the active stage, spawns 1 fresh home tab rather than killing the window. */
+function closeTabsBulk(kind, anchorId = null) {
+  const stageId = activeStageId();
+  const ids = tabs.closeIdsFor(String(kind || ""), anchorId == null ? null : Number(anchorId), {
+    filter: (t) => tabStage(t.id) === stageId,
+    by: "you",
+  });
+  const closed = [];
+  for (const tid of ids) {
+    const r = closeTab(tid, "you");
+    if (r && r.ok) closed.push(tid);
+  }
+  const remaining = tabs.tabs.some((t) => tabStage(t.id) === stageId);
+  if (!remaining && win && !win.isDestroyed()) {
+    openTab("you", homeUrl(), { activate: true, stage: stageId });
+  }
+  return { ok: true, closed, active: tabs.active };
+}
+
+/** Reopen a recently closed tab by index (0 = most recent, Ctrl+Shift+T). */
+function reopenClosedTab(index = 0) {
+  const idx = Math.max(0, Math.floor(Number(index) || 0));
+  const entry = idx === 0 ? closedTabs.pop() : closedTabs.popAt(idx);
+  if (!entry) return { ok: false, error: "no recently closed tab" };
+  const opened = openTab("you", entry.url, { activate: true });
+  pushState();
+  return opened.ok ? { ok: true, id: opened.id, url: entry.url } : opened;
+}
+
+/** Find the popped-out tab id owned by a popout header bar's WebContents sender. */
+function poppedTabIdForSender(sender) {
+  if (!sender) return null;
+  for (const [id, pop] of popped.entries()) {
+    if (pop && !pop.isDestroyed() && pop.webContents === sender) return id;
+  }
+  return null;
+}
+
+/** Disarm listeners, detach the tab view, and optionally destroy a popped-out window. */
+function cleanupPopped(id, { destroyWindow = false } = {}) {
+  const pop = popped.get(id);
+  const meta = poppedMeta.get(id);
+  popped.delete(id);
+  poppedMeta.delete(id);
+  const view = views.get(id);
+  if (meta) {
+    try { if (meta.resizer && typeof meta.resizer.dispose === "function") meta.resizer.dispose(); } catch { /* ignore */ }
+    if (alive(view) && meta.retitle && typeof view.webContents.removeListener === "function") {
+      try { view.webContents.removeListener("page-title-updated", meta.retitle); } catch { /* ignore */ }
+    }
+    if (pop && typeof pop.removeListener === "function") {
+      try {
+        if (meta.onClose) pop.removeListener("close", meta.onClose);
+        if (meta.onClosed) pop.removeListener("closed", meta.onClosed);
+      } catch { /* ignore */ }
+    }
+    if (pop && pop.webContents && typeof pop.webContents.removeListener === "function" && meta.retitle) {
+      try { pop.webContents.removeListener("did-finish-load", meta.retitle); } catch { /* ignore */ }
+    }
+  }
+  try {
+    if (pop && !pop.isDestroyed() && alive(view)) pop.contentView.removeChildView(view);
+  } catch { /* already detached or tearing down */ }
+  if (destroyWindow && pop && !pop.isDestroyed()) {
+    try { pop.destroy(); } catch { /* already gone */ }
+  }
+  return pop;
 }
 
 /** Move a tab's view into its own window (a floating pane you can put on any monitor). */
@@ -4480,28 +5125,45 @@ function popOutTab(id) {
   stageRemoveTab(id);
   const { BrowserWindow } = electron();
   const main = win.getBounds();
+  const initialTitle = view.webContents.getTitle() || "Aither";
   const pop = new BrowserWindow({
-    width: 1000, height: 720, x: main.x + 60, y: main.y + 60, minWidth: 360, minHeight: 240,
-    title: view.webContents.getTitle() || "Aither", autoHideMenuBar: true, backgroundColor: "#0f1218",
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    width: 1200, height: 820, x: main.x + 60, y: main.y + 60, minWidth: 640, minHeight: 420,
+    title: `${initialTitle} \u2014 popped out`, autoHideMenuBar: true, backgroundColor: "#0f1218",
+    webPreferences: {
+      preload: path.join(__dirname, "browser-popout-preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
   });
-  pop.loadURL("about:blank").catch(() => {});
+  pop.loadFile(path.join(__dirname, "browser-popout-bar.html")).catch(() => {});
   win.contentView.removeChildView(view);
   pop.contentView.addChildView(view);
-  const fit = () => {
-    if (pop.isDestroyed() || !alive(view)) return;
-    const { width, height } = pop.getContentBounds();
-    forgetPlacement(view);
-    view.setVisible(true);
-    view.setBounds({ x: 0, y: 0, width, height });
+  const resizer = attachChildWindowResizer(pop, view, { topInset: POPOUT_BAR_HEIGHT });
+  const retitle = () => {
+    if (pop.isDestroyed()) return;
+    const title = (alive(view) ? view.webContents.getTitle() : "") || "Aither";
+    pop.setTitle(`${title} \u2014 popped out`);
+    if (pop.webContents && !pop.webContents.isDestroyed()) {
+      try { pop.webContents.send("desk:browser-popout-title", title); } catch { /* ignore */ }
+    }
   };
-  fit();
-  pop.on("resize", fit);
-  const retitle = () => { if (!pop.isDestroyed()) pop.setTitle(`${view.webContents.getTitle() || "Aither"} \u2014 popped out`); };
   view.webContents.on("page-title-updated", retitle);
+  pop.webContents.once("did-finish-load", retitle);
   retitle();
-  pop.on("closed", () => dockTab(id, { closing: true }));
+  let docking = false;
+  const finishPop = () => {
+    if (docking) return;
+    docking = true;
+    dockTab(id, { closing: true });
+  };
+  const onClose = () => finishPop();
+  const onClosed = () => finishPop();
+  pop.on("close", onClose);
+  pop.on("closed", onClosed);
   popped.set(id, pop);
+  poppedMeta.set(id, { pop, retitle, resizer, onClose, onClosed });
+  thawTab(id); // a popped-out tab is on screen: never frozen
   // The strip moves on to another tab OF THIS STAGE; the popped one keeps its place in
   // the list (a suspended stage's tab must not come on screen under this strip).
   const next = tabs.tabs.find((t) => t.id !== id && !popped.has(t.id) && tabStage(t.id) === activeStageId());
@@ -4513,20 +5175,18 @@ function popOutTab(id) {
 
 /** Bring a popped-out tab's view back into the browser and close its window. */
 function dockTab(id, { closing = false, quiet = false } = {}) {
-  const pop = popped.get(id);
-  popped.delete(id);
+  if (!popped.has(id) && !poppedMeta.has(id)) return { ok: true };
+  cleanupPopped(id, { destroyWindow: !closing });
   const view = views.get(id);
-  if (pop && !pop.isDestroyed() && alive(view)) pop.contentView.removeChildView(view);
   if (alive(view) && win && !win.isDestroyed()) {
     forgetPlacement(view);
-    win.contentView.addChildView(view);
-    if (alive(panelView)) win.contentView.addChildView(panelView);
-    if (alive(taskbarView)) win.contentView.addChildView(taskbarView);
+    try { win.contentView.addChildView(view); } catch { /* already attached or closing */ }
+    if (alive(panelView)) try { win.contentView.addChildView(panelView); } catch { /* ignore */ }
+    if (alive(taskbarView)) try { win.contentView.addChildView(taskbarView); } catch { /* ignore */ }
     // `quiet` is the stage switch bringing another stage's popped tab home: it must not
     // become the tab on screen (layout() keeps a suspended stage's views hidden).
     if (!quiet) tabs.activate(id);
   }
-  if (pop && !closing && !pop.isDestroyed()) pop.close();
   layout();
   pushState();
   return { ok: true };
@@ -4562,6 +5222,10 @@ function showTab(id) {
   if (shown.ok) {
     layout();
     pushState();
+    const v = viewOf(id);
+    if (win && !win.isDestroyed() && win.isFocused() && v && !viewsAside() && !popped.has(id)) {
+      try { v.webContents.focus(); } catch { /* closing */ }
+    }
     scheduleContextPush(id);
   }
   return shown;
@@ -4772,13 +5436,30 @@ function agentSignIn(url, on) {
  */
 function scheduleContextPush(id) {
   if (!contextPush.enabled() || id !== tabs.active) return;
-  // BROWSER-5: the push feeds every agent's browser_context / browser_context_history,
-  // so an OWNER tab goes only when they shared it. Their own question about the page
-  // ("Ask about this page", desk:browser-ask) is the other door and needs no push.
-  if (!agentMaySee(id)) return;
   // Only WEB pages are "what the user is browsing"; a console page or the signed-in
   // desktop is the desk itself.
   if ((tabs.get(id) || {}).kind !== "web") return;
+  // Always mirror lightweight active-tab metadata (URL + title, zero DOM/field scraping)
+  // to the local awsh context bus (:8362/context/browser) so desktop awcopilot & AitherShell
+  // stay reconciled with AitherBrowser without needing duplicate sidebars.
+  const activeViewNow = viewOf(id);
+  if (activeViewNow) {
+    const rawUrl = activeViewNow.webContents.getURL();
+    if (contextPush.pushable(rawUrl)) {
+      try {
+        const parsed = new URL(rawUrl);
+        void contextPush.postHarnessContext(contextPush.buildPush({
+          url: parsed.href,
+          origin: parsed.origin,
+          pathname: parsed.pathname,
+          title: activeViewNow.webContents.getTitle() || parsed.hostname,
+        }, { trigger: "active_tab" })).catch(() => {});
+      } catch { /* ignore malformed url */ }
+    }
+  }
+  // BROWSER-5: full machine-layer push (OpenGraph, JSON-LD, forms) feeds every agent's
+  // browser_context / browser_context_history, so an OWNER tab goes only when shared.
+  if (!agentMaySee(id)) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(async () => {
     // Only the tab on screen is "what the user is looking at".
@@ -4804,16 +5485,12 @@ function scheduleContextPush(id) {
  * @param {{askAgent?: (prompt: string) => Promise<{ok?: boolean, reply?: string}>, url?: string}} [opts]
  */
 function createBrowserWindow({ askAgent: ask = null, url = null, home = true } = {}) {
-  // Pure Chromium + awcopilot (owner 2026-12-04: retire Electron AitherBrowser).
-  // Never resurrect the legacy Electron browser window unless explicitly forced.
-  if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
-    const target = url ? policy.sanitizeUrl(url) : null;
-    const ext = (target && target.ok && /^https?:\/\//i.test(target.url))
-      ? target.url
-      : (home ? "https://app.aitherium.com/" : null);
-    if (ext) {
-      try { void electron().shell.openExternal(ext); } catch { /* ignore */ }
-    }
+  // Native Electron AitherBrowser is enabled by default so awnix-open-browser &
+  // default-web-browser (`aither-browser.desktop`) open a real browser window
+  // instead of looping back into `shell.openExternal()` -> `xdg-open` forever.
+  // Opt out explicitly with AITHER_DISABLE_ELECTRON_BROWSER=1 (returns null so
+  // callers report opened:false and fall back cleanly without spawning a loop).
+  if (process.env.AITHER_DISABLE_ELECTRON_BROWSER === "1") {
     return null;
   }
   if (typeof ask === "function") askAgent = ask;
@@ -4842,8 +5519,8 @@ function createBrowserWindow({ askAgent: ask = null, url = null, home = true } =
   win = new BrowserWindow({
     width: 1320,
     height: 880,
-    minWidth: 720,
-    minHeight: 480,
+    minWidth: 960,
+    minHeight: 620,
     show: false,
     title: deskTenant.decorateTitle("Aither Browser", deskTenant.currentTenant()),
     backgroundColor: "#0f1218",
@@ -4882,15 +5559,42 @@ function createBrowserWindow({ askAgent: ask = null, url = null, home = true } =
   stage = null;
   splitGeometry = null;
   stageDragging = false;
+  tabManagerOpen = false;
   panelView = createAssistantPanel(WebContentsView);
   win.contentView.addChildView(panelView);
+  void mountAwcopilotPanel(panelView);
   win.on("resize", layout);
+  win.on("resized", layout);
   // A docked avatar is an owned window: it follows the browser, so every geometry
-  // change re-seats it (main listens through onGeometry).
+  // change re-seats it (main listens through onGeometry). Surface-size transitions
+  // also re-run layout() so Hyprland/XWayland never traps WebContentsViews at minSize.
+  const relayoutEvents = new Set(["restore", "show", "maximize", "unmaximize", "enter-full-screen", "leave-full-screen"]);
+  const { installHyprlandMinimizeBridge } = require("./hyprland-minimize.cjs");
+  installHyprlandMinimizeBridge(win, { matchTitle: "AitherBrowser", matchClass: "Desk" });
   for (const evt of ["move", "minimize", "restore", "show", "hide", "maximize", "unmaximize", "enter-full-screen", "leave-full-screen"]) {
-    win.on(evt, () => notifyGeometry(evt));
+    win.on(evt, () => {
+      if (relayoutEvents.has(evt)) {
+        layout();
+        if (evt === "show") schedulePostShowLayout();
+      }
+      notifyGeometry(evt);
+    });
   }
   win.once("ready-to-show", () => {
+    // Reconcile initial rail visibility with awnix OS layout mode (Command vs Zen) so
+    // launching AitherBrowser in Command mode never duplicates the OS Left/Right rails.
+    if (process.platform === "linux") {
+      try {
+        const cfgFile = path.join(os.homedir(), ".config", "awnix", "desktop.json");
+        if (fs.existsSync(cfgFile)) {
+          const dcfg = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+          const lm = String((dcfg && dcfg.layout_mode) || "").trim().toLowerCase();
+          if (lm === "command" || lm === "desktop") {
+            setRailsState({ shellMode: "command" });
+          }
+        }
+      } catch { /* optional on non-awnix hosts */ }
+    }
     ensureDock();
     ensureTaskbar();
     warmTenantEntitlement();
@@ -4899,9 +5603,10 @@ function createBrowserWindow({ askAgent: ask = null, url = null, home = true } =
       const was = getPrefs().desk.detached[pane];
       if (was && was.open) detachPane(pane);
     }
-    layout();
     win.show();
     win.focus();
+    layout();
+    schedulePostShowLayout();
     setInboxBadge(inbox);
   });
   if (discardTimer) clearInterval(discardTimer);
@@ -4927,6 +5632,8 @@ function createBrowserWindow({ askAgent: ask = null, url = null, home = true } =
     hideFullscreenHint();
     mediaTabs.clear();
     lastLayoutKey = "";
+    chromeViewport = null;
+    clearShowLayoutTimers();
     for (const view of [...views.values(), panelView, taskbarView, dockView, splitView, roomsView]) {
       if (alive(view)) view.webContents.close();
     }
@@ -4986,6 +5693,7 @@ function createAssistantPanel(WebContentsView, panel = ASSISTANT_PANEL) {
   });
   view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   view.webContents.on("will-navigate", (event) => event.preventDefault());
+  applyDefaultViewZoom(view.webContents);
   void view.webContents.loadFile(path.join(__dirname, panel.html));
   return view;
 }
@@ -5372,6 +6080,16 @@ function wireIpc() {
   // Every handler checks its sender: only OUR chrome/panel pages may drive
   // these, never the page view (which has no preload anyway) or another window.
   ipcMain.handle("desk:browser-state", (event) => (fromChrome(event) || fromPanel(event) ? state() : null));
+  ipcMain.on("desk:browser-chrome-viewport", (event, width, height) => {
+    if (!fromChrome(event)) return;
+    const w = Math.max(0, Math.floor(Number(width) || 0));
+    const h = Math.max(0, Math.floor(Number(height) || 0));
+    if (w < 200 || h < 200) return;
+    if (chromeViewport && chromeViewport.width === w && chromeViewport.height === h) return;
+    chromeViewport = { width: w, height: h };
+    layout();
+    pushState();
+  });
   // The rail: open an Aither page, run an allowlisted command, pop THE menu, collapse.
   ipcMain.handle("desk:browser-tab-popout", (event, id) => (fromChrome(event) ? popOutTab(Number(id)) : { ok: false }));
   // The taskbar strip's terminal button: its own webContents only, its one command only.
@@ -5383,6 +6101,14 @@ function wireIpc() {
     if (alive(taskbarView) && event.sender === taskbarView.webContents) sendTaskbarState();
   });
   ipcMain.handle("desk:browser-tab-dock", (event, id) => (fromChrome(event) ? dockTab(Number(id)) : { ok: false }));
+  ipcMain.handle("desk:browser-popout-dock", (event) => {
+    const id = poppedTabIdForSender(event.sender);
+    return id == null ? { ok: false } : dockTab(id);
+  });
+  ipcMain.handle("desk:browser-popout-close", (event) => {
+    const id = poppedTabIdForSender(event.sender);
+    return id == null ? { ok: false } : closeTab(id, "you");
+  });
   // Split panes (the owner's "one container with tabs and splits"): split a tab into
   // a new pane, drop a dragged tab on an edge, focus or close a pane, drag a divider,
   // or put the page back together. browser-panes.cjs owns the geometry.
@@ -5543,10 +6269,29 @@ function wireIpc() {
     if (layoutVerdict) return layoutVerdict;
     return { ok: false, error: "unknown rail action" };
   });
-  // A tab's right-click: Pin to canvas, pop out / dock back, close.
+  // A tab's right-click: Activate, Duplicate, Pin/Unpin, Split, Pop out, Bulk close, Reopen closed.
   ipcMain.handle("desk:browser-tab-menu", (event, id) => (fromChrome(event) ? tabMenu(Number(id)) : { ok: false }));
   // The all-tabs button beside +: the way to any tab once the strip scrolls.
   ipcMain.handle("desk:browser-tabs-menu", (event) => (fromChrome(event) ? tabsMenu() : { ok: false }));
+  ipcMain.handle("desk:browser-tab-reorder", (event, id, targetId, position) =>
+    (fromChrome(event) ? reorderTab(Number(id), Number(targetId), String(position || "before")) : { ok: false }));
+  ipcMain.handle("desk:browser-tab-pin", (event, id, pinned) =>
+    (fromChrome(event) ? pinTab(Number(id), Boolean(pinned)) : { ok: false }));
+  ipcMain.handle("desk:browser-tab-duplicate", (event, id) =>
+    (fromChrome(event) ? duplicateTab(Number(id)) : { ok: false }));
+  ipcMain.handle("desk:browser-tab-close-bulk", (event, kind, anchorId) =>
+    (fromChrome(event) ? closeTabsBulk(String(kind || ""), anchorId == null ? null : Number(anchorId)) : { ok: false }));
+  ipcMain.handle("desk:browser-tab-reopen-closed", (event, index) =>
+    (fromChrome(event) ? reopenClosedTab(Number(index) || 0) : { ok: false }));
+  ipcMain.handle("desk:browser-tab-manager", (event, open) => {
+    if (!fromChrome(event)) return { ok: false };
+    const want = open === true || open === "true";
+    if (want !== tabManagerOpen) {
+      tabManagerOpen = want;
+      layout();
+    }
+    return { ok: true, open: tabManagerOpen };
+  });
   // The stage switcher left of the strip (browser-stages.cjs): switch / create / rename /
   // move / delete / assign workspace. Only the browser's own chrome, like the strip.
   ipcMain.handle("desk:browser-stage", (event, action, arg) => {
@@ -5685,9 +6430,112 @@ function wireIpc() {
     if (!fromPanel(event)) return { ok: false };
     const view = activeView();
     const url = view ? view.webContents.getURL() : "";
-    if (!policy.isNavigable(url)) return { ok: false, error: "only http(s) pages open in Chrome" };
-    await electron().shell.openExternal(url);
-    return { ok: true, url };
+    if (!policy.isNavigable(url)) return { ok: false, error: "only http(s) pages open in Chromium" };
+    return launchExternalChromium(url);
+  });
+  ipcMain.handle("desk:browser-open-obscura", async (event) => {
+    if (!fromPanel(event)) return { ok: false };
+    if (!engineBridges.obscura) return { ok: false, error: "Obscura bridge unavailable" };
+    const view = activeView();
+    const url = view ? view.webContents.getURL() : "";
+    if (!policy.isNavigable(url)) return { ok: false, error: "open an http(s) page first" };
+    return engineBridges.obscura.call("browser_navigate", { url });
+  });
+  ipcMain.handle("desk:browser-open-chuzz", async (event) => {
+    if (!fromPanel(event)) return { ok: false };
+    if (!engineBridges.chuzz) return { ok: false, error: "Chuzz bridge unavailable" };
+    const view = activeView();
+    const url = view ? view.webContents.getURL() : "";
+    return engineBridges.chuzz.openUrl(policy.isNavigable(url) ? url : "");
+  });
+  ipcMain.handle("desk:browser-open-proton", async (event, service) => {
+    if (!fromPanel(event)) return { ok: false };
+    const targetUrl = engineBridges.proton
+      ? engineBridges.proton.serviceUrl(service)
+      : "https://mail.proton.me";
+    const opened = openTab("you", targetUrl, { activate: true });
+    return opened && opened.ok ? { ok: true, url: targetUrl } : { ok: false, error: (opened && opened.error) || "could not open Proton" };
+  });
+  ipcMain.handle("desk:browser-open-copilot", async (event) => {
+    if (!fromPanel(event)) return { ok: false };
+    const res = await triggerDesktopCopilotRail();
+    if (res && res.ok) setRailsState({ panelCollapsed: true });
+    return res;
+  });
+  ipcMain.handle("desk:browser-import-chromium", async (event, opts) => {
+    if (!fromPanel(event)) return { ok: false };
+    return importFromChromiumProfile(opts && typeof opts === "object" ? opts : {});
+  });
+  // Native awcopilot panel bridge (connect-panel-preload.cjs -> window.chrome.tabs / scripting / identity)
+  ipcMain.handle("desk:copilot-tabs-query", (event, queryInfo) => {
+    if (!fromPanel(event)) return [];
+    const host = require("./copilot-panel-host.cjs");
+    const list = tabs ? tabs.tabs.map((t) => {
+      const v = viewOf(t.id);
+      return {
+        id: t.id,
+        active: t.id === tabs.active,
+        pinned: Boolean(t.pinned),
+        url: alive(v) ? (v.webContents.getURL() || "") : "",
+        title: alive(v) ? (v.webContents.getTitle() || t.label || "") : (t.label || ""),
+        loading: alive(v) ? Boolean(v.webContents.isLoading()) : false,
+      };
+    }) : [];
+    return host.formatChromeTabs(list, { activeOnly: Boolean(queryInfo && queryInfo.active) });
+  });
+  ipcMain.handle("desk:copilot-tab-create", (event, opts) => {
+    if (!fromPanel(event)) return { ok: false };
+    const raw = String((opts && opts.url) || "").trim();
+    if (!policy.isNavigable(raw)) return { ok: false, error: "only http(s) URLs may open in a tab" };
+    const opened = openTab("you", raw, { activate: !(opts && opts.active === false) });
+    return opened && opened.ok ? { id: opened.id, url: raw, active: true, windowId: 1 } : { ok: false };
+  });
+  ipcMain.handle("desk:copilot-read-tab", async (event, tabId) => {
+    if (!fromPanel(event)) return { ok: false, reason: "not the browser panel" };
+    const id = tabId != null && Number.isFinite(Number(tabId)) ? Number(tabId) : (tabs ? tabs.active : null);
+    const view = id != null ? viewOf(id) : activeView();
+    if (!alive(view)) return { ok: false, reason: "no active tab" };
+    const url = view.webContents.getURL() || "";
+    const title = view.webContents.getTitle() || "";
+    if (!policy.isNavigable(url)) return { ok: true, url, title, text: "", selection: "" };
+    try {
+      const readCode = `(() => {
+        const sel = String(window.getSelection ? window.getSelection() : "").trim().slice(0, 8000);
+        const raw = document.body ? String(document.body.innerText || "") : "";
+        const text = raw.replace(/\\n{3,}/g, "\\n\\n").trim().slice(0, 24000);
+        return { ok: true, url: location.href, title: document.title || "", text, selection: sel };
+      })()`;
+      const result = await view.webContents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [{ code: readCode }], false);
+      return result && typeof result === "object" ? result : { ok: true, url, title, text: "", selection: "" };
+    } catch (err) {
+      return { ok: false, reason: String((err && err.message) || err) };
+    }
+  });
+  ipcMain.handle("desk:copilot-capture-tab", async (event) => {
+    if (!fromPanel(event)) return null;
+    const view = activeView();
+    if (!alive(view)) return null;
+    try {
+      const img = await view.webContents.capturePage();
+      if (!img || img.isEmpty()) return null;
+      return img.toDataURL();
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle("desk:copilot-desk-session", async (event) => {
+    if (!fromPanel(event)) return {};
+    try {
+      const tok = await onlineToken();
+      const { harnessToken } = require("./sessions-client.cjs");
+      return {
+        authenticated: Boolean(tok),
+        token: tok || "",
+        harness_token: typeof harnessToken === "function" ? (harnessToken() || "") : "",
+      };
+    } catch {
+      return {};
+    }
   });
   // Downloads: the panel shows the shelf; "Show" opens only a FINISHED file's folder.
   ipcMain.on("desk:browser-downloads-clear", (event) => {
@@ -5884,14 +6732,6 @@ function detachPane(pane) {
   w.loadURL("about:blank").catch(() => {});
   try { win.contentView.removeChildView(view); } catch { /* not a child */ }
   w.contentView.addChildView(view);
-  const fit = () => {
-    if (w.isDestroyed() || !alive(view)) return;
-    const { width, height } = w.getContentBounds();
-    forgetPlacement(view);
-    view.setVisible(true);
-    view.setBounds({ x: 0, y: 0, width, height });
-  };
-  fit();
   let saveTimer = null;
   const remember = () => {
     clearTimeout(saveTimer);
@@ -5899,7 +6739,7 @@ function detachPane(pane) {
       if (!w.isDestroyed()) setPrefs({ desk: deskLayout.withDetached(getPrefs().desk, pane, { bounds: w.getBounds() }) });
     }, 300);
   };
-  w.on("resize", () => { fit(); remember(); });
+  attachChildWindowResizer(w, view, { onResize: remember });
   w.on("move", remember);
   // Closed from its own title bar: the pane comes home (the window is the oracle).
   w.on("closed", () => { clearTimeout(saveTimer); attachPane(pane, { closing: true }); });
@@ -5941,7 +6781,7 @@ function resetLayout() {
   const desk = getPrefs().desk;
   const fresh = deskLayout.normalizeDesk({});
   setPrefs({ railWidth: null, panelWidth: null, railCollapsed: false,
-    panelCollapsed: false, taskbar: true, collapsedSections: [], expandedSections: [], railAllSections: false,
+    panelCollapsed: false, taskbar: false, collapsedSections: [], expandedSections: [], railAllSections: false,
     dock: true, dockOpen: false, dockHeight: null,
     desk: { ...desk, panes: fresh.panes, layerOrder: fresh.layerOrder, activePreset: null,
       rail: { ...fresh.rail, pinned: desk.rail.pinned } } });
@@ -6044,7 +6884,18 @@ function tabMenu(id) {
   // "Pin this tab to desktop" is desk-pins-ink's `pins.tab` command (a card on the real
   // desktop); the row is live only once the registry carries it.
   const desktopPin = Boolean(require("./command-registry.cjs").byId("pins.tab")) && Boolean(shellHost);
+  const stageFilter = (t) => tabStage(t.id) === activeStageId();
+  const leftIds = tabs.closeIdsFor("left", id, { filter: stageFilter });
+  const rightIds = tabs.closeIdsFor("right", id, { filter: stageFilter });
+  const otherIds = tabs.closeIdsFor("others", id, { filter: stageFilter });
+  const allIds = tabs.closeIdsFor("all", id, { filter: stageFilter });
+  const hasClosed = closedTabs.list().length > 0;
   const template = [
+    tabs.active !== id ? { label: "Activate tab", click: () => showTab(id) } : null,
+    { label: "Duplicate tab", click: () => duplicateTab(id) },
+    { label: tab.pinned ? "Unpin tab" : "Pin tab", enabled: tab.by === "you" && !tab.key,
+      click: () => pinTab(id, !tab.pinned) },
+    { type: "separator" },
     { label: "Pin to canvas", enabled: pinnable, click: () => void pinToCanvas(url, title) },
     { label: "Save to AitherOne page", enabled: Boolean(url) && !tab.private,
       click: () => { tabs.activate(id); void runBrowserAction("save-to-page", "", id); } },
@@ -6061,9 +6912,17 @@ function tabMenu(id) {
     stage ? { label: "Unsplit", click: () => unsplitStage() } : null,
     { type: "separator" },
     popped.has(id) ? { label: "Dock back into the browser", click: () => dockTab(id) }
-      : { label: "Pop out into its own window", click: () => popOutTab(id) },
+      : { label: "Pop out to new window", click: () => popOutTab(id) },
+    { type: "separator" },
+    { label: "Close tab", enabled: !tab.pinned, click: () => closeTab(id) },
+    { label: "Close tabs to the left", enabled: leftIds.length > 0, click: () => closeTabsBulk("left", id) },
+    { label: "Close tabs to the right", enabled: rightIds.length > 0, click: () => closeTabsBulk("right", id) },
+    { label: "Close other tabs", enabled: otherIds.length > 0, click: () => closeTabsBulk("others", id) },
+    { label: "Close all tabs", enabled: allIds.length > 0, click: () => closeTabsBulk("all", id) },
+    { type: "separator" },
+    { label: "Reopen last closed tab", accelerator: "CmdOrCtrl+Shift+T", enabled: hasClosed,
+      click: () => reopenClosedTab(0) },
   ].filter(Boolean);
-  if (!tab.pinned) template.push({ label: "Close tab", click: () => closeTab(id) });
   Menu.buildFromTemplate(template).popup({ window: win });
   return { ok: true };
 }
@@ -6563,6 +7422,10 @@ function browserCommand(verb, arg = "", { askAgent: ask = null, surface = "menu"
       Menu.buildFromTemplate(savedPasswordItems(clipboard).items).popup({ window: win, x: 24, y: chromeHeight() + 8 });
       return { ok: true };
     }
+    case "import-chromium": {
+      raise();
+      return importFromChromiumProfile({ importCookies: true, importPasswords: true });
+    }
     case "import-edge": {
       raise();
       let profiles = [];
@@ -6709,6 +7572,9 @@ function isBrowserWindowOpen() {
 module.exports = {
   /** Memory pressure (resource-watchdog.cjs): close hidden tabs' renderers now. */
   discardHiddenTabs,
+  /** CPU runaway (resource-watchdog.cjs cpuReclaim): discard/freeze hidden tabs on hot renderers. */
+  relieveBusyRenderers,
+  tabRenderers,
   ASSISTANT_PANEL,
   CHROME_HEIGHT,
   classify,
@@ -6857,6 +7723,7 @@ module.exports = {
   setAgentsHost,
   setShellHost,
   refreshShell,
+  ensureInternalSession,
   avatarSlotRect,
   getWindow: () => (win && !win.isDestroyed() ? win : null),
   /** Popped-out tab windows, for the window manager: key pop:<host> -> window. */
@@ -6875,4 +7742,13 @@ module.exports = {
     geometryListeners.add(listener);
     return () => geometryListeners.delete(listener);
   },
+  POPOUT_BAR_HEIGHT,
+  reconcileContentBounds,
+  attachChildWindowResizer,
+  isAvatarHiddenByOs,
+  defaultBrowserZoom,
+  setEngineBridges,
+  setRailsState,
+  importFromChromiumProfile,
+  getActiveTabInfo,
 };

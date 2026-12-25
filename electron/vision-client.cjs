@@ -48,11 +48,90 @@ async function compareImages(pathA, pathB, call = callTool) {
 }
 
 /** One read-only awareness call for the deck section. */
+const _httpProbe = require("node:http");
+function _awnixPort(name, def) {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : def;
+}
+function _awnixHttpGetJson(urlStr, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let req;
+    try {
+      const u = new URL(urlStr);
+      req = _httpProbe.request(
+        { hostname: u.hostname, port: Number(u.port) || 80, path: u.pathname + u.search, method: "GET", timeout: timeoutMs },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => { body += c; });
+          res.on("end", () => {
+            const ok = Number(res.statusCode) >= 200 && Number(res.statusCode) < 400;
+            let json = null;
+            try { json = JSON.parse(body); } catch { /* ignore invalid JSON */ }
+            resolve({ ok, status: res.statusCode, json, body });
+          });
+        },
+      );
+      req.on("timeout", () => { try { req.destroy(); } catch { /* ignore */ } resolve({ ok: false }); });
+      req.on("error", () => resolve({ ok: false }));
+      req.end();
+    } catch { resolve({ ok: false }); }
+  });
+}
+
 async function visionSnapshot(call = callTool) {
   try {
     const text = await call("get_vision_status", {}).catch(
       (error) => `ERROR: ${error.message}`,
     );
+    if (call === callTool && String(text).startsWith("ERROR:")) {
+      const modelPort = _awnixPort("AWNIX_MODEL_PORT", 10000);
+      const agentPort = _awnixPort("AWNIX_AGENT_PORT", 10001);
+      const [mRes, aRes] = await Promise.all([
+        _awnixHttpGetJson(`http://127.0.0.1:${modelPort}/health`),
+        _awnixHttpGetJson(`http://127.0.0.1:${agentPort}/health`),
+      ]);
+      const mVision = Boolean(
+        mRes.ok && mRes.json && (mRes.json.vision === true || Boolean(mRes.json.mmproj)),
+      );
+      if (mVision) {
+        return {
+          ok: true,
+          status: {
+            status: "healthy",
+            vision: true,
+            mmproj: mRes.json.mmproj || true,
+            port: modelPort,
+            note: `up — awzeal vision (--mmproj) on :${modelPort}`,
+          },
+          at: Math.floor(Date.now() / 1000),
+        };
+      }
+      if (mRes.ok) {
+        return {
+          ok: true,
+          status: {
+            status: "unavailable",
+            vision: false,
+            port: modelPort,
+            error: `model server on :${modelPort} is text-only (no --mmproj loaded)`,
+            note: `ERROR: model server on :${modelPort} is text-only (no --mmproj loaded)`,
+          },
+          at: Math.floor(Date.now() / 1000),
+        };
+      }
+      if (aRes.ok) {
+        return {
+          ok: true,
+          status: {
+            status: "healthy",
+            port: agentPort,
+            note: `up — agent vision on :${agentPort}`,
+          },
+          at: Math.floor(Date.now() / 1000),
+        };
+      }
+    }
     return {
       ok: true,
       status: parseMaybeJson(text) ?? { note: text.slice(0, 300) },

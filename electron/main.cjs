@@ -203,6 +203,20 @@ const { systemSnapshot } = require("./system-client.cjs");
 // The Atlas program-manager board (Genesis /atlas/issues/board through the
 // gateway MCP door). Both verbs answer {ok:false, error} on failure.
 const { atlasBoard, atlasDigest, atlasPresence } = require("./atlas-client.cjs");
+// Local awxr / awnix-xr Spatial XR & Hand-Cam daemon (127.0.0.1:9455).
+const {
+  resolveXrBase,
+  xrSnapshot,
+  xrCamToggle,
+  xrCamConfig,
+  xrDisplayMode,
+  xrGesture,
+  xrMacro,
+  xrWhisper,
+  xrGlance,
+  xrPairInfo,
+  xrAdbBridge,
+} = require("./xr-client.cjs");
 // The fairy's swarm: who posted (relay) and who is active (presence). Pure helpers.
 const agentPresence = require("./agent-fairy.cjs");
 const { voiceSnapshot } = require("./voice-client.cjs");
@@ -307,9 +321,27 @@ const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   pauseRecording: () => (recorder && typeof recorder.togglePause === "function" ? recorder.togglePause() : Promise.resolve()),
   shouldAutoSpeak: () => (typeof voiceAllMuted === "function" ? !voiceAllMuted() : true),
   ensureDesktopSession: (opts) => (typeof ensureDesktopSession === "function" ? ensureDesktopSession(opts) : Promise.resolve(false)),
+  openBrowser: (url) => {
+    const cleanUrl = (typeof url === "string" && url.trim()) ? url.trim() : null;
+    if (cleanUrl) {
+      const verdict = browserPolicy.sanitizeUrl(cleanUrl);
+      if (verdict.ok) {
+        return Boolean(browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: verdict.url }));
+      }
+    }
+    return Boolean(browserWindow.createBrowserWindow({ askAgent: browserAskAgent }));
+  },
   openUrl: (url) => {
-    // Pure Chromium + awcopilot first (owner 2026-12-04: retire Electron AitherBrowser).
-    try { void shell.openExternal(String(url || "")); } catch { /* ignore */ }
+    const raw = String(url || "").trim();
+    if (!raw) return;
+    if (/^https?:\/\//i.test(raw) && process.env.AITHER_DISABLE_ELECTRON_BROWSER !== "1") {
+      const verdict = browserPolicy.sanitizeUrl(raw);
+      if (verdict.ok) {
+        const bw = browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: verdict.url });
+        if (bw) return;
+      }
+    }
+    try { void shell.openExternal(raw); } catch { /* ignore */ }
   },
   onStateChange: (st) => {
     try { browserWindow.syncEncasingShell?.(Boolean(st && st.active)); } catch { /* ignore */ }
@@ -1367,6 +1399,12 @@ function showOverlay({ focus = false } = {}) {
   // starts back up"). The hide is saved to desk-companion.json; only an explicit owner
   // action (focus:true) shows it again, and that clears the saved hide.
   if (!focus && avatarHiddenByOwner()) return;
+  // Never flash-open an avatar window that refreshTrayMenu() -> enforceActiveCharacterRating()
+  // will immediately hide 25 lines later (prevents a 6x/s openwindow/closewindow storm on Wayland).
+  if (!focus && typeof getActiveCharacter === "function" && typeof isHidden === "function") {
+    const activeChar = getActiveCharacter();
+    if (activeChar && isHidden(activeChar)) return;
+  }
   if (focus) setAvatarHiddenByOwner(false);
   if (!avatarRendererReady) {
     avatarPendingShow = true;
@@ -1811,7 +1849,11 @@ function createWindow() {
   // which read as half-done (2026-08-25).
   ipcMain.on("desk:window-minimize", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (win) win.minimize();
+    if (!win) return;
+    const { minimizeHyprlandWindow } = require("./hyprland-minimize.cjs");
+    const title = typeof win.getTitle === "function" ? String(win.getTitle() || "") : "";
+    if (minimizeHyprlandWindow({ matchTitle: title, matchClass: "Desk" })) return;
+    win.minimize();
   });
   ipcMain.on("desk:window-close", (event) => {
     // The Inbox/Chat page in an aither:// tab closes ITS TAB, never the whole browser.
@@ -1990,8 +2032,17 @@ function handleBridgeEvent(event) {
     showOverlay();
   } else if (event.type === "awconnect.page") {
     // "Send page to desk": the command agent gets it as context (page-context.cjs),
+    // mirror to the unified :8362/context/browser bus so awsh/terminal agents see it too,
     // and the avatar says in a bubble what it now has.
     require("./page-context.cjs").setPage(event);
+    try {
+      void require("./browser-context-push.cjs").postHarnessContext({
+        url: event.url,
+        title: event.title || "",
+        selection: event.selection || "",
+        source: "awconnect.page",
+      }).catch(() => {});
+    } catch { /* non-fatal */ }
     showOverlay();
     sendBubble("slot0", `Got the page: ${event.title || event.url}`, { muted: true, durationMs: 4000 });
     return;
@@ -2079,46 +2130,32 @@ function sendBubble(slotId, text, { muted = false, durationMs = 0 } = {}) {
   const body = String(text == null ? "" : text).trim();
   if (!body) return 0;
   const targetSlot = slotId || "slot0";
-  // Never leave a disembodied SpeechBubbleView floating in empty space when slot0's
-  // 3D avatar window is hidden or destroyed — route the visible fairy instead.
-  if (targetSlot === "slot0") {
-    // When Aither's fairy is visibly on screen (and no Decision Card nudge is open),
-    // anchor the spoken caption right beside the fairy so text is never detached from her.
+  const agent = agentForSlot(targetSlot) || "aither";
+  const ttl = Number.isFinite(durationMs) && durationMs > 0
+    ? durationMs
+    : Math.max(5000, Math.min(18000, Math.round(body.length * 65 + 2800)));
+
+  // Route spoken lines through the unified Aither Fairy Card (encasing-shell-bubble.html,
+  // 1:1 parity with awnix0) instead of a disembodied SpeechBubbleView box floating in mid-air.
+  if (encasingShell && typeof encasingShell.showBubble === "function") {
     try {
-      if (orbWindow.orbVisible && orbWindow.orbVisible() && !(orbWindow.nudgeCard && orbWindow.nudgeCard())) {
-        if (typeof orbWindow.showSpeechCaption === "function") {
-          orbWindow.showSpeechCaption(body, durationMs);
-        }
-      }
-    } catch { /* cosmetic */ }
-    const avatarShown = Boolean(avatarWindow && !avatarWindow.isDestroyed() && avatarWindow.isVisible());
-    if (!avatarShown) {
-      try {
-        if (orbWindow.orbVisible && orbWindow.orbVisible()) {
-          orbWindow.setSpeaker("aither", body);
-          return 1;
-        }
-      } catch { /* cosmetic */ }
-      return 0;
-    }
-  }
-  let delivered = 0;
-  try {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (win.isDestroyed()) continue;
-      win.webContents.send("desk:event", {
-        type: "bubble",
-        slotId: targetSlot,
-        text: body,
-        muted: Boolean(muted),
-        durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0,
+      encasingShell.showBubble(body, ttl, {
+        agent,
+        source: muted ? "voice-muted" : "voice",
+        category: "speech",
+        persistent: false,
+        autoSpeak: false,
+        sounds: false,
       });
-      delivered += 1;
+      if (targetSlot === "slot0" && orbWindow.orbVisible && orbWindow.orbVisible()) {
+        try { orbWindow.setSpeaker(agent, body); } catch { /* cosmetic */ }
+      }
+      return 1;
+    } catch (error) {
+      debugLog("fairy card bubble failed", error?.message || error);
     }
-  } catch (error) {
-    debugLog("bubble send failed", error?.message || error);
   }
-  return delivered;
+  return 0;
 }
 
 /** The agent a body speaks for: the resident body is Aither, a spawned body
@@ -2642,6 +2679,10 @@ function toastActionsAvailable() {
  *  only thing a card arrival does: it never calls openInbox by itself. */
 function showCardToast(toast) {
   if (!toast || !toast.cardId) return null;
+  if (cardToast.isCardToastDisabled()) {
+    debugLog(`[card-toast] ${toast.cardId} suppressed (headless bridge mode)`);
+    return null;
+  }
   // One desk toast per card id (notify-policy.cjs ledger, shared with every sender):
   // the same words again show nothing, changed words REPLACE the toast already up.
   let verdict = "new";
@@ -2775,8 +2816,40 @@ requestLivingDesktop.check = () => (overlayMayRaise(overlayPolicy.TRIGGERS.REQUE
   ? { ok: true }
   : { ok: false, suppressed: true, error: "Do not disturb is on in Aither; the overlay was not opened (open it from the tray or Ctrl+Shift+D)" });
 
+/** On awnix Linux, hand decision inbox opens directly to the native Dark Glass
+ *  Decision Center (`http://127.0.0.1:9446/decisions`) via `awnix-open-app`
+ *  instead of resurrecting the retired Electron Aither Browser window. */
+function openAwnixNativeDecisions(cardId = null, { nowMode = false } = {}) {
+  if (process.platform !== "linux" || process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER === "1") return false;
+  const home = require("node:os").homedir();
+  const candidates = [
+    path.join(home, ".local", "bin", "awnix-open-app"),
+    "/usr/bin/awnix-open-app",
+  ];
+  const opener = candidates.find((p) => {
+    try { return fs.existsSync(p); } catch { return false; }
+  });
+  if (!opener) return false;
+  const params = new URLSearchParams();
+  if (typeof cardId === "string" && cardId) params.set("card", cardId);
+  if (nowMode) params.set("mode", "now");
+  const qs = params.toString();
+  const url = `http://127.0.0.1:9446/decisions${qs ? `?${qs}` : ""}`;
+  try {
+    const child = require("node:child_process").spawn(opener, [url], {
+      detached: true,
+      stdio: "ignore",
+    });
+    child.unref?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function openInbox(cardId = null) {
   const id = typeof cardId === "string" && cardId ? cardId : null;
+  if (openAwnixNativeDecisions(id)) return true;
   if (encasingShell && typeof encasingShell.openNativeAppWindow === "function" && process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
     const url = id
       ? `https://app.aitherium.com/decisions?card=${encodeURIComponent(id)}`
@@ -2812,6 +2885,7 @@ function openInbox(cardId = null) {
  * `deck:now-mode`; a new Inbox tab loads with `?mode=now`.
  */
 function openInboxNow() {
+  if (openAwnixNativeDecisions(null, { nowMode: true })) return true;
   if (encasingShell && typeof encasingShell.openNativeAppWindow === "function" && process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER !== "1") {
     try {
       encasingShell.openNativeAppWindow("https://app.aitherium.com/decisions?mode=now", /decisions|inbox/i, { width: 1180, height: 800, title: "AitherOS Decisions", key: "decisions" });
@@ -3659,6 +3733,7 @@ function p0ClaimStore() {
  */
 function p0ToastAvailable() {
   try {
+    if (cardToast.isCardToastDisabled()) return false;
     if (overlaySettings().doNotDisturb || nowModeActive()) return false;
   } catch { /* an unreadable setting is not a reason to go silent */ }
   return typeof toaster.show === "function";
@@ -4695,6 +4770,32 @@ async function handleVoiceHeard(text, provenance) {
   } catch (error) {
     debugLog("swarm voice route failed", error?.message || error);
   }
+  if (!browserWindow.hasVoiceFocus()) {
+    try {
+      const voiceSessionRouter = require("./voice-session-router.cjs").createVoiceSessionRouter();
+      let hostCtx = {};
+      try {
+        const sampled = require("./host-context.cjs").sampleHostContext();
+        if (sampled && sampled.ok) {
+          hostCtx = { active_window: sampled.title || "", active_app: sampled.app || "" };
+        }
+      } catch { /* host context is best-effort */ }
+      const routedSession = await voiceSessionRouter.routeUtterance(said, {
+        surface: "awdesk",
+        capture: explicitGesture ? "push-to-talk" : (openMicOn ? "open-mic" : "push-to-talk"),
+        context: hostCtx,
+      });
+      if (routedSession.handled) {
+        if (routedSession.spokenReply) {
+          void speakAloud(routedSession.spokenReply.slice(0, 800), undefined, undefined, "slot0", "service:awdesk-voice-answer");
+          try { orbWindow.deliverVoiceExchange({ q: said, a: routedSession.spokenReply }); } catch { /* cosmetic */ }
+        }
+        return { ok: routedSession.ok, text: said, routed: routedSession, reply: routedSession.spokenReply || routedSession.displayReply };
+      }
+    } catch (error) {
+      debugLog("voice session router failed", error?.message || error);
+    }
+  }
   try {
     void speakAloud("On it, asking now.", undefined, undefined, "slot0", "service:awdesk-voice");
     // Attach currently visible card context (if any) so follow-ups like "what ticket?"
@@ -5662,6 +5763,9 @@ require("./bricks-window.cjs").ensureBricksIpc();
 // Local AI (aither://local-ai): a Bonsai model on this computer via adk bonsai-local, and
 // the chat that keeps working when the workspace or its model cannot be reached.
 require("./local-ai-window.cjs").ensureLocalAiIpc();
+// Aither Business Desk (aither://business): non-technical onboarding, local AitherCore
+// sizing, .WORKFORCE Managed Agent Twin planner, and local Claude/Anthropic migration.
+require("./business-window.cjs").ensureBusinessIpc();
 // Windows: every desk window on any monitor, saved arrangements (aither://windows). Named
 // windows here; any other desk window is listed by its title. The avatar is listed only
 // while it floats -- docked, the browser places it.
@@ -6207,12 +6311,29 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     case "app.calendar.web":
     case "app.skills":
     case "app.fusion":
+    case "app.ops":
+    case "app.studio":
+    case "app.swarm":
+    case "app.aither-beadspace":
+    case "app.aether-beadspace":
     case "app.aitherone":
     case "app.mediaforge":
     case "app.iris":
     case "app.eusyra":
     case "app.artcraft":
     case "app.draw":
+    case "fusion.preset:sovereign":
+    case "fusion.preset:balanced":
+    case "fusion.preset:max":
+    case "aw.recover.list":
+    case "aw.share.status":
+    case "aw.repl":
+    case "aw.predict":
+    case "aw.relay":
+    case "aw.quiet.status":
+    case "aw.quiet.scream":
+    case "aw.quiet.sleep":
+    case "aw.quiet.wake":
     case "brain.warm_kv":
     case "brain.compact":
     case "brain.prune_stale":
@@ -6370,7 +6491,10 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     // launcher; a tray/palette click keeps the search page's launcher.
     case "search.universal":
       return void encasingShell.toggleLauncher();
-    case "browser.open": return void browserWindow.createBrowserWindow({ askAgent: browserAskAgent });
+    case "browser.open": {
+      const opened = Boolean(browserWindow.createBrowserWindow({ askAgent: browserAskAgent }));
+      return { opened };
+    }
     case "inference.open": {
       // Sign-in must land the cookie in the living-desktop PARTITION, which
       // opening the overlay does (it syncs the portal session on open).
@@ -6468,13 +6592,23 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
         : (recorder.isRecording() && recorder.stopRecording()));
     case "desk.overlays.clear":
       return void require("./overlay-guardian.cjs").clearStuckOverlays({ BrowserWindow, probeDom: true }).catch(() => {});
+    case "xr.cam-toggle":
+      return xrCamToggle();
+    case "xr.glass-toggle":
+      return xrSnapshot().then((snap) => xrDisplayMode(snap && snap.glasses_mode ? "restore" : "apply"));
+    case "xr.hud-open":
+      void shell.openExternal(`${resolveXrBase()}/`);
+      return { ok: true, did: `opened ${resolveXrBase()}/` };
+    case "xr.uprize-open":
+      void shell.openExternal("https://uprize.aitherium.com/?xr=1");
+      return { ok: true, did: "opened UprizeOS XR" };
     // Radial menu at the cursor: Ctrl+Alt+Q and the HOLD half of Alt+Space (the
     // launcher opens this same ring). Notes/whiteboards and the reversible right-
     // click menu live in their own modules; nothing here invents a second list.
     // The ONE ring at the cursor (Ctrl+Alt+Q, the palette): the fairy flies there and
     // the ring opens around it, the same ring Alt+Space and the desktop right-click use.
     case "quick.open": return void orbWindow.openRing({ hold: false });
-    case "terminal.open": return void browserWindow.openInternal("terminal", null, { askAgent: browserAskAgent });
+    case "terminal.open": return void require("./terminal-window.cjs").openTerminalWindow();
     // The local toolkit (toolkit.cjs, owner 2026-11-13): windows, region flow, send,
     // interact mode. Each case returns the module's verdict.
     case "sketch.new":
@@ -8037,6 +8171,11 @@ function wireConsoleHost(legacy) {
         close: () => {},
         isOpen: () => false,
       },
+      business: {
+        open: () => browserWindow.openInternal("business", null, { askAgent: browserAskAgent }),
+        close: () => {},
+        isOpen: () => false,
+      },
       extensions: {
         open: () => browserWindow.openInternal("extensions", null, { askAgent: browserAskAgent }),
         close: () => {},
@@ -8095,7 +8234,7 @@ function wireConsoleHost(legacy) {
         isOpen: () => false,
       },
       terminal: {
-        open: () => browserWindow.openInternal("terminal", null, { askAgent: browserAskAgent }),
+        open: () => require("./terminal-window.cjs").openTerminalWindow(),
         close: () => {},
         isOpen: () => false,
       },
@@ -8312,6 +8451,7 @@ let phoneNotifications = null;
 let phoneQr = null;
 let phonePairQr = null;
 let syncPhoneMeshRef = null;
+let ensurePhoneMeshRef = null;
 
 function phoneTrayRows() {
   if (!phoneUsb || !phoneLink) return [];
@@ -8389,6 +8529,9 @@ function buildAitherPhoneQr({ refresh = false } = {}) {
 /** The "Phone connected" toast, the tray row and the app all land here: ALWAYS a visible outcome. */
 async function openThisPhone(serial) {
   const panel = require("./phone-panel.cjs");
+  if (typeof ensurePhoneMeshRef === "function") {
+    await ensurePhoneMeshRef().catch(() => null);
+  }
   panel.openPhonePanel(serial);
   const phones = phoneUsb ? phoneUsb.phones() : [];
   const phone = (serial && phones.find((p) => p.serial === serial)) || phones[0] || null;
@@ -8413,6 +8556,7 @@ function phoneSnapshot(serial, ctx = {}) {
     deviceId,
     model: (row && row.model) || "Phone",
     approvedAt: (row && row.approvedAt) || "",
+    trustMode: (row && row.trustMode) || "enrolled",
   }));
   const ifaces = require("node:os").networkInterfaces();
   const meshInfo = phoneLink ? phoneLink.meshAddress() : null;
@@ -8425,6 +8569,7 @@ function phoneSnapshot(serial, ctx = {}) {
   if (!picked && !(wireless && wireless.connected) && phoneLink && (!phonePairQr || !phoneLink.pairCodeStatus())) {
     buildAitherPhoneQr({ refresh: true });
   }
+  const cachedApps = phoneStream ? phoneStream.listApps((wireless && wireless.deviceId) || activeSerial || "") : { apps: [] };
   return require("./phone-panel.cjs").describePhone({
     phone: picked,
     phones: allPhones,
@@ -8434,35 +8579,81 @@ function phoneSnapshot(serial, ctx = {}) {
     link: phoneLink ? phoneLink.links().find((l) => l.serial === activeSerial) : undefined,
     mirror: phoneMirror ? phoneMirror.status() : null,
     notifications: phoneNotifications ? phoneNotifications.listActive() : [],
+    apps: cachedApps.apps || [],
     qr: !picked && !(wireless && wireless.connected) ? phonePairQr : null,
     adbQr: phoneQr ? phoneQr.snapshot() : null,
-    busy: ctx.busy, error: ctx.error, lastCapture: ctx.lastCapture,
+    busy: ctx.busy, error: ctx.error, lastCapture: ctx.lastCapture, lastPinned: ctx.lastPinned,
   });
 }
 
-async function openVirtualPhoneApp({ serial = "", pkg = "" } = {}) {
+async function openVirtualPhoneApp({ serial = "", pkg = "", openPanel = true } = {}) {
   const panel = require("./phone-panel.cjs");
+  if (typeof ensurePhoneMeshRef === "function") {
+    await ensurePhoneMeshRef().catch(() => null);
+  }
   if (phoneStream && phoneStream.status().connected) {
-    panel.openPhonePanel("");
+    if (openPanel) panel.openPhonePanel("");
     if (pkg) phoneStream.sendInput({ kind: "open-app", pkg });
     if (phoneStream.status().state !== "live") phoneStream.startScreen();
-    return { ok: true, wireless: true };
+    return { ok: true, wireless: true, pkg };
   }
   const phones = phoneUsb ? phoneUsb.phones().filter((p) => p.state === "device") : [];
   const target = (serial && phones.find((p) => p.serial === serial)) || phones[0] || null;
-  panel.openPhonePanel(target ? target.serial : serial);
+  if (openPanel) panel.openPhonePanel(target ? target.serial : serial);
   if (!target || !phoneMirror) return { ok: false, error: "Open Aither on your phone (or scan the QR) to connect Virtual Phone." };
   const st = phoneMirror.status();
   if (st.state === "live" && st.serial === target.serial) {
     if (pkg) phoneMirror.input({ kind: "start-app", pkg });
-    return { ok: true, serial: target.serial };
+    return { ok: true, serial: target.serial, pkg };
   }
   const r = await phoneMirror.start(target.serial, { mode: "virtual", startApp: pkg });
   if (!r.ok && pkg) await phoneUsb.openPackage(target.serial, pkg).catch(() => {});
   return r;
 }
 
+async function refreshPhoneApps(serial = "") {
+  const panel = require("./phone-panel.cjs");
+  const wireless = phoneStream ? phoneStream.status() : null;
+  if (wireless && wireless.connected && phoneStream) {
+    phoneStream.requestApps(wireless.deviceId);
+    // Give the connected phone a brief window to reply with apps.sync
+    const before = phoneStream.listApps(wireless.deviceId).updatedAt;
+    const deadline = Date.now() + 350;
+    while (Date.now() < deadline) {
+      if (phoneStream.listApps(wireless.deviceId).updatedAt > before) break;
+      await new Promise((r) => setTimeout(r, 35));
+    }
+    return { ...phoneStream.listApps(wireless.deviceId), requested: true };
+  }
+  const phones = phoneUsb ? phoneUsb.phones().filter((p) => p.state === "device") : [];
+  const target = (serial && phones.find((p) => p.serial === serial)) || phones[0] || null;
+  if (target && phoneUsb) {
+    const r = await panel.listAdbApps(phoneUsb.adbBin(), target.serial);
+    if (r.ok && phoneStream) {
+      const synced = phoneStream.syncApps(target.serial, r.apps, { model: target.model, source: "adb" });
+      return { ...synced, requested: true };
+    }
+    if (r.ok) return { deviceId: target.serial, model: target.model, source: "adb", updatedAt: Date.now(), apps: r.apps, requested: true };
+  }
+  return phoneStream ? { ...phoneStream.listApps(""), requested: false } : { deviceId: "", model: "", source: "none", updatedAt: 0, apps: [], requested: false };
+}
+
+function sendPhoneInputEvent(ev) {
+  if (!ev || typeof ev !== "object") return false;
+  if (phoneStream && phoneStream.status().connected && phoneStream.status().state === "live") {
+    return phoneStream.sendInput(ev);
+  }
+  if (phoneMirror && phoneMirror.status().state === "live") {
+    return phoneMirror.input(ev);
+  }
+  if (phoneStream && phoneStream.status().connected) {
+    return phoneStream.sendInput(ev);
+  }
+  return false;
+}
+
 async function phoneAct(serial, verb, arg = {}) {
+  const panel = require("./phone-panel.cjs");
   const allPhones = phoneUsb ? phoneUsb.phones() : [];
   const picked = (serial && allPhones.find((p) => p.serial === serial)) || allPhones[0] || null;
   const activeSerial = (picked && picked.serial) || serial || "";
@@ -8477,11 +8668,45 @@ async function phoneAct(serial, verb, arg = {}) {
         phoneStream.closeAll();
       }
       if (link && link.deviceId) phoneLink.forget(link.deviceId);
+      if (arg && arg.deviceId && phoneLink) phoneLink.forget(String(arg.deviceId));
       if (activeSerial) await unlinkPhone(activeSerial);
       return { ok: true };
     case "open-app": {
+      if (arg && arg.pkg) {
+        return openVirtualPhoneApp({ serial: activeSerial, pkg: String(arg.pkg).trim(), openPanel: arg.openPanel !== false });
+      }
+      if (!activeSerial) return { ok: false, error: "No USB/ADB phone attached" };
       const r = await phoneUsb.launch(activeSerial);
       return r.ok ? { ok: true } : { ok: false, error: "Aither would not open on the phone. Is the app installed?" };
+    }
+    case "app-open": {
+      const pkg = String((arg && arg.pkg) || "").trim();
+      if (!pkg) return { ok: false, error: "package name required" };
+      return openVirtualPhoneApp({ serial: activeSerial, pkg, openPanel: arg.openPanel !== false });
+    }
+    case "apps-refresh": {
+      const r = await refreshPhoneApps(activeSerial);
+      return { ok: true, count: (r.apps || []).length, source: r.source, requested: Boolean(r.requested) };
+    }
+    case "app-pin": {
+      const pkg = String((arg && arg.pkg) || "").trim();
+      if (!pkg) return { ok: false, error: "package name required" };
+      let label = String((arg && arg.label) || "").trim();
+      let iconB64 = typeof (arg && arg.iconB64) === "string" ? arg.iconB64 : "";
+      if ((!label || !iconB64) && phoneStream) {
+        const match = (phoneStream.listApps().apps || []).find((a) => a.pkg === pkg);
+        if (match) {
+          if (!label) label = match.label || "";
+          if (!iconB64) iconB64 = match.iconB64 || "";
+        }
+      }
+      return panel.pinPhoneAppDesktop({ pkg, label, iconB64 });
+    }
+    case "clipboard-push": {
+      const text = String((arg && arg.text) ?? "").slice(0, 65536);
+      if (!text) return { ok: false, error: "empty clipboard text" };
+      const sent = sendPhoneInputEvent({ kind: "clipboard", text, paste: arg.paste !== false });
+      return sent ? { ok: true, pushed: true } : { ok: false, error: "No connected phone to receive clipboard" };
     }
     case "mirror-start":
       if (wireless && wireless.connected) {
@@ -8514,6 +8739,7 @@ async function phoneAct(serial, verb, arg = {}) {
       return { ok: true };
     }
     case "qr-refresh":
+      if (typeof ensurePhoneMeshRef === "function") await ensurePhoneMeshRef().catch(() => null);
       buildAitherPhoneQr({ refresh: true });
       return { ok: true };
     case "adb-qr-start":
@@ -8532,6 +8758,8 @@ async function phoneAct(serial, verb, arg = {}) {
       if (!text) return { ok: false, error: "empty reply" };
       if (phoneNotifications && arg && arg.cardId) {
         await answerDeckCard(String(arg.cardId), "reply", null, text);
+      } else if (phoneStream && arg && arg.key) {
+        phoneStream.pushNotifyCommand("", { key: String(arg.key), kind: "reply", text });
       }
       return { ok: true };
     }
@@ -8542,6 +8770,7 @@ async function phoneAct(serial, verb, arg = {}) {
     case "capture": {
       const r = await phoneUsb.screencap(activeSerial);
       if (!r.ok) return { ok: false, error: `Could not capture the screen: ${r.error}` };
+      if (phoneStream) phoneStream.setSnapshotImage({ data: r.png, mime: "image/png", deviceId: activeSerial });
       const dir = path.join(app.getPath("downloads"), "From phone");
       fs.mkdirSync(dir, { recursive: true });
       const file = path.join(dir, `phone-screen-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
@@ -8644,6 +8873,14 @@ function phoneLinkActions() {
     "phone.notify.removed": async (a) => (phoneNotifications ? phoneNotifications.removed(a && a.key) : { ok: true }),
     "phone.notify.sync": async (a, meta) => (phoneNotifications ? phoneNotifications.syncSnapshot(a && a.notifications, meta) : { ok: true }),
     "phone.commands.poll": async (_a, meta) => (phoneNotifications ? phoneNotifications.pollCommands(meta && meta.deviceId) : { ok: true, commands: [] }),
+    "phone.apps.sync": async (a, meta) => {
+      if (!phoneStream) return { ok: false, error: "phone stream unavailable" };
+      const synced = phoneStream.syncApps((meta && meta.deviceId) || "", (a && a.apps) || [], {
+        model: (meta && meta.model) || "Phone",
+        source: (meta && meta.transport) || "http",
+      });
+      return { ok: true, count: synced.apps.length };
+    },
   };
 }
 
@@ -8665,9 +8902,32 @@ function startPhoneLink() {
     } catch { return ""; }
   };
 
+  const resolveFairyMeshPeers = () => {
+    const rawEnv = String(process.env.AWDESK_FAIRY_SYNC_PEERS || "").trim();
+    if (rawEnv) {
+      if (/^(off|none|0|false)$/i.test(rawEnv)) return [];
+      return rawEnv.split(",").map((s) => s.trim()).filter(Boolean);
+    }
+    const selfIps = new Set();
+    try {
+      const ifaces = require("node:os").networkInterfaces();
+      for (const rows of Object.values(ifaces || {})) {
+        for (const r of rows || []) {
+          if (r && r.family === "IPv4" && r.address) selfIps.add(r.address);
+        }
+      }
+    } catch { /* ignore */ }
+    // Mirror Phone Fairy cards to live sibling AitherMesh harness nodes (excluding self)
+    const knownMeshPeers = ["100.64.0.3", "100.64.0.2"];
+    return knownMeshPeers
+      .filter((ip) => !selfIps.has(ip))
+      .map((ip) => `http://${ip}:8362`);
+  };
+
   phoneNotifications = createPhoneNotifications({
     daemonBase: () => decisionCards.daemonBase(),
     tokenProvider: readHarnessToken,
+    meshPeersProvider: resolveFairyMeshPeers,
     onOpenPhone: (info) => void openVirtualPhoneApp(info),
     pushCommand: (deviceId, cmd) => (phoneStream ? phoneStream.pushNotifyCommand(deviceId, cmd) : false),
     onChanged: () => {
@@ -8677,6 +8937,7 @@ function startPhoneLink() {
   });
 
   phoneStream = createPhoneStreamHub({
+    dataDir: app.getPath("userData"),
     onEvent: (ev) => {
       if (ev.type === "clipboard" && ev.text) {
         try { require("electron").clipboard.writeText(String(ev.text).slice(0, 64 * 1024)); } catch { /* ignore */ }
@@ -8688,6 +8949,7 @@ function startPhoneLink() {
     onNotifyPush: (notif, meta) => (phoneNotifications ? phoneNotifications.push(notif, meta) : null),
     onNotifyRemoved: (key) => (phoneNotifications ? phoneNotifications.removed(key) : null),
     onNotifySync: (list, meta) => (phoneNotifications ? phoneNotifications.syncSnapshot(list, meta) : null),
+    onAppsSync: () => { void panel.refreshPhonePanel(); },
     onChange: () => {
       if (tray) refreshTrayMenu();
       void panel.refreshPhonePanel();
@@ -8715,30 +8977,42 @@ function startPhoneLink() {
     onUpgrade: (req, socket, head, ctx) => phoneStream.handleUpgrade(req, socket, head, ctx),
     onChange: () => { syncPhoneMesh(); if (tray) refreshTrayMenu(); void panel.refreshPhonePanel(); },
   });
-  // Direct LAN + Tailscale + Tunnel listener on 0.0.0.0:47938 whenever any phone is paired OR
-  // a QR pairing code is active. Strictly authenticated by Ed25519 X-Aither-Device-Hello (or
-  // one-time QR pair code + Ed25519). Zero mDNS, works across firewalls and routers.
+  // Direct LAN + Tailscale + Tunnel listener on 0.0.0.0:47938 whenever Phone Link is active
+  // (or a QR pair code is issued, or phones are pinned). Strictly authenticated by Ed25519
+  // X-Aither-Device-Hello (or one-time QR pair code + Ed25519). Zero mDNS.
   const { meshAddressOf, lanAddressesOf } = require("./phone-link.cjs");
   let meshBusy = false;
+  async function ensurePhoneMesh() {
+    if (process.env.AWDESK_PHONE_MESH === "0" || !phoneLink) {
+      return { listening: false, port: MESH_PORT, lanAddrs: [], meshAddr: "" };
+    }
+    try {
+      const info = await phoneLink.ensureMesh({ host: "0.0.0.0", port: MESH_PORT });
+      void panel.refreshPhonePanel();
+      return info;
+    } catch (e) {
+      console.warn(`[desk] phone link: no LAN/mesh listener on 0.0.0.0:${MESH_PORT}: ${e?.message || e}`);
+      const ifaces = require("node:os").networkInterfaces();
+      return {
+        listening: Boolean(phoneLink.meshAddress()),
+        port: (phoneLink.meshAddress() && phoneLink.meshAddress().port) || MESH_PORT,
+        lanAddrs: lanAddressesOf(ifaces),
+        meshAddr: meshAddressOf(ifaces) || "",
+      };
+    }
+  }
   function syncPhoneMesh() {
     if (meshBusy) return;
     const disabled = process.env.AWDESK_PHONE_MESH === "0";
-    const ifaces = require("node:os").networkInterfaces();
-    const tailscaleAddr = disabled ? null : meshAddressOf(ifaces);
-    const lanAddrs = disabled ? [] : lanAddressesOf(ifaces);
-    const hasNet = Boolean(tailscaleAddr || lanAddrs.length);
-    const want = hasNet && Boolean(Object.keys(phoneLink.pinned()).length || phoneLink.pairCodeStatus());
-    const have = phoneLink.meshAddress();
-    if (have && !want) phoneLink.closeMesh();
-    else if (want && !have) {
-      meshBusy = true;
-      const listenHost = "0.0.0.0";
-      phoneLink.openMesh(listenHost, MESH_PORT, { advertiseHost: tailscaleAddr || lanAddrs[0] || "127.0.0.1" })
-        .catch((e) => console.warn(`[desk] phone link: no LAN/mesh listener on ${listenHost}:${MESH_PORT}: ${e?.message || e}`))
-        .finally(() => { meshBusy = false; void panel.refreshPhonePanel(); });
+    if (disabled) {
+      if (phoneLink.meshAddress()) phoneLink.closeMesh();
+      return;
     }
+    meshBusy = true;
+    void ensurePhoneMesh().finally(() => { meshBusy = false; });
   }
   syncPhoneMeshRef = syncPhoneMesh;
+  ensurePhoneMeshRef = ensurePhoneMesh;
   syncPhoneMesh();
   setInterval(syncPhoneMesh, 60_000).unref?.();
   phoneUsb = createPhoneUsb({
@@ -8770,6 +9044,7 @@ function startPhoneLink() {
         try { require("electron").clipboard.writeText(String(ev.text).slice(0, 64 * 1024)); } catch { /* ignore */ }
         return;
       }
+      if (phoneStream) phoneStream.ingestExternalEvent(ev);
       panel.sendPhoneVideo(ev);
       if (ev.type === "status") void panel.refreshPhonePanel();
     },
@@ -8788,24 +9063,23 @@ function startPhoneLink() {
   panel.configurePhonePanel({
     snapshot: phoneSnapshot,
     act: phoneAct,
-    input: (ev) => {
-      if (phoneStream && phoneStream.status().connected && phoneStream.status().state === "live") {
-        return phoneStream.sendInput(ev);
+    input: sendPhoneInputEvent,
+    onSnapshotFrame: (frame) => {
+      if (phoneStream && frame && frame.dataUrl) {
+        phoneStream.setSnapshotImage({
+          data: frame.dataUrl,
+          mime: "image/jpeg",
+          width: Number(frame.width) || 0,
+          height: Number(frame.height) || 0,
+        });
       }
-      if (phoneMirror && phoneMirror.status().state === "live") {
-        return phoneMirror.input(ev);
-      }
-      if (phoneStream && phoneStream.status().connected) {
-        return phoneStream.sendInput(ev);
-      }
-      return false;
     },
     onClosed: () => {
       if (phoneMirror) void phoneMirror.stop();
-      if (phoneStream && phoneStream.status().state === "live") phoneStream.stopScreen();
+      if (phoneStream && phoneStream.status().state === "live" && phoneStream.viewerCount() === 0) {
+        phoneStream.stopScreen();
+      }
       if (phoneQr) phoneQr.stop();
-      if (phoneLink) phoneLink.clearPairCode();
-      phonePairQr = null;
     },
   });
   phoneUsb.start();
@@ -8820,6 +9094,9 @@ function startPhoneLink() {
 }
 
 function createTray() {
+  if (process.env.AWDESK_DISABLE_TRAY === "1") {
+    return;
+  }
   const iconPath = path.join(__dirname, "..", "build", "icon.png");
   const icon = nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 });
   trayBaseIcon = icon;
@@ -9098,6 +9375,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       ["CommandOrControl+Alt+Shift+A", () => { void encasingShell.toggleShell().then(() => refreshTrayMenu()); }],
       ["Super+Shift+A", () => { void encasingShell.toggleZen().then(() => refreshTrayMenu()); }],
       ["CommandOrControl+Alt+Shift+C", () => { void encasingShell.toggleRight("connect"); }],
+      ["CommandOrControl+Alt+Shift+O", () => { void encasingShell.toggleRight("ops"); }],
       ["CommandOrControl+Alt+R", () => { void encasingShell.toggleRadial(); }],
       ["CommandOrControl+Alt+A", () => { encasingShell.dispatchAction?.("agent.do"); }],
       ["CommandOrControl+Alt+Shift+D", () => { encasingShell.dispatchAction?.("input.dictate"); }],
@@ -9211,6 +9489,11 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
             electronSession.fromPartition(browserWindow.AGENT_PARTITION)]) {
             try { void ses.clearCache(); } catch { /* best effort */ }
           }
+        },
+        // CPU runaway: a renderer hot for a minute with none of its tabs on screen
+        // (tab-discard.cjs pickCpuActions) -- hidden tabs discarded, protected ones frozen.
+        cpuReclaim: (hot) => {
+          try { return browserWindow.relieveBusyRenderers(hot.map((h) => h.pid)); } catch { return null; }
         },
         notify: (body) => {
           try { if (Notification.isSupported()) new Notification({ title: PRODUCT_NAME, body }).show(); } catch { /* no toast */ }
@@ -9617,6 +9900,23 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // targets the owner the gateway already knows.
     ipcMain.handle("desk:atlas-board", () => atlasBoard());
     ipcMain.handle("desk:atlas-digest", () => atlasDigest());
+    // Local Spatial XR & Hand-Cam daemon (xr-client.cjs -> 127.0.0.1:9455).
+    ipcMain.handle("desk:xr-snapshot", () => xrSnapshot());
+    ipcMain.handle("desk:xr-cam-toggle", (_event, args) =>
+      xrCamToggle(args && typeof args === "object" ? args : {}));
+    ipcMain.handle("desk:xr-cam-config", (_event, args) =>
+      xrCamConfig(args && typeof args === "object" ? args : {}));
+    ipcMain.handle("desk:xr-display-mode", (_event, mode) =>
+      xrDisplayMode(typeof mode === "string" ? mode : "apply"));
+    ipcMain.handle("desk:xr-gesture", (_event, action, extra) =>
+      xrGesture(action, extra && typeof extra === "object" ? extra : {}));
+    ipcMain.handle("desk:xr-macro", (_event, id) => xrMacro(id));
+    ipcMain.handle("desk:xr-whisper", (_event, text, extra) =>
+      xrWhisper(text, extra && typeof extra === "object" ? extra : {}));
+    ipcMain.handle("desk:xr-glance", (_event, prompt) => xrGlance(prompt));
+    ipcMain.handle("desk:xr-pair-info", () => xrPairInfo());
+    ipcMain.handle("desk:xr-adb-bridge", (_event, serial) =>
+      xrAdbBridge(typeof serial === "string" ? serial : ""));
     ipcMain.handle("desk:run-command", (_event, id) => {
       try {
         runCommand(String(id || ""), undefined, { surface: "avatar" });
@@ -9852,9 +10152,18 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // publisher is attached to, so the owner's words appear in the room and the
     // answer comes back through the avatar's voice.
     ipcMain.handle("desk:voice-heard", (_event, text, provenance) => handleVoiceHeard(text, provenance));
+    function stopSpeaking() {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          try { win.webContents.send("desk:event", { type: "stop-speech" }); } catch { /* ignore */ }
+        }
+      }
+    }
     ipcMain.on("desk:voice-listen-state", (_event, state) => {
       const next = String(state || "idle");
       const prev = listenState;
+      // Barge-in: the moment capture starts, cut any playing TTS so the avatar never talks over the owner.
+      if (next === "listening" && prev !== "listening") stopSpeaking();
       // OWNER BARGE-IN: a live discussion pauses the moment the owner starts talking
       // and comes back when the mic is idle again. Guarded: a discussion is a
       // convenience and must never be able to break the voice path.
@@ -10676,6 +10985,115 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // The same grant half backs files_ask, whose text goes to TokenGate
     // (TOKENGATE_URL overrides the default http://127.0.0.1:8172).
     const filesAgent = require("./files-access.cjs").createFilesAccess().agent;
+    const obscuraBridge = require("./obscura-bridge.cjs").createObscuraBridge();
+    const chuzzBridge = require("./chuzz-bridge.cjs").createChuzzBridge();
+    const protonBridge = require("./proton-bridge.cjs").createProtonBridge();
+    browserWindow.setEngineBridges({ obscura: obscuraBridge, chuzz: chuzzBridge, proton: protonBridge });
+    const browserStack = {
+      async engines() {
+        const [obscura, chuzz, proton, decisions] = await Promise.all([
+          obscuraBridge.status().catch((err) => ({ ok: false, error: String(err && err.message || err) })),
+          Promise.resolve().then(() => chuzzBridge.status()).catch((err) => ({ ok: false, error: String(err && err.message || err) })),
+          protonBridge.status().catch((err) => ({ ok: false, error: String(err && err.message || err) })),
+          Promise.resolve().then(() => decisionCards.bridgeQueue({ endedOf: endedIdSet })).catch(() => ({ cards: [] })),
+        ]);
+        const tab = browserWindow.getActiveTabInfo();
+        const searchClient = require("./search-client.cjs");
+        return {
+          ok: true,
+          aitherbrowser: {
+            ok: true,
+            open: Boolean(browserWindow.isBrowserWindowOpen()),
+            activeUrl: tab.url,
+            activeTitle: tab.title,
+            panelMode: tab.panelMode || "connect",
+            avatarHiddenByOs: browserWindow.isAvatarHiddenByOs(),
+          },
+          obscura,
+          chuzz,
+          proton,
+          awfind: {
+            ok: true,
+            url: typeof searchClient.resolveSearchUrl === "function"
+              ? searchClient.resolveSearchUrl()
+              : (searchClient.DEFAULT_SEARCH_URL || "http://127.0.0.1:8114"),
+          },
+          awdecide: {
+            ok: true,
+            openCards: Array.isArray(decisions && decisions.cards) ? decisions.cards.length : 0,
+          },
+          awavatar: {
+            ok: true,
+            docked: Boolean(avatarDock && avatarDock.isDocked()),
+            wantsDock: Boolean(avatarDock && avatarDock.wantsDock()),
+            hiddenByOs: browserWindow.isAvatarHiddenByOs(),
+          },
+        };
+      },
+      tabs() {
+        const tab = browserWindow.getActiveTabInfo();
+        const tabs = typeof browserWindow.ownerTabs === "function" ? browserWindow.ownerTabs() : [];
+        return {
+          ok: true,
+          open: Boolean(browserWindow.isBrowserWindowOpen()),
+          activeUrl: tab.url,
+          activeTitle: tab.title,
+          panelMode: tab.panelMode || "connect",
+          tabs,
+        };
+      },
+      async browse({ url = "", engine = "auto", mode = "markdown", openGui = false } = {}) {
+        const target = String(url || "").trim();
+        const eng = String(engine || "auto").trim().toLowerCase();
+        if (!/^https?:\/\//i.test(target)) return { ok: false, error: "browse requires an http(s) URL" };
+        if (eng === "chuzz") {
+          return openGui ? chuzzBridge.openUrl(target) : chuzzBridge.renderUrl(target, { mode });
+        }
+        if (eng === "aitherbrowser" || eng === "desk") {
+          const bw = browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: target });
+          return bw ? { ok: true, engine: "aitherbrowser", opened: true, url: target } : { ok: false, engine: "aitherbrowser", error: "window unavailable" };
+        }
+        // auto or obscura: prefer stealth Obscura MCP (:3000) for programmatic browse, falling back to Chuzz headless -> AitherBrowser
+        const nav = await obscuraBridge.call("browser_navigate", { url: target }).catch((err) => ({ ok: false, error: err.message }));
+        if (nav && nav.ok !== false) {
+          const readTool = mode === "snapshot" ? "browser_snapshot" : "browser_markdown";
+          const content = await obscuraBridge.call(readTool, {}).catch(() => null);
+          return { ok: true, engine: "obscura", url: target, nav, content };
+        }
+        if (eng === "obscura") return nav || { ok: false, engine: "obscura", error: "obscura unavailable" };
+        const viaChuzz = await chuzzBridge.renderUrl(target, { mode });
+        if (viaChuzz && viaChuzz.ok) return viaChuzz;
+        const bw = browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: target });
+        return bw ? { ok: true, engine: "aitherbrowser", opened: true, url: target } : { ok: false, error: "no browser engine answered" };
+      },
+      async find({ query = "", mode = "q", limit = 10 } = {}) {
+        const q = String(query || "").trim();
+        if (!q) return { ok: false, error: "query is required" };
+        const client = require("./search-client.cjs").createSearchClient();
+        return client.search(q, { mode: String(mode || "q"), limit: Number(limit) || 10 });
+      },
+      async decide({ title = "", summary = "", urgency = "normal", url = "" } = {}) {
+        const q = decisionCards.bridgeQueue({ endedOf: endedIdSet });
+        if (!title) return { ok: true, openCards: (q && q.cards) || [] };
+        // Surface via desk notification / decision event when an explicit ask is raised
+        handleBridgeEvent({
+          type: "speech",
+          text: `${String(title).slice(0, 140)}${summary ? ` — ${String(summary).slice(0, 180)}` : ""}`,
+          source: "browser:decide",
+        });
+        return { ok: true, queued: true, title, urgency, url, openCardsCount: Array.isArray(q && q.cards) ? q.cards.length : 0 };
+      },
+      rails(opts = {}) {
+        return browserWindow.setRailsState(opts || {});
+      },
+      importChromium(opts = {}) {
+        return browserWindow.importFromChromiumProfile(opts || {});
+      },
+      syncProtonPass() {
+        return protonBridge.syncPassToVault({ vault: browserWindow.getVault() });
+      },
+    };
+    const socialAutomation = require("./social-automation.cjs").createSocialAutomation();
     const mcpHandler = createDeskMcpHandler({
       filesAccess: filesAgent,
       systemInfo: sharedSystemMonitor().agent, // off Windows every system_* answers {ok:false, reason}
@@ -10742,9 +11160,22 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       onSpeak: ({ text, voice, speed }) => speakAloud(text, voice, speed, undefined, "mcp:speak"),
       swarm: (req) => swarmApi(req),
       onAsk: ({ question, timeoutMs }) => voiceAsk.ask(question, { timeoutMs }),
-      // The Aither Browser's agent tools: the take-over gate runs before any of them.
-      onBrowser: (action, args) => browserWindow.browserAgent({ askAgent: browserAskAgent })(action, args),
+      // The Aither Browser's agent tools: route to local Obscura stealth browser by default
+      // (owner 2026-12-04: retire Electron AitherBrowser), with graceful fallback to the
+      // legacy Electron browser window when explicitly enabled or when Obscura is offline.
+      onBrowser: async (action, args) => {
+        if (process.env.AITHER_USE_LEGACY_ELECTRON_BROWSER === "1" || action === "handoff") {
+          return browserWindow.browserAgent({ askAgent: browserAskAgent })(action, args);
+        }
+        const viaObscura = await obscuraBridge.browserFallback(action, args);
+        if (viaObscura && viaObscura.ok === false && /ECONNREFUSED|timeout/i.test(String(viaObscura.error || ""))) {
+          return browserWindow.browserAgent({ askAgent: browserAskAgent })(action, args);
+        }
+        return viaObscura;
+      },
       onChrome: (action, args) => chromeBridge.call(action, args),
+      onObscura: obscuraBridge,
+      onSocial: socialAutomation,
       // An agent asked (MCP desktop_open): a REQUEST trigger -- Do not disturb refuses it.
       // `app` (mcp-server.cjs validated it and refused the consent windows): the
       // desktop opens on that one window -- an agent brings the window to the owner.
@@ -10804,11 +11235,70 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       // awconnect's "Open in Aither Browser": a new tab of the OWNER's, never an
       // agent's -- sending a page here does not hand it to any agent.
       chromeBridge,
+      obscuraBridge,
+      chuzzBridge,
+      protonBridge,
+      browserStack,
+      copilotSessionProvider: async () => {
+        const tok = await browserWindow.onlineToken().catch(() => "");
+        const { harnessToken } = require("./sessions-client.cjs");
+        const acct = typeof desktopAccount === "function" ? desktopAccount() : null;
+        return {
+          authenticated: Boolean(tok),
+          token: tok || "",
+          harness_token: typeof harnessToken === "function" ? (harnessToken() || "") : "",
+          user: acct && acct.user ? acct.user : null,
+        };
+      },
+      socialAutomation,
       browserHandler: (url) => {
         const verdict = browserPolicy.sanitizeUrl(url);
         if (!verdict.ok) return { ok: false, error: verdict.reason };
-        browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: verdict.url });
-        return { ok: true, url: verdict.url };
+        const bw = browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: verdict.url });
+        if (!bw) return { ok: false, opened: false, error: "AitherBrowser window unavailable" };
+        return { ok: true, opened: true, url: verdict.url };
+      },
+      terminalHandler: (opts) => require("./terminal-window.cjs").openTerminalWindow(opts || {}),
+      cmdHandler: (req) => {
+        const act = String((req && (req.action || req.cmd)) || "").trim().toLowerCase();
+        const cwd = String((req && req.cwd) || "").trim();
+        const rawUrl = String((req && req.url) || "").trim();
+        if (act === "terminal" || act === "shell") {
+          return require("./terminal-window.cjs").openTerminalWindow({ harness: "terminal", cwd });
+        }
+        if (act === "awsh") {
+          return require("./terminal-window.cjs").openTerminalWindow({ harness: "awsh", cwd });
+        }
+        if (act === "browser") {
+          browserWindow.createBrowserWindow({ askAgent: browserAskAgent });
+          return { ok: true, action: "browser" };
+        }
+        if (act === "open-url" && rawUrl) {
+          const verdict = browserPolicy.sanitizeUrl(rawUrl);
+          if (!verdict.ok) return { ok: false, error: verdict.reason };
+          browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: verdict.url });
+          return { ok: true, action: "open-url", url: verdict.url };
+        }
+        if (act === "files") {
+          const os = require("node:os");
+          if (process.platform === "linux") {
+            const { spawn } = require("node:child_process");
+            const strata = path.join(os.homedir(), ".local", "bin", "awnix-strata-files");
+            try {
+              const child = spawn(fs.existsSync(strata) ? strata : "xdg-open", fs.existsSync(strata) ? [] : [cwd || os.homedir()], { detached: true, stdio: "ignore" });
+              child.unref();
+              return { ok: true, action: "files" };
+            } catch (err) {
+              return { ok: false, error: String((err && err.message) || err) };
+            }
+          }
+          void shell.openPath(cwd || os.homedir());
+          return { ok: true, action: "files" };
+        }
+        if (act === "settings" || act === "console" || act === "user-hub") {
+          return { ok: openConsole(act === "settings" ? "settings" : "inbox") !== false, action: act };
+        }
+        return { ok: false, error: `unsupported action: ${act || "(empty)"}` };
       },
       // card: the credential card a remote "Open secure prompt" tap named (phone, /decide,
       // awconnect via the harness daemon). Without it the Inbox opened on whatever card it
@@ -10839,7 +11329,20 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           processes: list.length,
           // Per-process detail: the watchdog's numbers, by pid and type. A utility
           // process (the avatar-library seed) is visible here as its own row.
-          list: list.map((m) => ({ pid: m.pid, type: m.type, mb: mb(m) })),
+          // Which tab a renderer paints, and its cumulative CPU seconds: "which tab is burning
+          // CPU" is answerable from /health without CDP (2026-12-22 awnix0 hidden-tab runaway).
+          list: (() => {
+            let byPid = new Map();
+            try { for (const r of browserWindow.tabRenderers()) if (!byPid.has(r.pid)) byPid.set(r.pid, r); } catch { byPid = new Map(); }
+            return list.map((m) => {
+              const row = { pid: m.pid, type: m.type, mb: mb(m) };
+              const cpuS = m.cpu && Number(m.cpu.cumulativeCPUUsage);
+              if (Number.isFinite(cpuS)) row.cpuS = Math.round(cpuS);
+              const tab = byPid.get(m.pid);
+              if (tab) Object.assign(row, { tab: tab.id, url: tab.url, active: tab.active, frozen: tab.frozen });
+              return row;
+            });
+          })(),
           at: Date.now(),
         };
       },
@@ -10855,7 +11358,25 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         if (mode === "overlay") {
           const verdict = requestLivingDesktop();
           if (!verdict.ok) return { ...verdict, opened: null, ...desktopStatus() };
-        } else if (mode === "app") showDesktopApp();
+        } else if (mode === "app") {
+          // Owner 2026-12-22: `awdesk open` / POST /desktop/app MUST raise the real native
+          // AitherDesk outer shell / AitherBrowser workspace (left rail, tabs, awcopilot panel,
+          // Decisions & Avatar), NEVER living-desktop-window's hosted aitherium.com/os/ page
+          // (which could restore GobboNet instead of AitherDesk).
+          const bw = browserWindow.createBrowserWindow({ askAgent: browserAskAgent });
+          const tab = browserWindow.getActiveTabInfo();
+          return {
+            ok: Boolean(bw),
+            opened: bw ? "app" : null,
+            surface: "aitherdesk",
+            browser: {
+              open: Boolean(browserWindow.isBrowserWindowOpen()),
+              activeUrl: tab.url,
+              activeTitle: tab.title,
+            },
+            ...desktopStatus(),
+          };
+        }
         return { ok: true, opened: mode === "status" ? null : mode, ...desktopStatus() };
       },
       orbContextHandler: async (action, body) => {
@@ -10907,6 +11428,36 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           return { ok: true, opened: true };
         }
       },
+      phoneHandler: require("./phone-panel.cjs").createPhoneBridgeHandler({
+        snapshot: () => phoneSnapshot(""),
+        ensureMesh: () => (typeof ensurePhoneMeshRef === "function" ? ensurePhoneMeshRef() : Promise.resolve({ listening: false, port: 47938, lanAddrs: [], meshAddr: "" })),
+        openPanel: (serial) => openThisPhone(serial),
+        buildQr: ({ refresh }) => buildAitherPhoneQr({ refresh }),
+        getApps: ({ refresh }) => (refresh ? refreshPhoneApps("") : Promise.resolve(phoneStream ? phoneStream.listApps("") : { apps: [], deviceId: "", model: "", source: "none", updatedAt: 0 })),
+        openApp: (opts) => openVirtualPhoneApp(opts),
+        getNotifications: () => (phoneNotifications ? phoneNotifications.listActive() : []),
+        act: (verb, arg) => phoneAct("", verb, arg),
+        sendInput: sendPhoneInputEvent,
+        pinDesktop: (opts) => require("./phone-panel.cjs").pinPhoneAppDesktop(opts),
+        getSnapshot: () => (phoneStream ? phoneStream.latestSnapshot() : { ok: true, available: false }),
+        getSnapshotBuffer: () => (phoneStream ? phoneStream.latestSnapshotBuffer() : null),
+        getDeskId: () => kvLendRuntime?.identity?.enrolled()?.deviceId || require("./device-identity.cjs").defaultDeviceId(),
+        getDeskName: () => require("node:os").hostname(),
+        getStreamStatus: () => (phoneStream ? phoneStream.status() : null),
+      }),
+      phoneStreamUpgrade: (req, socket, head) => {
+        if (!phoneStream) {
+          try { socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n"); socket.destroy(); } catch { /* gone */ }
+          return false;
+        }
+        return phoneStream.handleViewerUpgrade(req, socket, head, {
+          onInput: sendPhoneInputEvent,
+          onControl: (msg) => {
+            if (msg.kind === "screen.start") void phoneAct("", "mirror-start");
+            else if (msg.kind === "screen.stop") void phoneAct("", "mirror-stop");
+          },
+        });
+      },
     });
     try {
       await bridge.listen();
@@ -10932,7 +11483,17 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // kid desk whatever the adult gate says.
     try {
       require("./pins-window.cjs").configurePins({
-        openInBrowser: (url) => { shell.openExternal(url); return { ok: true, url }; },
+        openInBrowser: (url) => {
+          const raw = String(url || "").trim();
+          if (/^https?:\/\//i.test(raw) && process.env.AITHER_DISABLE_ELECTRON_BROWSER !== "1") {
+            const verdict = browserPolicy.sanitizeUrl(raw);
+            if (verdict.ok && browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: verdict.url })) {
+              return { ok: true, url: verdict.url, native: true };
+            }
+          }
+          shell.openExternal(raw);
+          return { ok: true, url: raw };
+        },
         launchApp: (src) => launchPinnedApp(src),
         onChange: () => { if (tray) refreshTrayMenu(); },
       });
@@ -11160,7 +11721,10 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           let quietUntil = 0;
           try { quietUntil = orbWindow.quietUntil(); } catch { quietUntil = 0; }
           const verdict = cardToast.cardToastAllowed({
-            quietUntil, nowMode: nowModeActive(), doNotDisturb: overlaySettings().doNotDisturb,
+            quietUntil,
+            nowMode: nowModeActive(),
+            doNotDisturb: overlaySettings().doNotDisturb,
+            disabled: cardToast.isCardToastDisabled(),
           });
           if (!verdict.allow) {
             debugLog(`[card-toast] ${list.length} card(s) held: ${verdict.reason}`);

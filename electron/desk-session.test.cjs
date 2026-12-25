@@ -263,6 +263,84 @@ test("registry: the sign-in row says who is signed in; sign-out exists only when
   assert.equal(signout.when({}), false);
 });
 
+test("desk-session: partitionForAppUrl, login/FirstVisitGuard detectors, userLabel, mintExternalHandoffUrl, and SEED_DESK_CONSENT_JS", async () => {
+  const vm = require("node:vm");
+  assert.equal(ds.HOSTED_APP_PARTITION, "persist:living-desktop");
+  assert.equal(ds.WEB_APP_PARTITION, "persist:aither-browser");
+  assert.equal(ds.partitionForAppUrl("https://app.aitherium.com/workspace/settings"), "persist:living-desktop");
+  assert.equal(ds.partitionForAppUrl("http://127.0.0.1:9446/brain"), "persist:aither-browser");
+  assert.equal(ds.isAitheriumLoginUrl("https://app.aitherium.com/login?returnUrl=%2Fdecisions"), true);
+  assert.equal(ds.isAitheriumLoginUrl("https://idp.aitherium.com/oidc/authorize?client_id=veil"), true);
+  assert.equal(ds.isAitheriumLoginUrl("https://app.aitherium.com/workspace/settings"), false);
+  assert.equal(
+    ds.isFirstVisitReturnBounce(
+      "https://app.aitherium.com/?returnUrl=%2Fworkspace%2Fsettings",
+      "https://app.aitherium.com/workspace/settings",
+    ),
+    true,
+  );
+  assert.equal(
+    ds.resolveAuthUserLabel({
+      active_profile: "api.aitherium.com",
+      profiles: {
+        local: { endpoint: "local", user: { username: "root", display_name: "root" } },
+        "api.aitherium.com": { endpoint: "https://api.aitherium.com", user: { username: "david", display_name: "David" } },
+      },
+    }),
+    "David",
+  );
+
+  // mintExternalHandoffUrl upgrades first-party URLs & fails soft on foreign/login URLs
+  const seen = [];
+  const upgraded = await ds.mintExternalHandoffUrl("https://app.aitherium.com/workspace/settings", {
+    readToken: () => "tok-secret-test",
+    fetchImpl: async (url, init) => {
+      seen.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({ ticket: "tkt_mono_0123456789" }) };
+    },
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, "https://idp.aitherium.com/auth/handoff/mint");
+  assert.equal(
+    upgraded,
+    "https://app.aitherium.com/api/auth/local-handoff?ticket=tkt_mono_0123456789&return=https%3A%2F%2Fapp.aitherium.com%2Fworkspace%2Fsettings",
+  );
+  assert.equal(
+    await ds.mintExternalHandoffUrl("https://example.com/foo", { readToken: () => "tok", fetchImpl: async () => ({ ok: true }) }),
+    "https://example.com/foo",
+  );
+
+  // SEED_DESK_CONSENT_JS seeds fresh partition and strictly respects aitheros-consent-declined
+  const runSeed = (init = {}) => {
+    const store = new Map(Object.entries(init));
+    const events = [];
+    const toast = { style: { display: "" } };
+    const body = { style: { paddingBottom: "96px" } };
+    class FakeEvent { constructor(type) { this.type = type; } }
+    const seeded = vm.runInNewContext(ds.SEED_DESK_CONSENT_JS, {
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+      },
+      navigator: { userAgent: "AitherDeskMono/1.0" },
+      Event: FakeEvent,
+      window: { dispatchEvent: (e) => events.push(e.type) },
+      document: { querySelector: () => toast, body },
+    });
+    return { seeded, store, events, toast, body };
+  };
+  const fresh = runSeed();
+  assert.equal(fresh.seeded, true);
+  assert.equal(JSON.parse(fresh.store.get("aitheros-consent")).source, "desk-shell");
+  assert.deepEqual(fresh.events, ["aitheros-consent-accepted"]);
+  assert.equal(fresh.toast.style.display, "none");
+  const declined = runSeed({ "aitheros-consent-declined": JSON.stringify({ version: "1.0", declined: true }) });
+  assert.equal(declined.seeded, false);
+  assert.equal(declined.store.has("aitheros-consent"), false);
+  assert.deepEqual(declined.events, []);
+  assert.equal(declined.toast.style.display, "");
+});
+
 test("resolveSession: multi-profile auth.json fallback + fail-closed tenant isolation", async () => {
   const future = new Date(Date.now() + 86_400_000).toISOString();
   const text = JSON.stringify({

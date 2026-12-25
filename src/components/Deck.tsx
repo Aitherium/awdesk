@@ -4,6 +4,7 @@ import { renderVrmThumbnail } from '../thumbnails';
 import { LinkedText, Markdown, SessionPanel } from './SessionPanel';
 import { CardUi } from './CardUi';
 import { AtlasSection } from './AtlasSection';
+import { XrControlSection } from './XrControlSection';
 import { FairyMark } from './FairyMark';
 import { drawableCardUi } from '../deck/card-ui-tree';
 import { fairySummary, readCard } from '../deck/fairy-summary';
@@ -681,7 +682,7 @@ function AgentChatPane({
  * {message|error|reason} object yields its text; anything else becomes JSON. Capped, so a wall
  * of JSON cannot take the pane over.
  */
-export function reasonText(reason: unknown, fallback = 'unreachable'): string {
+function reasonText(reason: unknown, fallback = 'unreachable'): string {
   const cap = (s: string) => (s.length > 160 ? `${s.slice(0, 157)}…` : s);
   if (reason == null) return fallback;
   if (typeof reason === 'string') return cap(reason.trim() || fallback);
@@ -2849,6 +2850,11 @@ export function Deck({ view = 'inbox' }: { view?: 'inbox' | 'characters' } = {})
         />
 
         <SystemSection />
+
+        {/* Local Spatial XR & Hand-Cam control center (awxr :9455): webcam
+            hand-gesture toggle, OLED glasses mode, macros, Embodied Aither
+            whispers/glances, and phone/glasses pairing. Fails soft when offline. */}
+        <XrControlSection />
 
         {/* The Atlas program-manager board (Genesis /atlas/issues/board via
             the gateway MCP door): counts per stage, the issue rows with PR and

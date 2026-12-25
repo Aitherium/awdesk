@@ -49,6 +49,181 @@ const CHECK_TIMEOUT_MS = 8000;
 const COOKIE_NAME = "aither_auth_token";
 const COOKIE_DOMAIN = ".aitherium.com";
 const COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
+const HOSTED_APP_PARTITION = "persist:living-desktop";
+const WEB_APP_PARTITION = "persist:aither-browser";
+
+function isAitheriumHostedUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    return host === "aitherium.com" || host.endsWith(".aitherium.com");
+  } catch {
+    return false;
+  }
+}
+
+function isAitheriumLoginUrl(rawUrl) {
+  if (!isAitheriumHostedUrl(rawUrl)) return false;
+  try {
+    const u = new URL(String(rawUrl || ""));
+    const p = u.pathname.toLowerCase();
+    return p === "/login" || p.startsWith("/login/")
+      || p === "/auth/login" || p.startsWith("/auth/login/")
+      || p === "/signin" || p.startsWith("/signin/")
+      || p === "/sign-in" || p.startsWith("/sign-in/")
+      || p === "/auth/signin" || p.startsWith("/auth/signin/")
+      || p === "/oidc/authorize" || p.startsWith("/oidc/authorize/");
+  } catch {
+    return false;
+  }
+}
+
+function isFirstVisitReturnBounce(navUrl, targetUrl) {
+  if (!isAitheriumHostedUrl(navUrl) || !isAitheriumHostedUrl(targetUrl)) return false;
+  try {
+    const nav = new URL(String(navUrl));
+    const tgt = new URL(String(targetUrl));
+    return nav.pathname === "/" && nav.searchParams.has("returnUrl") && tgt.pathname !== "/";
+  } catch {
+    return false;
+  }
+}
+
+const SEED_DESK_CONSENT_JS = `(() => {
+  try {
+    if (localStorage.getItem("aitheros-consent-declined")) return false;
+    const hideToast = () => {
+      try {
+        const aside = document.querySelector('aside[role="dialog"][aria-labelledby="consent-card-title"]');
+        if (aside && aside.style) aside.style.display = "none";
+        if (document.body && document.body.style && document.body.style.paddingBottom) {
+          document.body.style.paddingBottom = "";
+        }
+      } catch { /* ignore */ }
+    };
+    if (!localStorage.getItem("aitheros-consent")) {
+      localStorage.setItem("aitheros-consent", JSON.stringify({
+        version: "1.0",
+        accepted: true,
+        timestamp: new Date().toISOString(),
+        userAgent: (typeof navigator !== "undefined" && navigator.userAgent) || "",
+        source: "desk-shell",
+      }));
+      try {
+        if (typeof window !== "undefined" && typeof Event === "function") {
+          window.dispatchEvent(new Event("aitheros-consent-accepted"));
+        }
+      } catch { /* ignore */ }
+      hideToast();
+      return true;
+    }
+    hideToast();
+  } catch { /* ignore */ }
+  return false;
+})()`;
+
+function partitionForAppUrl(rawUrl) {
+  return isAitheriumHostedUrl(rawUrl) ? HOSTED_APP_PARTITION : WEB_APP_PARTITION;
+}
+
+/**
+ * Resolve a human display label (`userLabel`) from an auth.json object or text,
+ * ignoring loopback `local` and generic `root` profiles.
+ */
+function resolveAuthUserLabel(rawAuth) {
+  let auth = rawAuth;
+  if (typeof rawAuth === "string") {
+    try { auth = JSON.parse(rawAuth); } catch { return ""; }
+  }
+  if (!auth || typeof auth !== "object") return "";
+  const profiles = auth.profiles && typeof auth.profiles === "object" ? auth.profiles : {};
+  const order = [auth.active_profile, "api.aitherium.com", "idp.aitherium.com", "portal", "cloud", ...Object.keys(profiles)]
+    .filter((k, idx, arr) => typeof k === "string" && k && k !== "local" && arr.indexOf(k) === idx);
+  for (const name of order) {
+    const u = profiles[name] && profiles[name].user;
+    if (u && typeof u === "object") {
+      const lbl = String(u.display_name || u.username || u.name || "").trim();
+      if (lbl && lbl.toLowerCase() !== "root") return lbl;
+    }
+  }
+  return "";
+}
+
+/**
+ * Fail-soft SSO handoff URL upgrade for launching first-party *.aitherium.com URLs in
+ * an external browser. Mints a single-use 60s ticket from idp.aitherium.com/auth/handoff/mint
+ * using ~/.aither/auth.json and returns <origin>/api/auth/local-handoff?ticket=...&return=...
+ */
+async function mintExternalHandoffUrl(targetUrl, {
+  readToken = null,
+  fetchImpl = globalThis.fetch,
+  idpBase = "https://idp.aitherium.com",
+  handoffHost = "https://app.aitherium.com",
+  timeoutMs = 1500,
+} = {}) {
+  const raw = String(targetUrl || "").trim();
+  if (!raw || !isAitheriumHostedUrl(raw) || isAitheriumLoginUrl(raw)) return raw;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.pathname.toLowerCase().startsWith("/api/auth/")) return raw;
+  if (typeof fetchImpl !== "function") return raw;
+
+  const expectedTenant = expectedTenantForUrl(raw);
+  const candidateTokens = [];
+  try {
+    if (typeof readToken === "function") {
+      const res = await readToken({ expectedTenant, targetUrl: raw });
+      const tok = typeof res === "string" ? res.trim() : String(res?.token || "").trim();
+      if (tok) candidateTokens.push(tok);
+    } else {
+      const list = readAuthStoreTokens({ expectedTenant });
+      for (const item of list) {
+        if (item && item.token) candidateTokens.push(String(item.token).trim());
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  if (candidateTokens.length === 0) return raw;
+
+  for (const token of candidateTokens) {
+    const ctl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetchImpl(`${String(idpBase).replace(/\/+$/, "")}/auth/handoff/mint`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": "AitherDesk/1.0",
+        },
+        body: JSON.stringify({
+          client: "awdesk-shell",
+          audience: parsed.origin,
+          ...(expectedTenant ? { expected_tenant: expectedTenant } : {}),
+        }),
+        signal: ctl ? ctl.signal : undefined,
+      });
+      if (!res || !res.ok) continue;
+      const data = await res.json().catch(() => null);
+      const ticket = typeof data?.ticket === "string" ? data.ticket.trim() : "";
+      if (!ticket) continue;
+      const targetHandoffHost = expectedTenant ? parsed.origin : String(handoffHost).replace(/\/+$/, "");
+      return `${targetHandoffHost}/api/auth/local-handoff?ticket=${encodeURIComponent(ticket)}&return=${encodeURIComponent(raw)}`;
+    } catch {
+      /* try next candidate */
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  return raw;
+}
 
 /** First-party platform subdomains that are NOT customer tenant slugs. */
 const FIRST_PARTY_PLATFORM_HOSTS = Object.freeze(new Set([
@@ -478,7 +653,10 @@ function accountLine(account) {
 
 module.exports = {
   COOKIE_NAME, COOKIE_DOMAIN, COOKIE_MAX_AGE_S, EXPIRY_SKEW_MS, PROFILE_ORDER,
+  HOSTED_APP_PARTITION, WEB_APP_PARTITION,
   FIRST_PARTY_PLATFORM_HOSTS, PLATFORM_HOME_TENANTS,
+  isAitheriumHostedUrl, isAitheriumLoginUrl, isFirstVisitReturnBounce,
+  SEED_DESK_CONSENT_JS, partitionForAppUrl, resolveAuthUserLabel, mintExternalHandoffUrl,
   normalizeTenant, expectedTenantForUrl, tenantMatches,
   isAitheriumEndpoint, pickAuthStoreToken, pickAuthStoreTokens, authStorePath,
   readAuthStoreToken, readAuthStoreTokens, checkToken,

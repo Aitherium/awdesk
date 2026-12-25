@@ -75,13 +75,15 @@ test("the taskbar takes the bottom strip, full width; the rail and pages end abo
 test("a hand-edited layout file cannot wedge the window", () => {
   assert.deepEqual(rail.normalizeLayout({ railWidth: "abc", panelWidth: -4, collapsedSections: [1, "Apps", "Apps"] }),
     { railWidth: rail.RAIL_WIDTH, panelWidth: rail.PANEL_MIN, railCollapsed: false, panelCollapsed: false,
-      taskbar: true, dock: true, dockOpen: false, dockHeight: rail.DOCK_HEIGHT, overlay: false,
+      taskbar: false, dock: true, dockOpen: false, dockHeight: rail.DOCK_HEIGHT, overlay: false,
       collapsedSections: ["Apps"], expandedSections: [], railAllSections: false,
       restoreSession: true, translateOffer: true,
       launchModes: {}, agentCookieSites: [], bookmarksBar: false, roomsOpen: false, roomsWidth: rail.ROOMS_WIDTH,
       roomsSource: 'relay',
       desk: require("./desk-layout.cjs").normalizeDesk({}) });
   assert.equal(rail.normalizeLayout({ railWidth: null }).railWidth, rail.RAIL_WIDTH, "reset means default, not minimum");
+  assert.equal(rail.normalizeLayout({}).taskbar, false, "taskbar is optional and off by default");
+  assert.equal(rail.normalizeLayout({ taskbar: true }).taskbar, true, "taskbar opt-in sticks");
   assert.equal(rail.normalizeLayout({ taskbar: false }).taskbar, false);
   // The more-menu's toggles survive a read (a key missing from normalizeLayout is dropped).
   assert.equal(rail.normalizeLayout({ restoreSession: false }).restoreSession, false);
@@ -601,4 +603,17 @@ test("the rail carries Rooms (toggles the dock) and Pages (AitherOne in the Work
   assert.match(win, /if \(arg === "rooms"\) return setRoomsOpen\(undefined\)/, "the rail's browser action toggles Rooms");
   assert.match(win, /new URL\("\/companyroom", internal\.onlineUrl\(\)\)/, "the pane is /companyroom on the Online host");
   assert.match(win, /createPageView\("hosted", \{ paneId: null, partition \}, partition\)/, "on the Online session");
+});
+
+test("narrow floating window (720x480) auto-collapses rail & panel so the center page is never crushed", () => {
+  const narrow = rail.railLayout({ width: 720, height: 480 }, { chromeHeight: 78, railWidth: 248, panelWidth: 340 });
+  assert.equal(narrow.rail.width, rail.RAIL_COLLAPSED_WIDTH, "left rail folds to icon width below breakpoint");
+  assert.equal(narrow.panel.width, 0, "right assistant panel steps aside rather than crushing the center Inbox");
+  assert.ok(narrow.page.width >= 600, `center page stays wide and readable (got ${narrow.page.width}px)`);
+  assert.equal(narrow.avatar, null, "docked avatar stays hidden when rail is auto-collapsed");
+
+  const medium = rail.railLayout({ width: 920, height: 620 }, { chromeHeight: 78, railWidth: 248, panelWidth: 340 });
+  assert.equal(medium.rail.width, rail.RAIL_COLLAPSED_WIDTH);
+  assert.ok(medium.page.width >= rail.PAGE_MIN_WIDTH);
+  assert.ok(medium.panel.width >= rail.PANEL_MIN);
 });

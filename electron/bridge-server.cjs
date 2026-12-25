@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const businessFlavor = require("./business-flavor.cjs");
+const relayMessenger = require("./relay-messenger.cjs");
 
 // 47931, not 47831 (2026-09-06). 47831 sits inside a Windows reserved TCP exclusion
 // range (47736-47835, one of 107 on the owner's host; Hyper-V/WSL claims them and they
@@ -13,6 +15,7 @@ const path = require("node:path");
 // overrides; the aitheros launcher passes what pickPort() actually found free.
 const DEFAULT_PORT = 47931;
 const MAX_BODY_BYTES = 64 * 1024;
+const MAX_SESSION_BODY_BYTES = 1024 * 1024;
 const TRUSTED_ORIGIN =
   /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?|codex-app:\/\/[A-Za-z0-9._~-]*)$/i;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -138,8 +141,14 @@ function originAllowed(origin) {
 }
 
 // The desk surfaces the pinned awconnect extension may also use.
+const FIRST_PARTY_SHELL_ORIGIN = /^https:\/\/(?:[a-z0-9-]+\.)?aitherium\.com$/i;
+
 function deskOriginAllowed(origin, env = process.env) {
   return originAllowed(origin) || extensionOriginAllowed(origin, env);
+}
+
+function shellOriginAllowed(origin, env = process.env) {
+  return deskOriginAllowed(origin, env) || (typeof origin === "string" && FIRST_PARTY_SHELL_ORIGIN.test(origin));
 }
 
 // Mutating routes (POST /fleet/<verb> except open, POST /command) need a bearer.
@@ -623,14 +632,14 @@ function jsonRpcError(response, status, code, message) {
   );
 }
 
-function readJsonBody(request) {
+function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let bytes = 0;
     const chunks = [];
 
     request.on("data", (chunk) => {
       bytes += chunk.length;
-      if (bytes > MAX_BODY_BYTES) {
+      if (bytes > maxBytes) {
         const error = new Error("Request body is too large");
         error.code = "BODY_TOO_LARGE";
         reject(error);
@@ -640,7 +649,7 @@ function readJsonBody(request) {
       chunks.push(chunk);
     });
     request.on("end", () => {
-      if (bytes > MAX_BODY_BYTES) return;
+      if (bytes > maxBytes) return;
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
       } catch {
@@ -679,6 +688,9 @@ function createBridgeServer({
   // Switchable Encasing OS Shell (Win32 SHAppBarMessage / Wayland layer-shell):
   // GET /shell/status, POST /shell/on | /shell/off | /shell/toggle.
   shellHandler = null,
+  // Phone Link / Virtual Phone Twin loopback sync API (`/phone/*` + WS `/phone/stream`).
+  phoneHandler = null,
+  phoneStreamUpgrade = null,
   // Fairy Fly-Over Active-Context Reading:
   // GET /orb/context (cached active context), POST /orb/read-context (fly + UIA snapshot).
   orbContextHandler = null,
@@ -689,6 +701,11 @@ function createBridgeServer({
   // POST /swarm/speak?agent=<id> with an audio/* body = that audio, streamed, in the agent's
   // own body. Same trust class as /speak: a desk origin, loopback only.
   swarmHandler = null,
+  // Aither Business Desk flavor bridge (business-flavor.cjs + relay-messenger.cjs):
+  // GET /business/status, POST /business/{configure,twins/plan,migrate-claude},
+  // GET|POST /business/relay/{buddies,presence,messages,dms,forums,aitherchat}.
+  businessAitherHome = null,
+  businessRelayOpts = null,
   // POST /console/open {pane?, card?}: raise the Aither Console on a pane (default inbox);
   // card focuses that decision card in the Inbox (a remote "Open secure prompt" tap).
   consoleHandler = null,
@@ -696,10 +713,27 @@ function createBridgeServer({
   // Browser (awconnect's "Open in Aither Browser"). Same class as /console/open: it
   // raises a window, it does not let anything drive one.
   browserHandler = null,
+  // POST /terminal/open {harness?, cwd?, attach?, new_tab?}: raise or focus the native
+  // Electron AitherShell window (`aither://terminal/`). Allowed from loopback, pinned awconnect, & *.aitherium.com.
+  terminalHandler = null,
+  // POST /cmd {action?, cmd?, url?}: canonical Shell Contract v1 command bridge across Win/Mac/Linux.
+  cmdHandler = null,
   // POST /chrome/next + POST /chrome/result: awconnect's half of chrome-bridge.cjs
   // (agents driving an owner-APPROVED Chrome tab). The pinned extension ONLY: a
   // local page or process answering here could feed an agent forged page content.
   chromeBridge = null,
+  // Native loopback bridge to local Obscura MCP (:3000) (obscura-bridge.cjs).
+  obscuraBridge = null,
+  // Native loopback bridge to local Rust/Blitz Chuzz (chuzz-bridge.cjs).
+  chuzzBridge = null,
+  // Native loopback bridge to sovereign Proton (AitherMail :8205, Proton Bridge, pass-cli).
+  protonBridge = null,
+  // Unified AitherBrowser + Obscura + Chuzz + Proton + awfind + awdecide + awavatar stack.
+  browserStack = null,
+  // Optional callback returning { authenticated, token, adk_token, harness_token, user } for embedded awcopilot.
+  copilotSessionProvider = null,
+  // Local X feed engagement, posting, and GrokBot automation bridge (social-automation.cjs).
+  socialAutomation = null,
   commandsHandler = null,
   deskGatePath = undefined,
   grantVerifier = null,
@@ -1071,7 +1105,225 @@ function createBridgeServer({
         })
         .catch((error) => {
           if (response.headersSent) return;
-          response.writeHead(500, { "content-type": "application/json" });
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+        });
+      return;
+    }
+
+    if (request.url === "/terminal/open" || request.url.startsWith("/terminal/open?")) {
+      if (!shellOriginAllowed(origin, env)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin
+        ? {
+            "access-control-allow-origin": origin,
+            "access-control-allow-private-network": "true",
+            vary: "Origin",
+          }
+        : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-headers": "content-type",
+        });
+        response.end();
+        return;
+      }
+      if (request.method !== "POST") {
+        response.writeHead(405, { ...cors, allow: "POST, OPTIONS" });
+        response.end();
+        return;
+      }
+      if (terminalHandler == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "terminal handler unavailable" }));
+        return;
+      }
+      readJsonBody(request)
+        .then((body) => terminalHandler({
+          harness: typeof body?.harness === "string" ? body.harness.trim().slice(0, 48) : "",
+          cwd: typeof body?.cwd === "string" ? body.cwd.trim().slice(0, 1024) : "",
+          attach: typeof body?.attach === "string" ? body.attach.trim().slice(0, 80) : "",
+          newTab: Boolean(body?.new_tab || body?.newTab),
+        }))
+        .then((result) => {
+          response.writeHead(200, { ...cors, "content-type": "application/json" });
+          response.end(JSON.stringify(result ?? { ok: true }));
+        })
+        .catch((error) => {
+          if (response.headersSent) return;
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { ...cors, "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+        });
+      return;
+    }
+
+    if (request.url === "/cmd" || request.url.startsWith("/cmd?")) {
+      if (!shellOriginAllowed(origin, env)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin
+        ? {
+            "access-control-allow-origin": origin,
+            "access-control-allow-private-network": "true",
+            vary: "Origin",
+          }
+        : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "POST, OPTIONS",
+          "access-control-allow-headers": "content-type",
+        });
+        response.end();
+        return;
+      }
+      if (request.method !== "POST") {
+        response.writeHead(405, { ...cors, allow: "POST, OPTIONS" });
+        response.end();
+        return;
+      }
+      if (cmdHandler == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "cmd handler unavailable" }));
+        return;
+      }
+      readJsonBody(request)
+        .then((body) => cmdHandler({
+          action: typeof body?.action === "string" ? body.action.trim().slice(0, 48) : "",
+          cmd: typeof body?.cmd === "string" ? body.cmd.trim().slice(0, 48) : "",
+          url: typeof body?.url === "string" ? body.url.trim().slice(0, 2048) : "",
+          cwd: typeof body?.cwd === "string" ? body.cwd.trim().slice(0, 1024) : "",
+        }))
+        .then((result) => {
+          const ok = !result || result.ok !== false;
+          response.writeHead(ok ? 200 : 400, { ...cors, "content-type": "application/json" });
+          response.end(JSON.stringify(result ?? { ok: true }));
+        })
+        .catch((error) => {
+          if (response.headersSent) return;
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { ...cors, "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+        });
+      return;
+    }
+
+    if (request.url === "/phone" || request.url.startsWith("/phone/") || request.url.startsWith("/phone?")) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin
+        ? { "access-control-allow-origin": origin, vary: "Origin" }
+        : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type",
+        });
+        response.end();
+        return;
+      }
+      if (phoneHandler == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "phone link unavailable" }));
+        return;
+      }
+      const parsedUrl = new URL(request.url, "http://127.0.0.1");
+      const sub = parsedUrl.pathname.slice("/phone".length).replace(/^\/+/, "");
+      const allowedMethods = {
+        status: ["GET"],
+        open: ["POST"],
+        qr: ["GET", "POST"],
+        apps: ["GET"],
+        "app/open": ["POST"],
+        notifications: ["GET"],
+        action: ["POST"],
+        "pin-desktop": ["POST"],
+        snapshot: ["GET"],
+      }[sub];
+      if (!allowedMethods) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: `unknown phone route "/phone/${sub}"` }));
+        return;
+      }
+      if (!allowedMethods.includes(request.method)) {
+        response.writeHead(405, { ...cors, allow: allowedMethods.join(", ") });
+        response.end();
+        return;
+      }
+      const maxBytes = sub === "pin-desktop" ? 256 * 1024 : MAX_BODY_BYTES;
+      const readOptionalJson = () => new Promise((resolve, reject) => {
+        if (request.method !== "POST") return resolve({});
+        let bytes = 0;
+        const chunks = [];
+        request.on("data", (chunk) => {
+          bytes += chunk.length;
+          if (bytes > maxBytes) {
+            const err = new Error("Request body is too large");
+            err.code = "BODY_TOO_LARGE";
+            reject(err);
+            request.resume();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        request.on("end", () => {
+          if (bytes > maxBytes) return;
+          const text = Buffer.concat(chunks).toString("utf8").trim();
+          if (!text) return resolve({});
+          try {
+            const parsed = JSON.parse(text);
+            resolve(parsed && typeof parsed === "object" ? parsed : {});
+          } catch {
+            const err = new Error("Request body is not valid JSON");
+            err.code = "INVALID_JSON";
+            reject(err);
+          }
+        });
+        request.on("error", reject);
+      });
+      readOptionalJson()
+        .then((body) => phoneHandler({
+          route: sub,
+          method: request.method,
+          query: Object.fromEntries(parsedUrl.searchParams.entries()),
+          body,
+        }))
+        .then((result) => {
+          if (result && result._raw && Buffer.isBuffer(result.buffer)) {
+            response.writeHead(result.status || 200, {
+              ...cors,
+              "content-type": result.contentType || "application/octet-stream",
+              "cache-control": "no-store",
+            });
+            response.end(result.buffer);
+            return;
+          }
+          const statusCode = (result && Number.isInteger(result._status) && result._status) || 200;
+          let out = result ?? { ok: true };
+          if (out && typeof out === "object" && Object.prototype.hasOwnProperty.call(out, "_status")) {
+            out = { ...out };
+            delete out._status;
+          }
+          response.writeHead(statusCode, { ...cors, "content-type": "application/json", "cache-control": "no-store" });
+          response.end(JSON.stringify(out));
+        })
+        .catch((error) => {
+          if (response.headersSent) return;
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { ...cors, "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         });
       return;
@@ -1280,7 +1532,8 @@ function createBridgeServer({
         })
         .catch((error) => {
           if (response.headersSent) return;
-          response.writeHead(error && error.code === "BODY_TOO_LARGE" ? 413 : 500, { "content-type": "application/json" });
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         });
       return;
@@ -1364,16 +1617,23 @@ function createBridgeServer({
           response.end();
           return;
         }
-        chromeBridge.next().then((next) => {
-          if (response.headersSent) return;
-          if (!next) {
-            response.writeHead(204);
-            response.end();
-            return;
-          }
-          response.writeHead(200, { "content-type": "application/json" });
-          response.end(JSON.stringify(next));
-        });
+        Promise.resolve()
+          .then(() => chromeBridge.next())
+          .then((next) => {
+            if (response.headersSent) return;
+            if (!next) {
+              response.writeHead(204);
+              response.end();
+              return;
+            }
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify(next));
+          })
+          .catch((error) => {
+            if (response.headersSent) return;
+            response.writeHead(500, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+          });
         return;
       }
       if (request.method !== "POST") {
@@ -1382,12 +1642,465 @@ function createBridgeServer({
         return;
       }
       readJsonBody(request)
-        .catch(() => ({}))
         .then((body) => {
           const accepted = chromeBridge.result(body?.id, body?.result);
           response.writeHead(accepted ? 200 : 404, { "content-type": "application/json" });
           response.end(JSON.stringify({ ok: accepted }));
+        })
+        .catch((error) => {
+          if (response.headersSent) return;
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         });
+      return;
+    }
+
+    if (request.url === "/chrome/status") {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        response.end();
+        return;
+      }
+      if (chromeBridge == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "chrome bridge unavailable" }));
+        return;
+      }
+      if (request.method !== "GET") {
+        response.writeHead(405, { ...cors, allow: "GET" });
+        response.end();
+        return;
+      }
+      response.writeHead(200, { ...cors, "content-type": "application/json" });
+      const chromeSt = typeof chromeBridge.status === "function"
+        ? chromeBridge.status()
+        : { connected: Boolean(typeof chromeBridge.connected === "function" && chromeBridge.connected()) };
+      response.end(JSON.stringify({ ok: true, ...chromeSt }));
+      return;
+    }
+
+    if (
+      request.url === "/obscura/status"
+      || request.url === "/obscura/call"
+      || request.url === "/obscura/sync-session"
+      || request.url === "/obscura/sync-from-chrome"
+    ) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        response.end();
+        return;
+      }
+      if (obscuraBridge == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "obscura bridge unavailable" }));
+        return;
+      }
+      const replyJson = (resObj) => {
+        if (response.headersSent) return;
+        const ok = !resObj || resObj.ok !== false;
+        response.writeHead(ok ? 200 : 400, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify(resObj ?? { ok: true }));
+      };
+      const replyErr = (error) => {
+        if (response.headersSent) return;
+        const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+        response.writeHead(status, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+      };
+      if (request.url === "/obscura/status") {
+        if (request.method !== "GET") {
+          response.writeHead(405, { ...cors, allow: "GET" });
+          response.end();
+          return;
+        }
+        Promise.resolve().then(() => obscuraBridge.status()).then(replyJson, replyErr);
+        return;
+      }
+      if (request.method !== "POST") {
+        response.writeHead(405, { ...cors, allow: "POST" });
+        response.end();
+        return;
+      }
+      if (request.url === "/obscura/call") {
+        readJsonBody(request)
+          .then((body) => obscuraBridge.call(String(body?.tool || ""), body?.args && typeof body.args === "object" ? body.args : {}))
+          .then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/obscura/sync-session") {
+        readJsonBody(request, MAX_SESSION_BODY_BYTES)
+          .then((body) => {
+            const rawState = body?.state ?? body;
+            return obscuraBridge.syncSession(rawState, {
+              domainFilter: typeof body?.domainFilter === "string" ? body.domainFilter : "",
+              verifyUrl: typeof body?.verifyUrl === "string" ? body.verifyUrl : "",
+              persistLocal: body?.persistLocal !== false,
+            });
+          })
+          .then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/obscura/sync-from-chrome") {
+        if (chromeBridge == null) {
+          response.writeHead(404, { ...cors, "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: false, error: "chrome bridge unavailable" }));
+          return;
+        }
+        readJsonBody(request)
+          .then(async (body) => {
+            const domain = typeof body?.domain === "string" ? body.domain.trim() : "x.com";
+            const reason = typeof body?.reason === "string" && body.reason.trim()
+              ? body.reason.trim().slice(0, 160)
+              : `Sync ${domain || "browser"} session into local Obscura`;
+            const exported = await chromeBridge.call("export_session", { domain, reason });
+            if (!exported || exported.ok === false) return exported || { ok: false, error: "chrome export failed" };
+            const state = exported.state || { cookies: exported.cookies || [], origins: exported.origins || [] };
+            return obscuraBridge.syncSession(state, {
+              domainFilter: domain,
+              verifyUrl: typeof body?.verifyUrl === "string" ? body.verifyUrl : "",
+              persistLocal: body?.persistLocal !== false,
+            });
+          })
+          .then(replyJson, replyErr);
+        return;
+      }
+    }
+
+    if (
+      request.url === "/chuzz/status"
+      || request.url === "/chuzz/open"
+      || request.url === "/chuzz/render"
+    ) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        response.end();
+        return;
+      }
+      if (chuzzBridge == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "chuzz bridge unavailable" }));
+        return;
+      }
+      const replyJson = (resObj) => {
+        if (response.headersSent) return;
+        const ok = !resObj || resObj.ok !== false;
+        response.writeHead(ok ? 200 : 400, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify(resObj ?? { ok: true }));
+      };
+      const replyErr = (error) => {
+        if (response.headersSent) return;
+        const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+        response.writeHead(status, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+      };
+      if (request.url === "/chuzz/status") {
+        if (request.method !== "GET") { response.writeHead(405, { ...cors, allow: "GET" }); response.end(); return; }
+        Promise.resolve().then(() => chuzzBridge.status()).then(replyJson, replyErr);
+        return;
+      }
+      if (request.method !== "POST") { response.writeHead(405, { ...cors, allow: "POST" }); response.end(); return; }
+      if (request.url === "/chuzz/open") {
+        readJsonBody(request)
+          .then((body) => chuzzBridge.openUrl(String(body?.url || ""), { compareEngines: Boolean(body?.compareEngines) }))
+          .then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/chuzz/render") {
+        readJsonBody(request)
+          .then((body) => chuzzBridge.renderUrl(String(body?.url || ""), { mode: String(body?.mode || "text"), timeoutMs: Number(body?.timeoutMs) || 20000 }))
+          .then(replyJson, replyErr);
+        return;
+      }
+    }
+
+    if (
+      request.url === "/proton/status"
+      || request.url === "/proton/open"
+      || request.url === "/proton/pass/sync"
+    ) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        response.end();
+        return;
+      }
+      if (protonBridge == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "proton bridge unavailable" }));
+        return;
+      }
+      const replyJson = (resObj) => {
+        if (response.headersSent) return;
+        const ok = !resObj || resObj.ok !== false;
+        response.writeHead(ok ? 200 : 400, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify(resObj ?? { ok: true }));
+      };
+      const replyErr = (error) => {
+        if (response.headersSent) return;
+        const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+        response.writeHead(status, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+      };
+      if (request.url === "/proton/status") {
+        if (request.method !== "GET") { response.writeHead(405, { ...cors, allow: "GET" }); response.end(); return; }
+        Promise.resolve().then(() => protonBridge.status()).then(replyJson, replyErr);
+        return;
+      }
+      if (request.method !== "POST") { response.writeHead(405, { ...cors, allow: "POST" }); response.end(); return; }
+      if (request.url === "/proton/open") {
+        readJsonBody(request)
+          .then((body) => {
+            const url = protonBridge.serviceUrl(String(body?.service || "mail"));
+            if (browserHandler) return browserHandler(url);
+            return { ok: true, url };
+          })
+          .then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/proton/pass/sync") {
+        readJsonBody(request)
+          .then(() => (browserStack && typeof browserStack.syncProtonPass === "function"
+            ? browserStack.syncProtonPass()
+            : { ok: false, error: "vault sync unavailable" }))
+          .then(replyJson, replyErr);
+        return;
+      }
+    }
+
+    if (request.url && (request.url.startsWith("/copilot/") || request.url === "/api/copilot-session")) {
+      if (origin && !deskOriginAllowed(origin) && !/^http:\/\/127\.0\.0\.1:(9446|47931)$/.test(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      if (request.url === "/api/copilot-session") {
+        if (request.method !== "GET") { response.writeHead(405, { allow: "GET" }); response.end(); return; }
+        Promise.resolve()
+          .then(() => (typeof copilotSessionProvider === "function" ? copilotSessionProvider() : { authenticated: false, token: "" }))
+          .then((sess) => {
+            response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+            response.end(JSON.stringify(sess || { authenticated: false, token: "" }));
+          })
+          .catch(() => {
+            response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+            response.end(JSON.stringify({ authenticated: false, token: "" }));
+          });
+        return;
+      }
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        response.writeHead(405, { allow: "GET, HEAD" });
+        response.end();
+        return;
+      }
+      const asset = require("./copilot-panel-host.cjs").resolveCopilotAsset(request.url);
+      if (!asset) {
+        response.writeHead(404, { "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "awcopilot bundle not found on disk" }));
+        return;
+      }
+      response.writeHead(200, {
+        "content-type": asset.contentType,
+        "content-length": String(asset.body.length),
+        "cache-control": "no-store",
+      });
+      response.end(request.method === "HEAD" ? undefined : asset.body);
+      return;
+    }
+
+    if (
+      request.url === "/browser/engines"
+      || request.url === "/browser/tabs"
+      || request.url === "/browser/browse"
+      || request.url === "/browser/find"
+      || request.url === "/browser/decide"
+      || request.url === "/browser/rails"
+      || request.url === "/browser/import-chromium"
+    ) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        response.end();
+        return;
+      }
+      if (browserStack == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "browser stack unavailable" }));
+        return;
+      }
+      const replyJson = (resObj) => {
+        if (response.headersSent) return;
+        const ok = !resObj || resObj.ok !== false;
+        response.writeHead(ok ? 200 : 400, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify(resObj ?? { ok: true }));
+      };
+      const replyErr = (error) => {
+        if (response.headersSent) return;
+        const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+        response.writeHead(status, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+      };
+      if (request.url === "/browser/engines") {
+        if (request.method !== "GET") { response.writeHead(405, { ...cors, allow: "GET" }); response.end(); return; }
+        Promise.resolve().then(() => browserStack.engines()).then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/browser/tabs") {
+        if (request.method !== "GET") { response.writeHead(405, { ...cors, allow: "GET" }); response.end(); return; }
+        if (typeof browserStack.tabs !== "function") {
+          response.writeHead(404, { ...cors, "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: false, error: "browser tabs unavailable" }));
+          return;
+        }
+        Promise.resolve().then(() => browserStack.tabs()).then(replyJson, replyErr);
+        return;
+      }
+      if (request.method !== "POST") { response.writeHead(405, { ...cors, allow: "POST" }); response.end(); return; }
+      if (request.url === "/browser/browse") {
+        readJsonBody(request).then((body) => browserStack.browse(body || {})).then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/browser/find") {
+        readJsonBody(request).then((body) => browserStack.find(body || {})).then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/browser/decide") {
+        readJsonBody(request).then((body) => browserStack.decide(body || {})).then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/browser/rails") {
+        readJsonBody(request).then((body) => browserStack.rails(body || {})).then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/browser/import-chromium") {
+        readJsonBody(request).then((body) => browserStack.importChromium(body || {})).then(replyJson, replyErr);
+        return;
+      }
+    }
+
+    if (request.url && request.url.startsWith("/social/")) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const cors = origin ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization, x-grokbot-signature",
+        });
+        response.end();
+        return;
+      }
+      if (socialAutomation == null) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: "social automation bridge unavailable" }));
+        return;
+      }
+      const replyJson = (resObj) => {
+        if (response.headersSent) return;
+        const statusCode = resObj && typeof resObj.status === "number"
+          ? resObj.status
+          : (!resObj || resObj.ok !== false ? 200 : 400);
+        response.writeHead(statusCode, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify(resObj ?? { ok: true }));
+      };
+      const replyErr = (error) => {
+        if (response.headersSent) return;
+        const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+        response.writeHead(status, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
+      };
+      if (request.url === "/social/status") {
+        if (request.method !== "GET") {
+          response.writeHead(405, { ...cors, allow: "GET" });
+          response.end();
+          return;
+        }
+        Promise.resolve().then(() => socialAutomation.status()).then(replyJson, replyErr);
+        return;
+      }
+      if (request.url === "/social/grok/status") {
+        if (request.method !== "GET") {
+          response.writeHead(405, { ...cors, allow: "GET" });
+          response.end();
+          return;
+        }
+        Promise.resolve().then(() => socialAutomation.grokStatus()).then(replyJson, replyErr);
+        return;
+      }
+      if (request.method !== "POST") {
+        response.writeHead(405, { ...cors, allow: "POST" });
+        response.end();
+        return;
+      }
+      const socialRoutes = {
+        "/social/engage": (b) => socialAutomation.engage(b),
+        "/social/compose": (b) => socialAutomation.compose(b),
+        "/social/post": (b) => socialAutomation.post(b),
+        "/social/grok/research": (b) => socialAutomation.grokResearch(b),
+        "/social/grok/ask": (b) => socialAutomation.grokAsk(b),
+        "/social/grok/webhook": (b) => socialAutomation.grokWebhook(b),
+        "/social/grok/inbound": (b) => socialAutomation.grokInbound(b, String(request.headers["x-grokbot-signature"] || "")),
+        "/social/grok/config": (b) => socialAutomation.grokConfig(b),
+      };
+      const handler = socialRoutes[request.url];
+      if (!handler) {
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: `unknown social route: ${request.url}` }));
+        return;
+      }
+      readJsonBody(request).then(handler).then(replyJson, replyErr);
       return;
     }
 
@@ -1408,7 +2121,6 @@ function createBridgeServer({
         return;
       }
       readJsonBody(request)
-        .catch(() => ({}))
         .then((body) => browserHandler(typeof body?.url === "string" ? body.url.slice(0, 4096) : ""))
         .then((result) => {
           if (response.headersSent) return;
@@ -1418,7 +2130,8 @@ function createBridgeServer({
         })
         .catch((error) => {
           if (response.headersSent) return;
-          response.writeHead(500, { "content-type": "application/json" });
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         });
       return;
@@ -1441,7 +2154,6 @@ function createBridgeServer({
         return;
       }
       readJsonBody(request)
-        .catch(() => ({}))
         .then((body) => consoleHandler(typeof body?.pane === "string" ? body.pane : "inbox",
           typeof body?.card === "string" ? body.card : null))
         .then((result) => {
@@ -1451,7 +2163,8 @@ function createBridgeServer({
         })
         .catch((error) => {
           if (response.headersSent) return;
-          response.writeHead(500, { "content-type": "application/json" });
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         });
       return;
@@ -1512,8 +2225,143 @@ function createBridgeServer({
         })
         .catch((error) => {
           if (response.headersSent) return;
-          response.writeHead(400, { "content-type": "application/json" });
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : 400;
+          response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: String((error && error.message) || error) }));
+        });
+      return;
+    }
+
+    if (request.url === "/business/status" || request.url.startsWith("/business/")) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const url = new URL(request.url, "http://127.0.0.1");
+      const replyBiz = (status, body) => {
+        if (response.headersSent) return;
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(body));
+      };
+      if (request.method === "GET" && url.pathname === "/business/status") {
+        const ramGb = url.searchParams.has("ram_gb") ? Number(url.searchParams.get("ram_gb")) : null;
+        const vramGb = url.searchParams.has("vram_gb") ? Number(url.searchParams.get("vram_gb")) : null;
+        replyBiz(200, businessFlavor.getBusinessStatus({ aitherHome: businessAitherHome, ramGb, vramGb }));
+        return;
+      }
+      if (url.pathname.startsWith("/business/relay/")) {
+        if (denyUnlessBearer(request, response, token)) return;
+        const rOpts = { aitherHome: businessAitherHome, ...(businessRelayOpts || {}) };
+        if (request.method === "GET") {
+          Promise.resolve()
+            .then(async () => {
+              if (url.pathname === "/business/relay/buddies") {
+                return replyBiz(200, await relayMessenger.fetchBuddyList(rOpts));
+              }
+              if (url.pathname === "/business/relay/messages") {
+                const ch = url.searchParams.get("channel") || "#general";
+                const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 40;
+                return replyBiz(200, await relayMessenger.fetchChannelMessages(ch, { ...rOpts, limit }));
+              }
+              if (url.pathname === "/business/relay/dms") {
+                return replyBiz(200, await relayMessenger.listDmPartners(rOpts));
+              }
+              const dmMatch = /^\/business\/relay\/dms\/([^/]+)$/.exec(url.pathname);
+              if (dmMatch) {
+                const partner = decodeURIComponent(dmMatch[1]);
+                const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 50;
+                return replyBiz(200, await relayMessenger.fetchDmMessages(partner, { ...rOpts, limit }));
+              }
+              if (url.pathname === "/business/relay/forums/categories") {
+                return replyBiz(200, await relayMessenger.listForumCategories(rOpts));
+              }
+              const catMatch = /^\/business\/relay\/forums\/categories\/([^/]+)\/threads$/.exec(url.pathname);
+              if (catMatch) {
+                return replyBiz(200, await relayMessenger.listForumThreads(decodeURIComponent(catMatch[1]), rOpts));
+              }
+              const thMatch = /^\/business\/relay\/forums\/threads\/([^/]+)$/.exec(url.pathname);
+              if (thMatch) {
+                return replyBiz(200, await relayMessenger.readForumThread(decodeURIComponent(thMatch[1]), rOpts));
+              }
+              return replyBiz(404, { ok: false, error: `unknown business relay route: ${url.pathname}` });
+            })
+            .catch((error) => {
+              replyBiz(400, { ok: false, error: error?.message || String(error) });
+            });
+          return;
+        }
+        if (request.method !== "POST") {
+          response.writeHead(405, { allow: "GET, POST" });
+          response.end();
+          return;
+        }
+        readJsonBody(request)
+          .then(async (body) => {
+            const b = body && typeof body === "object" ? body : {};
+            if (url.pathname === "/business/relay/presence") {
+              return replyBiz(200, await relayMessenger.setAimPresence(b, rOpts));
+            }
+            if (url.pathname === "/business/relay/messages") {
+              return replyBiz(200, await relayMessenger.sendChannelMessage(b.channel || "#general", b.content || "", rOpts));
+            }
+            if (url.pathname === "/business/relay/dms") {
+              return replyBiz(200, await relayMessenger.sendDm(b.partner || b.to_nick || "", b.content || "", rOpts));
+            }
+            if (url.pathname === "/business/relay/forums/threads") {
+              return replyBiz(200, await relayMessenger.createForumThread(b, rOpts));
+            }
+            const replyMatch = /^\/business\/relay\/forums\/threads\/([^/]+)\/posts$/.exec(url.pathname);
+            if (replyMatch) {
+              return replyBiz(
+                200,
+                await relayMessenger.replyForumThread(decodeURIComponent(replyMatch[1]), b.content || "", rOpts),
+              );
+            }
+            if (url.pathname === "/business/relay/aitherchat") {
+              return replyBiz(200, await relayMessenger.sendAitherChat(b, rOpts));
+            }
+            return replyBiz(404, { ok: false, error: `unknown business relay route: ${url.pathname}` });
+          })
+          .catch((error) => {
+            const status = error?.code === "BODY_TOO_LARGE" ? 413 : 400;
+            replyBiz(status, { ok: false, error: error?.message || String(error) });
+          });
+        return;
+      }
+      if (request.method !== "POST") {
+        response.writeHead(405, { allow: "GET, POST" });
+        response.end();
+        return;
+      }
+      if (denyUnlessBearer(request, response, token)) return;
+      readJsonBody(request)
+        .then((body) => {
+          const b = body && typeof body === "object" ? body : {};
+          if (url.pathname === "/business/configure") {
+            return replyBiz(200, businessFlavor.configureBusiness(b, { aitherHome: businessAitherHome }));
+          }
+          if (url.pathname === "/business/twins/plan") {
+            return replyBiz(
+              200,
+              businessFlavor.buildTwinDeploymentPlan({
+                platformId: b.platform_id || b.platformId || "desktop_self_hosted",
+                businessName: b.business_name || b.businessName || "My Business",
+                workspaceSlug: b.workspace_slug || b.workspaceSlug || "",
+                departments: b.departments || null,
+                privacyMode: b.privacy_mode || b.privacyMode || "sovereign",
+                cloudProvider: b.cloud_provider || b.cloudProvider || "hetzner",
+              }),
+            );
+          }
+          if (url.pathname === "/business/migrate-claude") {
+            return replyBiz(200, businessFlavor.migrateClaudeInline(b, { aitherHome: businessAitherHome }));
+          }
+          return replyBiz(404, { ok: false, error: `unknown business route: ${url.pathname}` });
+        })
+        .catch((error) => {
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : 400;
+          replyBiz(status, { ok: false, error: error?.message || String(error) });
         });
       return;
     }
@@ -1551,7 +2399,10 @@ function createBridgeServer({
         return;
       }
       const done = (result) => reply(result && result.ok === false ? (result.refused ? 409 : 400) : 200, result);
-      const fail = (error) => reply(500, { ok: false, error: error?.message || String(error) });
+      const fail = (error) => {
+        const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+        reply(status, { ok: false, error: error?.message || String(error) });
+      };
       const contentType = String(request.headers["content-type"] || "");
       if (url.pathname === "/swarm/speak" && /^audio\//i.test(contentType)) {
         // The audio itself, streamed in the body: handed to the host as a Readable.
@@ -1609,7 +2460,8 @@ function createBridgeServer({
         })
         .catch((error) => {
           if (response.headersSent) return;
-          response.writeHead(500, { "content-type": "application/json" });
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         });
       return;
@@ -1645,7 +2497,8 @@ function createBridgeServer({
         })
         .catch((error) => {
           if (response.headersSent) return;
-          response.writeHead(500, { "content-type": "application/json" });
+          const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+          response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         });
       return;
@@ -1888,6 +2741,25 @@ function createBridgeServer({
   }
 
   const server = http.createServer((request, response) => handleRequest(request, response, null));
+  server.on("upgrade", (req, socket, head) => {
+    const pathname = String(req.url || "").split("?")[0];
+    if (
+      pathname === "/phone/stream"
+      && typeof phoneStreamUpgrade === "function"
+      && hostAllowed(req.headers.host, null)
+      && deskOriginAllowed(req.headers.origin)
+    ) {
+      Promise.resolve(phoneStreamUpgrade(req, socket, head)).catch(() => {
+        try { socket.destroy(); } catch { /* gone */ }
+      });
+      return;
+    }
+    try {
+      const code = pathname === "/phone/stream" ? "403 Forbidden" : "404 Not Found";
+      socket.write(`HTTP/1.1 ${code}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      socket.destroy();
+    } catch { /* gone */ }
+  });
 
   return {
     getLastStateEvent: () => lastStateEvent,

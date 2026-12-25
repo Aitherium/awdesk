@@ -61,6 +61,12 @@ const WSEARCH_TIMEOUT_MS = 10_000;
 const WALK_LIMITS = Object.freeze({ maxDepth: 4, maxEntries: 4_000, maxMs: 2_500 });
 const WALK_SKIP = /^(\.|node_modules$|\$recycle\.bin$|appdata$|system volume information$|__pycache__$)/i;
 const WSEARCH_ENV = "AWDESK_WSEARCH_SQL";
+const DEFAULT_NEXUS_URL = "http://127.0.0.1:8225";
+const DEFAULT_MAIL_URL = "http://127.0.0.1:8205";
+const MEMORY_TIMEOUT_MS = 2_000;
+const GRAPH_TIMEOUT_MS = 2_500;
+const PROTON_TIMEOUT_MS = 1_800;
+const DEFAULT_BREAKGLASS_VAULT = "Aither-Breakglass";
 
 /** The groups in their tie-break order (lower first when two groups score alike). */
 const GROUPS = Object.freeze([
@@ -75,6 +81,50 @@ const GROUPS = Object.freeze([
   Object.freeze({ id: "screenshots", label: "Screenshots", priority: 3 }),
   Object.freeze({ id: "clipboard", label: "Clipboard", priority: 4 }),
   Object.freeze({ id: "agents", label: "Agents, tools & skills", priority: 5 }),
+  Object.freeze({ id: "memory", label: "Memory & Brain", priority: 6 }),
+  Object.freeze({ id: "graph", label: "Code Graph", priority: 7 }),
+  Object.freeze({ id: "proton", label: "Proton Suite", priority: 8 }),
+  Object.freeze({ id: "backends", label: "Inference Backends", priority: 9 }),
+]);
+
+const ROUTING_MODE_LABELS = Object.freeze({
+  local_only: "Local Only ($0)",
+  local_first: "Local First",
+  hybrid_fusion: "Hybrid Fusion",
+  cloud_primary: "Cloud Primary",
+});
+
+/** Static inference backend & routing-mode quick actions surfaced in Alt+Space. */
+const BACKEND_ROUTING_ACTIONS = Object.freeze([
+  Object.freeze({ id: "local_only", title: "Routing Mode: Local Only ($0)", subtitle: "Enforce 100% local sovereign inference (AITHER_OFFLINE=1)", target: "backend:mode:local_only", keywords: "backend routing mode local only offline sovereign zero cost" }),
+  Object.freeze({ id: "local_first", title: "Routing Mode: Local First", subtitle: "Prefer local awzeal/AitherCore, fall back to configured peer/cloud", target: "backend:mode:local_first", keywords: "backend routing mode local first fallback" }),
+  Object.freeze({ id: "hybrid_fusion", title: "Routing Mode: Hybrid Fusion", subtitle: "Combine local $0 models with cloud/BYOK frontier escalation", target: "backend:mode:hybrid_fusion", keywords: "backend routing mode hybrid fusion local cloud" }),
+  Object.freeze({ id: "cloud_primary", title: "Routing Mode: Cloud Primary", subtitle: "Route inference primarily to configured cloud/BYOK backend", target: "backend:mode:cloud_primary", keywords: "backend routing mode cloud primary byok remote" }),
+]);
+
+const BACKEND_SWITCH_PRESETS = Object.freeze([
+  Object.freeze({ id: "awzeal-local", label: "awzeal Local (AitherCore)", kind: "local", subtitle: "Local $0 · awzeal / AitherCore (:10000/v1)", keywords: "backend switch local awzeal aithercore 10000 sovereign llm" }),
+  Object.freeze({ id: "aither-router", label: "AitherRouter (:8150)", kind: "local", subtitle: "Local $0 · AitherRouter (:8150/v1)", keywords: "backend switch local aither router 8150 llm" }),
+  Object.freeze({ id: "ollama", label: "Ollama Local", kind: "local", subtitle: "Local $0 · Ollama (:11434/v1)", keywords: "backend switch local ollama 11434 llm" }),
+  Object.freeze({ id: "proton-lumo", label: "Proton Lumo", kind: "cloud", subtitle: "Sovereign Privacy AI · Proton Lumo", keywords: "backend switch proton lumo private cloud ai" }),
+  Object.freeze({ id: "aitherium-cloud", label: "Aitherium Cloud", kind: "cloud", subtitle: "Managed Cloud · Aitherium Cloud", keywords: "backend switch aitherium cloud managed llm" }),
+  Object.freeze({ id: "deepseek", label: "DeepSeek (BYOK)", kind: "cloud", subtitle: "BYOK Cloud · DeepSeek API", keywords: "backend switch deepseek byok cloud llm" }),
+  Object.freeze({ id: "anthropic", label: "Anthropic (BYOK)", kind: "cloud", subtitle: "BYOK Cloud · Anthropic Claude API", keywords: "backend switch anthropic claude byok cloud llm" }),
+  Object.freeze({ id: "openai", label: "OpenAI (BYOK)", kind: "cloud", subtitle: "BYOK Cloud · OpenAI API", keywords: "backend switch openai gpt byok cloud llm" }),
+  Object.freeze({ id: "gemini", label: "Gemini (BYOK)", kind: "cloud", subtitle: "BYOK Cloud · Google Gemini API", keywords: "backend switch gemini google byok cloud llm" }),
+  Object.freeze({ id: "openrouter", label: "OpenRouter (BYOK)", kind: "cloud", subtitle: "BYOK Cloud · OpenRouter API", keywords: "backend switch openrouter byok cloud llm" }),
+  Object.freeze({ id: "moonshot", label: "Moonshot (BYOK)", kind: "cloud", subtitle: "BYOK Cloud · Moonshot Kimi API", keywords: "backend switch moonshot kimi byok cloud llm" }),
+]);
+
+/** Static Proton Suite sovereign app & service actions surfaced in Alt+Space. */
+const PROTON_ACTIONS = Object.freeze([
+  Object.freeze({ title: "Proton Mail", subtitle: "Proton Suite · Sovereign E2E email client (awnix-proton-mail)", target: "proton:app:mail", keywords: "proton mail email inbox message bridge" }),
+  Object.freeze({ title: "AitherMail", subtitle: "Proton Suite · Local mail hub & Proton Bridge (:8205)", target: "proton:service:aithermail", keywords: "aithermail mail bridge imap smtp inbox" }),
+  Object.freeze({ title: "Proton Pass", subtitle: "Proton Suite · Zero-knowledge vault manager (SoD enforced)", target: "proton:app:pass", keywords: "proton pass vault password manager sod" }),
+  Object.freeze({ title: "Proton Drive Escrow", subtitle: "Proton Suite · Encrypted Drive & RKE004/SK004 key escrow", target: "proton:app:drive", keywords: "proton drive escrow rke004 sk004 backup files" }),
+  Object.freeze({ title: "Proton Calendar", subtitle: "Proton Suite · Encrypted schedule & calendar", target: "proton:app:calendar", keywords: "proton calendar schedule events" }),
+  Object.freeze({ title: "Proton VPN", subtitle: "Proton Suite · Sovereign WireGuard VPN tunnel", target: "proton:app:vpn", keywords: "proton vpn wireguard privacy tunnel" }),
+  Object.freeze({ title: "Proton Lumo", subtitle: "Proton Suite · Private zero-log AI assistant", target: "proton:app:lumo", keywords: "proton lumo ai private assistant" }),
 ]);
 
 /** What the host OS's apps are called on a row ("Windows app · Accessories"). */
@@ -253,7 +303,6 @@ function withTimeout(promise, ms, what, signal = null) {
   let onAbort = null;
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => resolve({ ok: false, reason: `${what} took over ${Math.round(ms / 1000)} s` }), ms);
-    if (timer.unref) timer.unref();
     if (signal) {
       onAbort = () => resolve({ ok: false, reason: SUPERSEDED });
       if (signal.aborted) onAbort();
@@ -451,7 +500,7 @@ function appsProvider({ dirs = () => startMenuDirs(), fsImpl = fs, now = () => D
       const pending = refreshPackaged();
       if (pending && packagedAt === -Infinity && firstWaitMs > 0) {
         let timer;
-        await Promise.race([pending, new Promise((r) => { timer = setTimeout(r, firstWaitMs); if (timer.unref) timer.unref(); })]);
+        await Promise.race([pending, new Promise((r) => { timer = setTimeout(r, firstWaitMs); })]);
         clearTimeout(timer);
       }
       // The subtitle is the Start-menu FOLDER until the exclusions have read it
@@ -809,6 +858,530 @@ function agentsProvider({ discover }) {
   };
 }
 
+// ── memory (AitherNexus :8225 + awm) & graph (awgraph) ───────────────────────
+
+function scaleScore(raw, fallback = 55) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return n <= 1 ? Math.round(35 + n * 55) : Math.min(95, Math.round(n));
+}
+
+function execJsonCli(execFile, cmd, args, { timeoutMs, signal = null, env = process.env } = {}) {
+  if (signal && signal.aborted) return Promise.resolve({ ok: false, aborted: true, reason: SUPERSEDED });
+  return new Promise((resolve) => {
+    const opts = { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env };
+    if (signal) opts.signal = signal;
+    try {
+      execFile(cmd, args, opts, (error, stdout, stderr) => {
+        if (error) {
+          if (isAbort(error)) return resolve({ ok: false, aborted: true, reason: SUPERSEDED });
+          const tail = String(stderr || "").trim().split("\n").pop() || String(error.message || `${cmd} failed`);
+          return resolve({ ok: false, reason: tail.slice(0, 180) });
+        }
+        const text = String(stdout || "").trim();
+        if (!text) return resolve({ ok: true, data: [] });
+        const start = text.search(/[[{]/);
+        if (start < 0) return resolve({ ok: false, reason: `${cmd} returned non-JSON` });
+        try {
+          return resolve({ ok: true, data: JSON.parse(text.slice(start)) });
+        } catch (err) {
+          return resolve({ ok: false, reason: `${cmd} JSON parse error: ${err.message}` });
+        }
+      });
+    } catch (err) {
+      resolve({ ok: false, reason: String((err && err.message) || err) });
+    }
+  });
+}
+
+/**
+ * Local memory provider: fuses AitherNexus (:8225 /api/nexus/search personal+company)
+ * with `awm recall --json`. Both halves are fail-soft with tight timeouts so Alt+Space
+ * never blocks when Nexus or awm is offline.
+ */
+function memoryProvider({
+  nexusUrl = DEFAULT_NEXUS_URL,
+  httpPostJson = (...a) => require("./search-client.cjs").postJson(...a),
+  execFile = require("node:child_process").execFile,
+  env = process.env,
+  scope = "*:*:*",
+  timeoutMs = MEMORY_TIMEOUT_MS,
+  limit = 8,
+} = {}) {
+  const base = String(nexusUrl || DEFAULT_NEXUS_URL).replace(/\/+$/, "");
+  return {
+    id: "memory", fast: false,
+    search: async (q, { signal = null } = {}) => {
+      if (signal && signal.aborted) return { ok: false, reason: SUPERSEDED };
+      const notes = [];
+      const nexusTask = (async () => {
+        try {
+          const data = await httpPostJson(
+            `${base}/api/nexus/search`,
+            { query: q, scopes: ["personal", "company"], limit },
+            { timeoutMs, signal },
+          );
+          const rows = Array.isArray(data && data.results) ? data.results : [];
+          return rows.map((r, idx) => {
+            const sc = String((r && r.scope) || "personal").toLowerCase();
+            const badge = sc === "company" ? "Company Brain" : "Personal Brain";
+            const ws = r && r.workspace ? ` · ${r.workspace}` : "";
+            const body = clipLabel((r && (r.snippet || r.content || r.summary || r.text)) || "", 110);
+            const title = String((r && (r.title || r.name || r.key || r.id)) || body || "Memory");
+            return {
+              title,
+              subtitle: `${badge}${ws}${body ? ` · ${body}` : ""}`,
+              kind: "memory",
+              target: `nexus:${sc}:${String((r && (r.id || r.key || title)) || idx)}`,
+              score: scaleScore(r && r.score, 62),
+            };
+          });
+        } catch (err) {
+          if (isAbort(err)) return { aborted: true };
+          notes.push(`AitherNexus unavailable (${clipLabel((err && err.message) || err, 80)})`);
+          return [];
+        }
+      })();
+
+      const awmTask = (async () => {
+        const res = await execJsonCli(
+          execFile,
+          "awm",
+          ["recall", "--scope", String(scope || "*:*:*"), "--query", q, "--limit", String(limit), "--json"],
+          { timeoutMs, signal, env },
+        );
+        if (res.aborted) return { aborted: true };
+        if (!res.ok) {
+          notes.push(`awm unavailable (${clipLabel(res.reason, 80)})`);
+          return [];
+        }
+        const raw = Array.isArray(res.data) ? res.data : (Array.isArray(res.data && res.data.results) ? res.data.results : []);
+        return raw.map((r, idx) => {
+          const key = String((r && (r.key || r.subject || r.title)) || "").trim();
+          const val = clipLabel((r && (r.value || r.fact || r.content)) || "", 110);
+          const sc = String((r && r.scope) || scope || "*:*:*");
+          return {
+            title: key || val || `Memory ${idx + 1}`,
+            subtitle: `awm (${sc})${val && val !== key ? ` · ${val}` : ""}`,
+            kind: "memory",
+            target: `awm:${sc}:${key || String((r && r.id) || idx)}`,
+            score: scaleScore(r && r.score, 58),
+          };
+        });
+      })();
+
+      const [nexusItems, awmItems] = await Promise.all([nexusTask, awmTask]);
+      if ((nexusItems && nexusItems.aborted) || (awmItems && awmItems.aborted) || (signal && signal.aborted)) {
+        return { ok: false, reason: SUPERSEDED };
+      }
+      const items = [...(Array.isArray(nexusItems) ? nexusItems : []), ...(Array.isArray(awmItems) ? awmItems : [])];
+      return { ok: true, items, ...(notes.length ? { note: notes.join("; ") } : {}) };
+    },
+  };
+}
+
+/**
+ * Local code graph provider: queries `awgraph query --json` with a tight timeout.
+ * Fail-soft so Alt+Space never blocks when awgraph or a repo index is absent.
+ */
+function graphProvider({
+  execFile = require("node:child_process").execFile,
+  env = process.env,
+  graphPath = null,
+  timeoutMs = GRAPH_TIMEOUT_MS,
+  limit = 8,
+} = {}) {
+  return {
+    id: "graph", fast: false,
+    search: async (q, { signal = null } = {}) => {
+      if (signal && signal.aborted) return { ok: false, reason: SUPERSEDED };
+      const resolvedPath = typeof graphPath === "function"
+        ? graphPath()
+        : (graphPath || (env && env.AWGRAPH_PATH) || process.cwd());
+      const args = ["query", "--json", "-k", String(limit)];
+      if (resolvedPath) args.push("--path", String(resolvedPath));
+      args.push("--", q);
+      const res = await execJsonCli(execFile, "awgraph", args, { timeoutMs, signal, env });
+      if (res.aborted || (signal && signal.aborted)) return { ok: false, reason: SUPERSEDED };
+      if (!res.ok) return { ok: true, items: [], note: `awgraph unavailable (${clipLabel(res.reason, 100)})` };
+      const raw = Array.isArray(res.data)
+        ? res.data
+        : (Array.isArray(res.data && res.data.results) ? res.data.results : []);
+      const items = raw.filter((r) => r && (r.name || r.title || r.id)).map((r, idx) => {
+        const name = String(r.name || r.title || r.id);
+        const type = r.type ? `[${r.type}] ` : "";
+        const loc = r.path ? `${r.path}${r.line ? `:${r.line}` : ""}` : "";
+        const sig = r.signature ? ` · ${clipLabel(r.signature, 90)}` : "";
+        return {
+          title: name,
+          subtitle: `${type}${loc}${sig}`.trim() || "Code Graph",
+          kind: "graph",
+          target: `awgraph:${loc || idx}:${name}`,
+          score: scaleScore(r.score, 58),
+        };
+      });
+      return { ok: true, items };
+    },
+  };
+}
+
+/** Read configured breakglass vault name from ~/.aither/proton.json (metadata only). */
+function readBreakglassVault(configPath = null, fsImpl = fs) {
+  try {
+    const p = configPath || path.join(require("node:os").homedir(), ".aither", "proton.json");
+    if (!fsImpl.existsSync(p)) return DEFAULT_BREAKGLASS_VAULT;
+    const raw = JSON.parse(fsImpl.readFileSync(p, "utf8"));
+    const bg = raw && typeof raw.breakglass_vault === "string" ? raw.breakglass_vault.trim() : "";
+    return bg || DEFAULT_BREAKGLASS_VAULT;
+  } catch {
+    return DEFAULT_BREAKGLASS_VAULT;
+  }
+}
+
+/** True when a vault name is the breakglass vault (hard-excluded by SoD). */
+function isBreakglassVault(name, breakglassName = DEFAULT_BREAKGLASS_VAULT) {
+  const n = norm(name).trim();
+  if (!n) return true;
+  const bg = norm(breakglassName || DEFAULT_BREAKGLASS_VAULT).trim();
+  return n === bg || n === "aither-breakglass" || n.includes("breakglass");
+}
+
+/**
+ * Fail-soft Proton Suite provider:
+ *   1. Proton Suite app/service actions (Mail, AitherMail, Pass, Drive Escrow, Calendar, VPN, Lumo).
+ *   2. Live AitherMail (:8205) inbox search when reachable (fail-soft, tight timeout).
+ *   3. Safe Proton Pass vault metadata via `pass-cli vault list --output json`:
+ *      - Metadata ONLY (name + item count); NEVER secret/password/token/note values.
+ *      - Hard-excludes `Aither-Breakglass` (and any configured `breakglass_vault`).
+ *      - Drops any text flagged as credential-shaped by `looksSecret`.
+ */
+function protonProvider({
+  mailUrl = DEFAULT_MAIL_URL,
+  httpGetJson = (...a) => require("./search-client.cjs").getJson(...a),
+  execFile = require("node:child_process").execFile,
+  env = process.env,
+  fsImpl = fs,
+  protonConfigPath = null,
+  looksSecret = (t) => require("./clipboard-sync.cjs").looksSecret(t),
+  timeoutMs = PROTON_TIMEOUT_MS,
+  limit = 15,
+} = {}) {
+  const baseMail = String(mailUrl || DEFAULT_MAIL_URL).replace(/\/+$/, "");
+  const safeText = (t) => {
+    const s = String(t == null ? "" : t);
+    if (!s.trim()) return "";
+    try { return looksSecret(s) ? "" : s; } catch { return ""; }
+  };
+
+  return {
+    id: "proton", fast: false,
+    search: async (q, { signal = null } = {}) => {
+      if (signal && signal.aborted) return { ok: false, reason: SUPERSEDED };
+      const qn = norm(q);
+      const notes = [];
+      const items = [];
+
+      // 1. Proton Suite app & service actions (always available offline)
+      for (const act of PROTON_ACTIONS) {
+        const titleScore = matchScore(act.title, q);
+        const kwScore = matchScore(act.keywords, q);
+        const score = Math.max(titleScore, kwScore > 0 ? Math.min(55, kwScore) : 0);
+        if (score > 0) {
+          items.push({
+            title: act.title,
+            subtitle: act.subtitle,
+            kind: "proton-app",
+            target: act.target,
+            score,
+          });
+        }
+      }
+
+      // 2. Live AitherMail (:8205) inbox search (fail-soft)
+      const mailTask = (async () => {
+        try {
+          const data = await httpGetJson(
+            `${baseMail}/mail/inbox?limit=${encodeURIComponent(String(limit))}`,
+            { timeoutMs, signal },
+          );
+          const rows = Array.isArray(data)
+            ? data
+            : (Array.isArray(data && data.messages) ? data.messages
+              : (Array.isArray(data && data.items) ? data.items : []));
+          const out = [];
+          for (let i = 0; i < rows.length; i += 1) {
+            const m = rows[i];
+            if (!m || typeof m !== "object") continue;
+            const subj = safeText(m.subject || m.title || "(no subject)");
+            const from = safeText(m.sender || m.from || m.from_email || "");
+            const preview = safeText(m.snippet || m.preview || "");
+            if (!subj) continue;
+            const hay = norm(`${subj} ${from} ${preview}`);
+            const direct = matchScore(subj, q);
+            const matched = direct > 0 || hay.includes(qn) || matchScore("proton mail inbox", q) >= 60;
+            if (!matched) continue;
+            const id = String(m.id || m.message_id || i);
+            out.push({
+              title: clipLabel(subj, 160),
+              subtitle: `Proton Mail${from ? ` · ${clipLabel(from, 60)}` : ""}${preview ? ` · ${clipLabel(preview, 90)}` : ""}`,
+              kind: "proton-mail",
+              target: `proton:mail:${id}`,
+              score: Math.max(direct, hay.includes(qn) ? 58 : 42),
+            });
+          }
+          return out;
+        } catch (err) {
+          if (isAbort(err)) return { aborted: true };
+          notes.push(`AitherMail unavailable (${clipLabel((err && err.message) || err, 80)})`);
+          return [];
+        }
+      })();
+
+      // 3. Safe Proton Pass vault metadata (NEVER secrets, hard-excluding Aither-Breakglass)
+      const passTask = (async () => {
+        const res = await execJsonCli(
+          execFile,
+          "pass-cli",
+          ["vault", "list", "--output", "json"],
+          { timeoutMs, signal, env },
+        );
+        if (res.aborted) return { aborted: true };
+        if (!res.ok) {
+          notes.push(`Proton Pass unavailable (${clipLabel(res.reason, 80)})`);
+          return [];
+        }
+        const breakglass = readBreakglassVault(protonConfigPath, fsImpl);
+        const vaults = Array.isArray(res.data)
+          ? res.data
+          : (Array.isArray(res.data && res.data.vaults) ? res.data.vaults : []);
+        const out = [];
+        for (let i = 0; i < vaults.length; i += 1) {
+          const v = vaults[i];
+          if (!v || typeof v !== "object") continue;
+          const rawName = String(v.name || v.title || "").trim();
+          if (!rawName || isBreakglassVault(rawName, breakglass)) continue;
+          const name = safeText(rawName);
+          if (!name) continue;
+          const count = Number.isFinite(Number(v.item_count)) ? Number(v.item_count)
+            : (Number.isFinite(Number(v.items_count)) ? Number(v.items_count) : null);
+          const wantsPass = matchScore("proton pass vault", q) >= 60 || matchScore("vault", q) >= 60;
+          const nameScore = matchScore(name, q);
+          const score = Math.max(nameScore, wantsPass ? 48 : 0);
+          if (score <= 0) continue;
+          const vid = String(v.vault_id || v.share_id || v.id || name);
+          out.push({
+            title: clipLabel(name, 140),
+            subtitle: `Proton Pass Vault · metadata only${count != null ? ` · ${count} item${count === 1 ? "" : "s"}` : ""}`,
+            kind: "proton-vault",
+            target: `proton:vault:${vid}`,
+            score,
+          });
+        }
+        return out;
+      })();
+
+      const [mailItems, passItems] = await Promise.all([mailTask, passTask]);
+      if ((mailItems && mailItems.aborted) || (passItems && passItems.aborted) || (signal && signal.aborted)) {
+        return { ok: false, reason: SUPERSEDED };
+      }
+      items.push(...(Array.isArray(mailItems) ? mailItems : []), ...(Array.isArray(passItems) ? passItems : []));
+      return { ok: true, items, ...(notes.length ? { note: notes.join("; ") } : {}) };
+    },
+  };
+}
+
+/** Strip any embedded credentials from a URL before surfacing it in metadata. */
+function safeOriginDisplay(urlStr) {
+  const s = String(urlStr || "").trim();
+  if (!/^https?:\/\//i.test(s)) return "";
+  try {
+    const u = new URL(s);
+    u.username = "";
+    u.password = "";
+    return `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Read non-secret inference backend metadata from `~/.aither/backends.json` and
+ * `~/.aither/config.json`. Fail-soft on absent/malformed files; NEVER reads or
+ * returns API keys, tokens, or passwords.
+ */
+function readBackendMetadata({
+  backendsConfigPath = null,
+  aitherConfigPath = null,
+  fsImpl = fs,
+  looksSecret = (t) => require("./clipboard-sync.cjs").looksSecret(t),
+} = {}) {
+  const homeDir = require("node:os").homedir();
+  const bPath = backendsConfigPath || path.join(homeDir, ".aither", "backends.json");
+  const cPath = aitherConfigPath || path.join(homeDir, ".aither", "config.json");
+  const safeStr = (v, max = 120) => {
+    const s = String(v == null ? "" : v).trim();
+    if (!s) return "";
+    try { return looksSecret(s) ? "" : s.slice(0, max); } catch { return ""; }
+  };
+  const readObj = (p) => {
+    try {
+      if (!p || !fsImpl.existsSync(p)) return null;
+      const parsed = JSON.parse(fsImpl.readFileSync(p, "utf8"));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const bCfg = readObj(bPath) || {};
+  const aCfg = readObj(cPath) || {};
+
+  let activeId = safeStr(bCfg.active_backend_id || bCfg.active_backend || "", 64);
+  const inferUrl = safeOriginDisplay(aCfg.inference_url || aCfg.llm_url || "");
+  if (!activeId && inferUrl) {
+    if (/:10000\b/.test(inferUrl)) activeId = "awzeal-local";
+    else if (/:8150\b/.test(inferUrl)) activeId = "aither-router";
+    else if (/:11434\b/.test(inferUrl)) activeId = "ollama";
+    else if (/lumo/i.test(inferUrl)) activeId = "proton-lumo";
+    else activeId = "custom";
+  }
+  if (!activeId) activeId = "awzeal-local";
+
+  const rawMode = safeStr(bCfg.routing_mode || "", 32).toLowerCase();
+  const routingMode = Object.prototype.hasOwnProperty.call(ROUTING_MODE_LABELS, rawMode) ? rawMode : "local_first";
+  const activeModel = safeStr(bCfg.active_model || aCfg.model || aCfg.default_model || "", 120);
+  const fallbackId = safeStr(bCfg.fallback_backend_id || "", 64);
+
+  const custom = [];
+  const rawCustom = bCfg.custom && typeof bCfg.custom === "object" && !Array.isArray(bCfg.custom)
+    ? Object.entries(bCfg.custom).map(([id, v]) => ({ id, ...(v && typeof v === "object" ? v : {}) }))
+    : (Array.isArray(bCfg.custom)
+      ? bCfg.custom
+      : (Array.isArray(bCfg.custom_backends)
+        ? bCfg.custom_backends
+        : (bCfg.custom_backends && typeof bCfg.custom_backends === "object"
+          ? Object.entries(bCfg.custom_backends).map(([id, v]) => ({ id, ...(v && typeof v === "object" ? v : {}) }))
+          : (bCfg.backends && typeof bCfg.backends === "object" && !Array.isArray(bCfg.backends)
+            ? Object.entries(bCfg.backends).map(([id, v]) => ({ id, ...(v && typeof v === "object" ? v : {}) }))
+            : []))));
+  const builtinIds = new Set(BACKEND_SWITCH_PRESETS.map((p) => p.id));
+  const seen = new Set();
+  for (const entry of rawCustom) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = safeStr(entry.id || entry.backend_id || "", 64);
+    if (!id || seen.has(id) || builtinIds.has(id)) continue;
+    seen.add(id);
+    const label = safeStr(entry.label || entry.name || id, 100);
+    if (!label) continue;
+    custom.push({
+      id,
+      label,
+      baseUrl: safeOriginDisplay(entry.base_url || entry.url || ""),
+      model: safeStr(entry.model || entry.default_model || "", 100),
+      kind: safeStr(entry.kind || "custom", 24) || "custom",
+      keyConfigured: Boolean(entry.key_configured),
+    });
+  }
+
+  return { activeId, activeModel, routingMode, fallbackId, custom };
+}
+
+/**
+ * Fail-soft Inference Backends provider: reads metadata only from `~/.aither/backends.json`
+ * and `~/.aither/config.json` (zero secrets!) and surfaces active routing mode + quick
+ * switch actions for Local (awzeal/AitherCore/Ollama), Hybrid Fusion, Proton Lumo,
+ * Cloud/BYOK, and custom endpoints. Pure local read (fast: true), never blocks Alt+Space.
+ */
+function backendsProvider({
+  backendsConfigPath = null,
+  aitherConfigPath = null,
+  fsImpl = fs,
+  looksSecret = (t) => require("./clipboard-sync.cjs").looksSecret(t),
+} = {}) {
+  return {
+    id: "backends", fast: true,
+    search: (q) => {
+      const meta = readBackendMetadata({ backendsConfigPath, aitherConfigPath, fsImpl, looksSecret });
+      const modeLabel = ROUTING_MODE_LABELS[meta.routingMode] || meta.routingMode;
+      const items = [];
+
+      // 1. Active backend & routing status row
+      const statusTitle = `Active Backend: ${meta.activeId} (${modeLabel})`;
+      const statusKw = `backend active routing mode inference llm local cloud hybrid ${meta.activeId} ${meta.activeModel} ${modeLabel}`;
+      const statusScore = Math.max(matchScore(statusTitle, q), matchScore(statusKw, q) > 0 ? Math.min(72, matchScore(statusKw, q) + 12) : 0);
+      if (statusScore > 0) {
+        const subParts = [`Routing: ${modeLabel}`];
+        if (meta.activeModel) subParts.push(`Model: ${meta.activeModel}`);
+        if (meta.fallbackId) subParts.push(`Fallback: ${meta.fallbackId}`);
+        items.push({
+          title: clipLabel(statusTitle, 160),
+          subtitle: subParts.join(" · "),
+          kind: "backend-status",
+          target: `backend:status:${meta.activeId}`,
+          score: statusScore,
+        });
+      }
+
+      // 2. Routing mode quick actions
+      for (const act of BACKEND_ROUTING_ACTIONS) {
+        const isCurrent = meta.routingMode === act.id;
+        const score = Math.max(matchScore(act.title, q), matchScore(act.keywords, q) > 0 ? Math.min(58, matchScore(act.keywords, q)) : 0);
+        if (score > 0) {
+          items.push({
+            title: isCurrent ? `${act.title} [Active]` : act.title,
+            subtitle: act.subtitle,
+            kind: "backend-mode",
+            target: act.target,
+            score: isCurrent ? Math.min(90, score + 6) : score,
+          });
+        }
+      }
+
+      // 3. Built-in Local / Proton Lumo / Cloud BYOK quick-switch presets
+      for (const preset of BACKEND_SWITCH_PRESETS) {
+        const isCurrent = meta.activeId === preset.id;
+        const title = `Switch Backend: ${preset.label}${isCurrent ? " [Active]" : ""}`;
+        const score = Math.max(
+          matchScore(preset.label, q),
+          matchScore(title, q),
+          matchScore(preset.keywords, q) > 0 ? Math.min(56, matchScore(preset.keywords, q)) : 0,
+        );
+        if (score > 0) {
+          items.push({
+            title,
+            subtitle: preset.subtitle,
+            kind: "backend-switch",
+            target: `backend:switch:${preset.id}`,
+            score: isCurrent ? Math.min(88, score + 5) : score,
+          });
+        }
+      }
+
+      // 4. Custom endpoints from ~/.aither/backends.json (metadata only, zero secrets)
+      for (const c of meta.custom) {
+        const isCurrent = meta.activeId === c.id;
+        const title = `Switch Backend: ${c.label}${isCurrent ? " [Active]" : ""}`;
+        const kw = `backend switch custom endpoint ${c.id} ${c.label} ${c.model} ${c.kind}`;
+        const score = Math.max(matchScore(c.label, q), matchScore(title, q), matchScore(kw, q) > 0 ? Math.min(55, matchScore(kw, q)) : 0);
+        if (score > 0) {
+          const parts = ["Custom Backend"];
+          if (c.baseUrl) parts.push(c.baseUrl);
+          if (c.model) parts.push(c.model);
+          items.push({
+            title: clipLabel(title, 160),
+            subtitle: parts.join(" · "),
+            kind: "backend-switch",
+            target: `backend:switch:${c.id}`,
+            score: isCurrent ? Math.min(88, score + 5) : score,
+          });
+        }
+      }
+
+      return { ok: true, items };
+    },
+  };
+}
+
 /** The chat prompt for a query, optionally about one discovered card. */
 function chatPrompt(query, item = null) {
   const q = cleanTerm(query);
@@ -821,13 +1394,25 @@ function chatPrompt(query, item = null) {
 }
 
 /**
- * The desk's universal search: the registry pre-loaded with the seven providers.
+ * The desk's universal search: the registry pre-loaded with the eleven providers
+ * (including local memory via AitherNexus+awm, code graph via awgraph,
+ * sovereign Proton Suite via AitherMail+pass-cli metadata, and Local/Hybrid/Cloud
+ * inference backends metadata).
  * Every dependency is injectable; main passes the Electron clipboard reader and the
  * live palette context.
  */
 function createUniversalSearch({
   searchClient = null,
   execFile = require("node:child_process").execFile,
+  httpPostJson = (...a) => require("./search-client.cjs").postJson(...a),
+  httpGetJson = (...a) => require("./search-client.cjs").getJson(...a),
+  nexusUrl = DEFAULT_NEXUS_URL,
+  mailUrl = DEFAULT_MAIL_URL,
+  protonConfigPath = null,
+  backendsConfigPath = null,
+  aitherConfigPath = null,
+  memoryScope = "*:*:*",
+  graphPath = null,
   platform = process.platform,
   env = process.env,
   fsImpl = fs,
@@ -848,6 +1433,10 @@ function createUniversalSearch({
   registry.register(screenshotsProvider({ fsImpl, ...(screenshotDir ? { dir: screenshotDir } : {}) }));
   registry.register(clipboardProvider({ history, current: readClipboard }));
   registry.register(agentsProvider({ discover: (q, o) => client.discover(q, { signal: (o && o.signal) || null, ...(o && o.k ? { k: o.k } : {}) }) }));
+  registry.register(memoryProvider({ nexusUrl, httpPostJson, execFile, env, scope: memoryScope }));
+  registry.register(graphProvider({ execFile, env, graphPath }));
+  registry.register(protonProvider({ mailUrl, httpGetJson, execFile, env, fsImpl, protonConfigPath }));
+  registry.register(backendsProvider({ backendsConfigPath, aitherConfigPath, fsImpl }));
   return {
     registry,
     history,
@@ -858,7 +1447,12 @@ function createUniversalSearch({
 
 module.exports = {
   GROUPS, SHOW, SUPERSEDED, WSEARCH_ENV, WSEARCH_SCRIPT, PROVIDER_TIMEOUT_MS, APPS_FOLDER_PREFIX, DISCOVER_KIND, DISCOVER_KINDS,
-  aitherAppsProvider, appTitle, hostAppLabel, appsProvider, loadStartApps, parseStartApps, actionsProvider, agentsProvider, capList, chatPrompt, clipLabel, cleanTerm, clipboardProvider, createClipHistory,
+  DEFAULT_NEXUS_URL, DEFAULT_MAIL_URL, DEFAULT_BREAKGLASS_VAULT, MEMORY_TIMEOUT_MS, GRAPH_TIMEOUT_MS, PROTON_TIMEOUT_MS, PROTON_ACTIONS,
+  ROUTING_MODE_LABELS, BACKEND_ROUTING_ACTIONS, BACKEND_SWITCH_PRESETS,
+  aitherAppsProvider, appTitle, hostAppLabel, appsProvider, loadStartApps, parseStartApps, actionsProvider, agentsProvider,
+  memoryProvider, graphProvider, protonProvider, readBreakglassVault, isBreakglassVault,
+  backendsProvider, readBackendMetadata, safeOriginDisplay,
+  capList, chatPrompt, clipLabel, cleanTerm, clipboardProvider, createClipHistory,
   createProviderRegistry, createUniversalSearch, encodedCommand, errorLine, isAbort, filesProvider, filesRoots, itemKey,
   likeEscape, matchScore, mergeGroups, readableStderr, queryWindowsSearch, rankItems, runProviders, scanShortcuts, screenshotsProvider,
   sqlString, startMenuDirs, walkFiles, windowsSearchSql,

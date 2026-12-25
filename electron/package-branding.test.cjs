@@ -1,6 +1,6 @@
 "use strict";
 
-// Desk ships to customers from github.com/Aitherium/awdesk. The package metadata
+// Desk ships to customers from github.com/Aitherium/aitheros-ui. The package metadata
 // still named the upstream fork (author/homepage/repository/bugs = xikhar/persona),
 // which electron-builder stamps into the Windows exe CompanyName, the uninstall
 // entry's Publisher, the deb maintainer and the mac copyright.
@@ -46,9 +46,9 @@ test("customer-facing metadata names Aitherium, not the upstream fork", () => {
   assert.equal(pkg.author.name, "Aitherium");
   // FpmTarget refuses to build the .deb without an author email (or linux.maintainer).
   assert.ok(pkg.author.email || (pkg.build.linux && pkg.build.linux.maintainer), "deb needs a maintainer email");
-  assert.match(pkg.homepage, /^https:\/\/github\.com\/Aitherium\/awdesk\b/);
-  assert.match(urlOf(pkg.repository), /github\.com\/Aitherium\/awdesk\.git$/);
-  assert.match(urlOf(pkg.bugs), /^https:\/\/github\.com\/Aitherium\/awdesk\/issues$/);
+  assert.match(pkg.homepage, /^https:\/\/github\.com\/Aitherium\/aitheros-ui\b/);
+  assert.match(urlOf(pkg.repository), /github\.com\/Aitherium\/aitheros-ui\.git$/);
+  assert.match(urlOf(pkg.bugs), /^https:\/\/github\.com\/Aitherium\/aitheros-ui\/issues$/);
   assert.match(pkg.build.copyright, /Aitherium/);
 });
 

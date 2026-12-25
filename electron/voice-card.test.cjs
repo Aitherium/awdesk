@@ -2,7 +2,14 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { cardPrompt, matchReply } = require("./voice-card.cjs");
+const {
+  cardPrompt,
+  matchReply,
+  classifyCapture,
+  gateReply,
+  CAPTURE_PUSH_TO_TALK,
+  CAPTURE_OPEN_MIC,
+} = require("./voice-card.cjs");
 
 const card = {
   id: "c1",
@@ -63,4 +70,60 @@ test("'later' / 'not now' puts the card off -- unless the card's own option says
   }
   assert.equal(matchReply(card, "later").kind, "answer", "an option named later wins");
   assert.equal(matchReply(plain, "do it later after the deploy").kind, "steer");
+});
+
+test("an ambient (open-mic) transcript is UNVERIFIED and never becomes a steer or answer", () => {
+  const stray = "as we saw here in Lowell Massachusetts where the law sided with the community";
+  const g = gateReply(card, stray, { capture: CAPTURE_OPEN_MIC });
+  assert.equal(g.kind, "unverified", "ambient speech must not be steered");
+  assert.equal(g.verified, false);
+  assert.equal(g.reason, "ambient");
+  assert.equal(g.text, stray, "the caller may show it, but must not apply it");
+  assert.equal(gateReply(card, "Restart now", { capture: CAPTURE_OPEN_MIC }).kind, "unverified");
+  assert.equal(gateReply(card, "Restart now").kind, "unverified");
+});
+
+test("a transcript taken while media is playing is UNVERIFIED even on push-to-talk", () => {
+  assert.deepEqual(
+    classifyCapture({ capture: CAPTURE_PUSH_TO_TALK, mediaPlaying: true }),
+    { verified: false, reason: "media-playing" },
+  );
+  assert.equal(
+    gateReply(card, "do the other one", { capture: CAPTURE_PUSH_TO_TALK, mediaPlaying: true }).kind,
+    "unverified",
+  );
+});
+
+test("a positive speaker match makes the transcript verified and still steers/answers", () => {
+  assert.deepEqual(
+    classifyCapture({ capture: CAPTURE_OPEN_MIC, speakerVerified: true, mediaPlaying: true }),
+    { verified: true, reason: "speaker-match" },
+  );
+  assert.deepEqual(
+    gateReply(card, "wait until the ARC run finishes", { speakerVerified: true }),
+    { kind: "steer", text: "wait until the ARC run finishes", verified: true },
+  );
+  assert.deepEqual(
+    gateReply(card, "two", { speakerVerified: true }),
+    { kind: "answer", key: "later", label: "Later tonight", verified: true },
+  );
+});
+
+test("an explicit push-to-talk with no media is verified and still steers", () => {
+  assert.deepEqual(
+    classifyCapture({ capture: CAPTURE_PUSH_TO_TALK, mediaPlaying: false }),
+    { verified: true, reason: "explicit-push-to-talk" },
+  );
+  assert.deepEqual(
+    gateReply(card, "wait until the ARC run finishes", { capture: CAPTURE_PUSH_TO_TALK }),
+    { kind: "steer", text: "wait until the ARC run finishes", verified: true },
+  );
+});
+
+test("empty speech gates to none, never unverified noise", () => {
+  assert.deepEqual(gateReply(card, "   ", { capture: CAPTURE_OPEN_MIC }), {
+    kind: "none",
+    verified: false,
+    reason: "empty",
+  });
 });
