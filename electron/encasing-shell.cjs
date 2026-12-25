@@ -29,6 +29,8 @@ const winFx = require("./window-fx-win.cjs");
 const orbVision = require("./orb-vision.cjs");
 const voiceSynth = require("./voice-synth.cjs");
 const shellTelemetry = require("./shell-telemetry.cjs");
+const harnessBridge = require("./harness-bridge.cjs");
+const awCli = require("./aw-cli.cjs");
 
 function resolveAwkitSurface(filename, { surfacesDir = process.env.AWKIT_SHELL_SURFACES_DIR } = {}) {
   const clean = path.basename(String(filename || ""));
@@ -36,6 +38,7 @@ function resolveAwkitSurface(filename, { surfacesDir = process.env.AWKIT_SHELL_S
   if (surfacesDir) candidates.push(path.join(String(surfacesDir), clean));
   candidates.push(
     path.join(__dirname, "..", "vendor", "awkit-shell", "surfaces", clean),
+    path.join(__dirname, "..", "..", "..", "packages", "awkit-shell", "surfaces", clean),
     path.join(__dirname, "..", "..", "aitheros-ui", "packages", "awkit-shell", "surfaces", clean),
     path.join(__dirname, clean),
   );
@@ -50,6 +53,7 @@ function resolveAwkitSurface(filename, { surfacesDir = process.env.AWKIT_SHELL_S
 function loadAwkitClassifier() {
   const candidates = [
     path.join(__dirname, "..", "vendor", "awkit-shell", "shared", "window-classifier.js"),
+    path.join(__dirname, "..", "..", "..", "packages", "awkit-shell", "shared", "window-classifier.js"),
     path.join(__dirname, "..", "..", "aitheros-ui", "packages", "awkit-shell", "shared", "window-classifier.js"),
   ];
   for (const p of candidates) {
@@ -620,6 +624,7 @@ function createEncasingShell({
   getInputState = () => ({ mouse_mode: "browse" }),
   cycleMouseMode = () => {},
   speakAloud = () => {},
+  openBrowser = null,
   openUrl = () => {},
   onStateChange = () => {},
   onThemeChange = null,
@@ -639,6 +644,7 @@ function createEncasingShell({
   resolveAwcopilotExtId = null,
   ensureDesktopSession = null,
   handoffFetch = null,
+  loadLauncher = null,
   winAppBar = null,
   linuxAdapter = null,
   platform = process.platform,
@@ -648,7 +654,7 @@ function createEncasingShell({
   liveThemePath = path.join(os.homedir(), ".config", "awnix", "theme", "darkglass-live.json"),
   watchDebounceMs = 50,
 } = {}) {
-  const { BrowserWindow, WebContentsView, ipcMain, screen, shell, clipboard, Menu, globalShortcut } = electron || {};
+  const { BrowserWindow, WebContentsView, ipcMain, screen, shell, clipboard, Menu, globalShortcut, powerSaveBlocker } = electron || {};
   const appBar = winAppBar || createWinAppBar({ platform });
   const hyprAdapter = linuxAdapter || (platform === "linux" ? createLinuxHyprAdapter() : null);
   const winOps = {
@@ -706,6 +712,7 @@ function createEncasingShell({
   let bubblePersistent = false;
   let bubbleReconcileTimer = null;
   let readAloudProc = null;
+  let stayAwakeBlockerId = null;
   let leftMinimized = false;
   let autoHideLeft = false;
   let leftOverlay = false;
@@ -718,6 +725,7 @@ function createEncasingShell({
   let active = false;
   let ipcWired = false;
   let layoutMode = "command";
+  let uiShell = "aitheros";
   let pinPaused = false;
   let preZenShellState = null;
   const pinSettleTimers = new Set();
@@ -729,6 +737,13 @@ function createEncasingShell({
     return next;
   }
 
+  function normalizeUiShell(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "hearth" || s === "homeos" || s === "family" || s === "seed" || s === "aither-hearth") return "hearth";
+    if (s === "uprizeos" || s === "uprize" || s === "activity" || s === "spatial") return "uprizeos";
+    return "aitheros";
+  }
+
   function loadSavedShellState() {
     try {
       if (fs.existsSync(statePath)) {
@@ -736,7 +751,7 @@ function createEncasingShell({
         if (parsed && typeof parsed === "object") return parsed;
       }
     } catch { /* ignore */ }
-    return { active: false, rightOpen: false, hotbarOpen: false, autoHideLeft: false, leftOverlay: false, autoHideRight: false, layout_mode: "command" };
+    return { active: false, rightOpen: false, hotbarOpen: false, autoHideLeft: false, leftOverlay: false, autoHideRight: false, layout_mode: "command", ui_shell: "aitheros" };
   }
 
   function saveShellState() {
@@ -750,12 +765,60 @@ function createEncasingShell({
         leftOverlay: Boolean(leftOverlay),
         autoHideRight: Boolean(autoHideRight),
         layout_mode: layoutMode,
+        ui_shell: uiShell,
+        updated_at: new Date().toISOString(),
       };
       if (layoutMode === "zen" && preZenShellState) {
         doc.preZen = preZenShellState;
       }
       fs.writeFileSync(statePath, JSON.stringify(doc, null, 2), "utf8");
     } catch { /* ignore */ }
+  }
+
+  function isStayAwakeActive() {
+    if (stayAwakeBlockerId === null) return false;
+    try {
+      if (powerSaveBlocker && typeof powerSaveBlocker.isStarted === "function") {
+        return Boolean(powerSaveBlocker.isStarted(stayAwakeBlockerId));
+      }
+    } catch { /* ignore */ }
+    return true;
+  }
+
+  function stopStayAwake({ silent = false } = {}) {
+    if (stayAwakeBlockerId === null) return false;
+    const id = stayAwakeBlockerId;
+    stayAwakeBlockerId = null;
+    try {
+      if (powerSaveBlocker && typeof powerSaveBlocker.stop === "function") {
+        if (typeof powerSaveBlocker.isStarted !== "function" || powerSaveBlocker.isStarted(id)) {
+          powerSaveBlocker.stop(id);
+        }
+      }
+    } catch { /* ignore */ }
+    if (!silent) {
+      showOsd("Stay Awake: OFF", 2400, { sub: "Normal sleep restored", source: "fleet-power" });
+    }
+    return true;
+  }
+
+  function toggleStayAwake() {
+    if (isStayAwakeActive()) {
+      stopStayAwake({ silent: false });
+      return { ok: true, active: false };
+    }
+    if (!powerSaveBlocker || typeof powerSaveBlocker.start !== "function") {
+      showOsd("Stay Awake unavailable", 2200, { sub: "powerSaveBlocker not supported", source: "fleet-power" });
+      return { ok: false, active: false };
+    }
+    try {
+      stayAwakeBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+      showOsd("Stay Awake: ON", 2600, { sub: "Keeping GargBot & workstation online", source: "fleet-power" });
+      return { ok: true, active: true, id: stayAwakeBlockerId };
+    } catch {
+      stayAwakeBlockerId = null;
+      return { ok: false, active: false };
+    }
   }
 
   function getState() {
@@ -772,7 +835,10 @@ function createEncasingShell({
       autoHideRight: Boolean(autoHideRight),
       layoutMode,
       layout_mode: layoutMode,
+      uiShell,
+      ui_shell: uiShell,
       zen: layoutMode === "zen",
+      stayAwake: isStayAwakeActive(),
       platform: process.platform,
       appBarSupported: Boolean(appBar.isSupported()),
     };
@@ -782,7 +848,7 @@ function createEncasingShell({
     saveShellState();
     const st = getState();
     try { onStateChange(st); } catch { /* ignore */ }
-    for (const w of [leftWin, topWin, gargbotWin]) {
+    for (const w of [leftWin, topWin, gargbotWin, workspaceMenuWin]) {
       try {
         if (w && !w.isDestroyed()) w.webContents.send("aither-shell:shell-state", st);
       } catch { /* ignore */ }
@@ -794,26 +860,44 @@ function createEncasingShell({
   });
   const notesPath = path.join(os.homedir(), ".aither", "notes.md");
   const rolodexPath = path.join(os.homedir(), ".aither", "rolodex.json");
-  const ROLODEX_SCHEMA_VERSION = 3;
+  const ROLODEX_SCHEMA_VERSION = 13;
   const DEFAULT_DESK_ROLODEX = [
     { id: "darkmatters", title: "Dark Matters", subtitle: "The Lattice Realm — private RPG & 3D world (local :8799 or fleet)", kind: "app", target: "darkmatters", deck: "Play", favorite: true, openMode: "window", adminOnly: true, order: 0 },
     { id: "saga-studio", title: "Saga + World Studio", subtitle: "Worlds, Play, DarkMatter × Iris × Genie 4", kind: "app", target: "saga", deck: "Play", favorite: true, openMode: "window", order: 1 },
     { id: "hearth", title: "Hearth 3D", subtitle: "Home agent, spatial twin, Wi-Fi/IoT & decision cards", kind: "app", target: "hearth", deck: "Play", favorite: true, openMode: "window", order: 2 },
     { id: "gobbonet", title: "GobboNet", subtitle: "World channel, companion hub & Elysium", kind: "app", target: "gobbonet", deck: "Play", favorite: true, openMode: "window", order: 3 },
-    { id: "mediaforge", title: "Iris Media Studio", subtitle: "Generate, Gallery, Characters, Film & Audio — embedded Iris :8786", kind: "app", target: "mediaforge", deck: "Create", favorite: true, openMode: "window", adminOnly: true, order: 4 },
-    { id: "iris-media-web", title: "Media Studio (Full Tab)", subtitle: "Full-screen Iris / Eusyra Media Studio & local checkpoints/LoRAs", kind: "url", target: "https://app.aitherium.com/studio?mode=media", deck: "Create", favorite: true, openMode: "window", adminOnly: true, order: 5 },
-    { id: "aitherone", title: "AitherOne", subtitle: "Unified docs, notebooks, knowledge, mail, CRM, slides & canvas", kind: "app", target: "aitherone", deck: "Create", favorite: true, openMode: "window", order: 6 },
-    { id: "artcraft", title: "ArtCraft Studio", subtitle: "Sovereign local 2D/3D AI creative studio (Iris + ComfyUI)", kind: "app", target: "artcraft", deck: "Create", favorite: true, openMode: "window", order: 7 },
-    { id: "world-studio-web", title: "World Studio", subtitle: "Compile Saga bibles -> 3D + Genie 4 live worlds", kind: "app", target: "studio", deck: "Create", favorite: true, openMode: "window", order: 8 },
-    { id: "ide-copilot", title: "Copilot IDE", subtitle: "Code, Terminal, Git, Models & Research on your device", kind: "app", target: "ide", deck: "Ops", favorite: true, openMode: "window", order: 9 },
+    { id: "mediaforge", title: "Iris Media Studio", subtitle: "Generate, Gallery, Characters, Film & Audio — local Iris (:9446/studio)", kind: "app", target: "mediaforge", deck: "Create", favorite: true, openMode: "window", adminOnly: true, order: 4 },
+    { id: "iris-media-web", title: "Media Studio", subtitle: "Native Local Iris / Eusyra Media Studio & local checkpoints/LoRAs (:9446/studio)", kind: "app", target: "mediaforge", deck: "Create", favorite: true, openMode: "window", adminOnly: true, order: 5 },
+    { id: "aitherone", title: "AitherOne", subtitle: "Unified docs, notebooks, knowledge, mail, CRM, slides & canvas (:8224)", kind: "app", target: "aitherone", deck: "Create", favorite: true, openMode: "window", order: 6 },
+    { id: "artcraft", title: "ArtCraft Studio", subtitle: "Sovereign local 2D/3D AI creative studio (:9446/studio)", kind: "app", target: "artcraft", deck: "Create", favorite: true, openMode: "window", order: 7 },
+    { id: "world-studio-web", title: "World Studio", subtitle: "Compile Saga bibles -> 3D + Genie 4 live worlds (:9446/studio)", kind: "app", target: "studio", deck: "Create", favorite: true, openMode: "window", order: 8 },
+    { id: "ide-copilot", title: "Antigravity", subtitle: "Code, Terminal, Git, Models & Research on your device", kind: "app", target: "ide", deck: "Ops", favorite: true, openMode: "window", order: 9 },
     { id: "aeon-shell", title: "AEON · AWSH", subtitle: "Chat, Messenger, Company Room & Shell workbench", kind: "app", target: "terminal", deck: "Ops", favorite: true, openMode: "window", order: 10 },
-    { id: "fusion-center", title: "Fusion Center", subtitle: "Aither Router presets, model tiers & spend policies", kind: "url", target: "https://app.aitherium.com/settings/fusion", deck: "Ops", favorite: true, openMode: "tab", adminOnly: true, order: 11 },
-    { id: "swarm-board", title: "Swarm Board", subtitle: "Live multi-agent runs and coordination", kind: "app", target: "swarm", deck: "Ops", favorite: true, openMode: "window", order: 12 },
-    { id: "strata-files", title: "AitherStrata Files", subtitle: "Local, AitherMesh & Strata cloud file manager", kind: "app", target: "strata", deck: "Ops", favorite: false, openMode: "window", order: 13 },
-    { id: "ops-board", title: "Fleet Ops & GPUs", subtitle: "AitherZeal-35B, ComfyUI GPU leases & service health", kind: "url", target: "https://app.aitherium.com/workspace/ops", deck: "Ops", favorite: false, openMode: "tab", adminOnly: true, order: 14 },
-    { id: "brain", title: "Brain & Models", subtitle: "Local inference ladder, VRAM fit & model planner", kind: "app", target: "brain", deck: "Ops", favorite: false, openMode: "window", order: 15 },
+    { id: "fusion-center", title: "Fusion Center", subtitle: "Native Local Aither Router presets, model tiers & spend policies (:9446/fusion)", kind: "app", target: "fusion", deck: "Ops", favorite: true, openMode: "window", adminOnly: true, order: 11 },
+    { id: "swarm-board", title: "Swarm Board", subtitle: "Live multi-agent runs and coordination (:9446/swarm)", kind: "app", target: "swarm", deck: "Ops", favorite: true, openMode: "window", order: 12 },
+    { id: "strata-files", title: "AitherStrata Files", subtitle: "Local, AitherMesh & Strata cloud file manager (:9445)", kind: "app", target: "strata", deck: "Ops", favorite: false, openMode: "window", order: 13 },
+    { id: "ops-board", title: "Fleet Ops & GPUs", subtitle: "Native Fleet Ops, AitherZeal-35B, ComfyUI GPU leases & service health (:9446/ops)", kind: "app", target: "ops", deck: "Ops", favorite: false, openMode: "window", adminOnly: true, order: 14 },
+    { id: "brain", title: "Brain & Models", subtitle: "Local inference ladder, VRAM fit & model planner (:9446/brain)", kind: "app", target: "brain", deck: "Ops", favorite: false, openMode: "window", order: 15 },
     { id: "openaw", title: "openAW.org", subtitle: "Open agentic collaboration & public/private projects", kind: "url", target: "https://www.openaw.org/", deck: "Ops", favorite: false, openMode: "tab", order: 16 },
     { id: "demos-hall", title: "Demos Hall", subtitle: "Living OS public demos & local AI", kind: "url", target: "https://demo.aitherium.com/", deck: "Play", favorite: false, openMode: "tab", order: 17 },
+    { id: "obsidian-company-brain", title: "Obsidian Company Brain", subtitle: "Interactive Knowledge Graph Vault (People · Projects · Certs · Packs)", kind: "app", target: "obsidian", deck: "Ops", favorite: true, openMode: "window", order: 18 },
+    { id: "gargtracker", title: "GargTracker & Resume Forge", subtitle: "Employee Certs, TC, 3-Source Epoch Rebuild & SF330 DOCX/PDF Resumes (:8792)", kind: "url", target: "http://127.0.0.1:8792/", deck: "Ops", favorite: true, openMode: "window", order: 19 },
+    { id: "microsec", title: "Aither MicroSec", subtitle: "Mission Control → Security (:9446/?view=security) — zero-libc SOC, awseal signed rules, enforcement mode & patch sync", kind: "app", target: "microsec", deck: "Ops", favorite: true, openMode: "window", order: 20 },
+    { id: "aither-chat", title: "AitherChat", subtitle: "Local-first AitherChat powered by awsh-agent (:10001/chat)", kind: "app", target: "chat", deck: "Ops", favorite: true, openMode: "window", order: 21 },
+    { id: "decisions", title: "Decisions Inbox", subtitle: "Local-first Decision Cards Queue backed by awdesk (:47931 / :9446/decisions)", kind: "app", target: "decisions", deck: "Ops", favorite: true, openMode: "window", order: 22 },
+    { id: "system-care", title: "System Care & Calm", subtitle: "Calm Mode cgroup softener, honest 3-state security posture & app orphans (:9443/#/care)", kind: "url", target: "http://127.0.0.1:9443/#/care", deck: "Ops", favorite: true, openMode: "window", order: 23 },
+    { id: "aithermail", title: "AitherMail", subtitle: "Sovereign local email & Proton Mail Bridge (:8205)", kind: "url", target: "https://127.0.0.1:8205/", deck: "Ops", favorite: true, openMode: "window", order: 24 },
+    { id: "awnode", title: "awnode & aw* Stack", subtitle: "Local hardware MCP gateway (:10003), adk, and native aw* bricks", kind: "app", target: "terminal", deck: "Ops", favorite: false, openMode: "window", order: 25 },
+    { id: "awdive", title: "awdive Spatial", subtitle: "3D spatial workspace, voice & ambient desktop (:9452)", kind: "url", target: "http://127.0.0.1:9452/", deck: "Play", favorite: false, openMode: "window", order: 26 },
+    { id: "awbeam", title: "awbeam Stream", subtitle: "Low-latency peer display streaming over AitherMesh", kind: "app", target: "terminal", deck: "Ops", favorite: false, openMode: "window", order: 27 },
+    { id: "awcast", title: "awcast WebUI", subtitle: "Browser-viewable mesh stream receiver & cast studio", kind: "app", target: "terminal", deck: "Ops", favorite: false, openMode: "window", order: 28 },
+    { id: "awcode", title: "AwCode IDE", subtitle: "Local-first agentic coding terminal backed by awcode / awsh", kind: "app", target: "ide", deck: "Ops", favorite: false, openMode: "window", order: 29 },
+    { id: "salescompel", title: "SalesCompel CRM", subtitle: "Open-source Apache-2.0 sovereign CRM workspace", kind: "app", target: "salescompel", deck: "Ops", favorite: false, openMode: "window", order: 30 },
+    { id: "zeroauthy", title: "ZeroAuthy IdP", subtitle: "Self-hosted Apache-2.0 OIDC, MFA & SSO identity provider", kind: "app", target: "zeroauthy", deck: "Ops", favorite: false, openMode: "window", order: 31 },
+    { id: "wallets", title: "Agent Wallets", subtitle: "Per-agent budgets, kill-switch, approvals, Plutus P&L & SaaS revenue", kind: "app", target: "wallets", deck: "Ops", favorite: true, openMode: "window", adminOnly: true, order: 32 },
+    { id: "aither-studio", title: "Aither Studio", subtitle: "Iris × Eusyra — Image, Video, Film, Audio & Creator Studio (iris.aitherium.com / iris.a30.run)", kind: "app", target: "aither-studio", deck: "Create", favorite: true, openMode: "window", order: 33 },
+    { id: "aither-aac", title: "AitherAAC Voice Board", subtitle: "Free offline-first AAC voice board — touch, tremor hold, 1/2-switch scan & hands-free eye/head/mouth (:9470)", kind: "app", target: "aither-aac", deck: "Create", favorite: true, openMode: "window", order: 34 },
+    { id: "awxr-studio", title: "AWXR 360° Studio", subtitle: "360° Camera Array, Hand Gestures, Jutsus & Mocap Studio (:9455)", kind: "app", target: "awxr-studio", deck: "Create", favorite: true, openMode: "window", order: 35 },
   ];
 
   function migrateRolodexList(raw, ver = 1) {
@@ -823,19 +907,43 @@ function createEncasingShell({
     for (let i = 0; i < raw.length && out.length < 120; i++) {
       const r = raw[i];
       if (!r || typeof r !== "object") continue;
-      const id = String(r.id || `item-${i}`).trim().slice(0, 64);
+      let id = String(r.id || `item-${i}`).trim().slice(0, 64);
       const title = String(r.title || "").trim().slice(0, 80);
       const target = String(r.target || "").trim().slice(0, 512);
-      if (!id || !title || !target || seen.has(id)) continue;
-      seen.add(id);
       let nextTitle = title;
+      if (id === "certtracker") {
+        id = "gargtracker";
+        if (nextTitle === "CertTracker & Resume Forge") nextTitle = "GargTracker & Resume Forge";
+      }
+      if (id === "ide-copilot" && /^copilot ide\b/i.test(nextTitle)) {
+        nextTitle = "Antigravity";
+      }
+      if (!id || !nextTitle || !target || seen.has(id)) continue;
+      seen.add(id);
       let nextSub = typeof r.subtitle === "string" ? r.subtitle.trim().slice(0, 140) : "";
       let nextTarget = target;
       let nextKind = r.kind === "url" ? "url" : "app";
-      if (id === "mediaforge" || (nextKind === "url" && /mediaforge\.aitherium\.com/i.test(target))) {
+      if (id === "mediaforge" || id === "iris-media-web" || (nextKind === "url" && /(?:mediaforge\.aitherium\.com|app\.aitherium\.com\/studio)/i.test(target))) {
         if (nextTitle === "Media Forge") nextTitle = "Iris Media Studio";
-        if (!nextSub || /private image, video/i.test(nextSub)) nextSub = "Generate, Gallery, Characters, Film & Audio — embedded Iris :8786";
-        if (nextKind === "url") nextTarget = "https://app.aitherium.com/studio?mode=media";
+        if (!nextSub || /private image, video/i.test(nextSub)) nextSub = "Generate, Gallery, Characters, Film & Audio — local Iris (:9446/studio)";
+        nextKind = "app";
+        nextTarget = "mediaforge";
+      }
+      if (id === "fusion-center" || (nextKind === "url" && /app\.aitherium\.com\/settings\/fusion/i.test(target))) {
+        nextKind = "app";
+        nextTarget = "fusion";
+      }
+      if (id === "ops-board" || (nextKind === "url" && /app\.aitherium\.com\/workspace\/ops/i.test(target))) {
+        nextKind = "app";
+        nextTarget = "ops";
+      }
+      if (nextKind === "url" && /app\.aitherium\.com\/workspace\/chats/i.test(target)) {
+        nextKind = "app";
+        nextTarget = "chat";
+      }
+      if (nextKind === "url" && /app\.aitherium\.com\/(?:decisions|decide)/i.test(target)) {
+        nextKind = "app";
+        nextTarget = "decisions";
       }
       if (id === "artcraft" || /getartcraft\.com/i.test(target)) {
         nextTitle = "ArtCraft Studio";
@@ -887,14 +995,37 @@ function createEncasingShell({
       if (sess?.accessToken) return String(sess.accessToken).trim();
     } catch { /* ignore */ }
     try {
-      const ap = path.join(os.homedir(), ".aither", "auth.json");
+      const baseHome = homeDir || os.homedir();
+      const ap = path.join(baseHome, ".aither", "auth.json");
       if (fs.existsSync(ap)) {
         const ad = JSON.parse(fs.readFileSync(ap, "utf8"));
         const profs = ad?.profiles || {};
-        for (const k of ["api.aitherium.com", String(ad?.active_profile || ""), "local"]) {
-          if (profs[k]?.access_token) return String(profs[k].access_token).trim();
+        const nowMs = Date.now();
+        const isUsable = (p) => {
+          if (!p || typeof p !== "object") return false;
+          const t = String(p.access_token || "").trim();
+          if (!t || t === "aither_root_local") return false;
+          const tt = String(p.token_type || "").toLowerCase();
+          if (tt === "local" || tt === "acta") return false;
+          if (p.expires_at) {
+            const expMs = Date.parse(String(p.expires_at));
+            if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+          }
+          return true;
+        };
+        const activeKey = String(ad?.active_profile || "");
+        const ordered = [];
+        if (activeKey && activeKey !== "local" && profs[activeKey]) ordered.push(activeKey);
+        const others = Object.keys(profs)
+          .filter((k) => k !== activeKey && k !== "local")
+          .sort((a, b) => (Date.parse(String(profs[b]?.issued_at || "")) || 0) - (Date.parse(String(profs[a]?.issued_at || "")) || 0));
+        ordered.push(...others);
+        for (const k of ordered) {
+          if (isUsable(profs[k])) return String(profs[k].access_token).trim();
         }
-        if (ad?.access_token) return String(ad.access_token).trim();
+        if (ad?.access_token && String(ad.access_token).trim() !== "aither_root_local") {
+          return String(ad.access_token).trim();
+        }
       }
     } catch { /* ignore */ }
     return "";
@@ -954,6 +1085,190 @@ function createEncasingShell({
       req.on("error", () => resolve({ ok: true, synced: false, items: fallback }));
       req.end();
     });
+  }
+
+  function readLocalShellPrefsSnapshot() {
+    const ws = loadAitherWorkspaces({ homeDir });
+    const saved = loadSavedShellState();
+    const curTheme = loadSavedTheme();
+    const updatedMs = Math.max(
+      Date.parse(String(ws.activeRecord?.updated_at || "")) || 0,
+      Date.parse(String(saved.updated_at || "")) || 0,
+    );
+    return {
+      workspace_slug: String(ws.activeSlug || "aitherium"),
+      workspace_name: String(ws.activeBrand || ws.active || "Aitherium"),
+      layout_mode: normalizeLayoutMode(layoutMode || saved.layout_mode) || "command",
+      ui_shell: normalizeUiShell(uiShell || saved.ui_shell),
+      theme_preset: String(curTheme?.preset || curTheme?.id || "aither"),
+      updated_at: updatedMs > 0 ? new Date(updatedMs).toISOString() : new Date().toISOString(),
+    };
+  }
+
+  function applyCloudShellPrefs(remote, { applyLayout = false } = {}) {
+    if (!remote || typeof remote !== "object") return { applied: false };
+    const remoteMs = Date.parse(String(remote.updated_at || "")) || 0;
+    const localSnap = readLocalShellPrefsSnapshot();
+    const localMs = Date.parse(String(localSnap.updated_at || "")) || 0;
+    if (remoteMs > 0 && localMs > 0 && remoteMs <= localMs) {
+      return { applied: false, reason: "local_newer_or_equal" };
+    }
+    let changed = false;
+    const nextWsName = String(remote.workspace_name || remote.workspace_slug || "").trim();
+    const nextWsSlug = String(remote.workspace_slug || "").trim().toLowerCase();
+    if (nextWsName && nextWsSlug && nextWsSlug !== localSnap.workspace_slug.toLowerCase()) {
+      const updated = saveActiveWorkspace(nextWsName, { homeDir });
+      try {
+        if (updated.activeSlug === "garg") {
+          setTheme(WEAR_PALETTES.gargbot);
+        } else if (String(loadSavedTheme()?.preset || "").toLowerCase() === "gargbot") {
+          setTheme(WEAR_PALETTES.aither);
+        }
+      } catch { /* ignore */ }
+      for (const w of [topWin, leftWin, hotbarWin]) {
+        try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:workspace-changed", updated); } catch { /* ignore */ }
+      }
+      changed = true;
+    }
+    if (remote.ui_shell) {
+      const nextShell = normalizeUiShell(remote.ui_shell);
+      if (nextShell !== uiShell) {
+        uiShell = nextShell;
+        changed = true;
+      }
+    }
+    if (remote.layout_mode) {
+      const nextLayout = normalizeLayoutMode(remote.layout_mode);
+      if (nextLayout && nextLayout !== layoutMode) {
+        if (applyLayout) {
+          void setLayout(nextLayout);
+        } else {
+          layoutMode = nextLayout;
+        }
+        changed = true;
+      }
+    }
+    if (changed) notifyState();
+    return { applied: changed, remote };
+  }
+
+  function syncCloudShellPrefs(pushPatch = null, { fetchImpl = null, applyLayout = false } = {}) {
+    if (!fetchImpl && (process.env.AITHER_TEST_OFFLINE === "1" || Boolean(process.env.NODE_TEST_CONTEXT))) {
+      return Promise.resolve({ ok: false, synced: false, reason: "offline_test" });
+    }
+    const reqFetch = fetchImpl || handoffFetch || null;
+    const tok = readCloudBearerToken();
+    if (!tok && !fetchImpl) {
+      return Promise.resolve({ ok: false, synced: false, reason: "no_token" });
+    }
+    const headers = {
+      Authorization: `Bearer ${tok || "test-token"}`,
+      Accept: "application/json",
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) awdesk-shell-sync/1.0",
+    };
+    const url = "https://app.aitherium.com/api/settings/preferences";
+    if (pushPatch && typeof pushPatch === "object") {
+      const merged = {
+        ...readLocalShellPrefsSnapshot(),
+        ...pushPatch,
+        updated_at: String(pushPatch.updated_at || new Date().toISOString()),
+      };
+      const payload = JSON.stringify({ preferences: { aither_shell: merged } });
+      if (typeof reqFetch === "function") {
+        return Promise.resolve(reqFetch(url, {
+          method: "PUT",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: payload,
+        })).then((res) => ({
+          ok: Boolean(res && res.ok !== false && (!res.status || (res.status >= 200 && res.status < 300))),
+          synced: Boolean(res && res.ok !== false && (!res.status || (res.status >= 200 && res.status < 300))),
+          pushed: merged,
+        })).catch(() => ({ ok: false, synced: false }));
+      }
+      return new Promise((resolve) => {
+        const body = Buffer.from(payload, "utf8");
+        const req = https.request({
+          hostname: "app.aitherium.com", port: 443, path: "/api/settings/preferences", method: "PUT", timeout: 4500,
+          headers: { ...headers, "Content-Type": "application/json", "Content-Length": body.length },
+        }, (res) => {
+          res.resume();
+          const ok = res.statusCode >= 200 && res.statusCode < 300;
+          resolve({ ok, synced: ok, pushed: merged });
+        });
+        req.on("timeout", () => { req.destroy(); resolve({ ok: false, synced: false }); });
+        req.on("error", () => resolve({ ok: false, synced: false }));
+        req.write(body);
+        req.end();
+      });
+    }
+    if (typeof reqFetch === "function") {
+      return Promise.resolve(reqFetch(url, { method: "GET", headers }))
+        .then(async (res) => {
+          if (!res || (res.status && (res.status < 200 || res.status >= 300))) {
+            return { ok: false, synced: false };
+          }
+          const data = typeof res.json === "function" ? await res.json() : res;
+          const remote = data?.preferences?.aither_shell;
+          if (remote && typeof remote === "object") {
+            const resApply = applyCloudShellPrefs(remote, { applyLayout });
+            return { ok: true, synced: true, ...resApply };
+          }
+          return { ok: true, synced: true, applied: false };
+        })
+        .catch(() => ({ ok: false, synced: false }));
+    }
+    return new Promise((resolve) => {
+      const req = https.request({
+        hostname: "app.aitherium.com", port: 443, path: "/api/settings/preferences", method: "GET", timeout: 4500, headers,
+      }, (res) => {
+        let out = "";
+        res.on("data", (c) => { out += c; });
+        res.on("end", () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            resolve({ ok: false, synced: false });
+            return;
+          }
+          try {
+            const data = JSON.parse(out);
+            const remote = data?.preferences?.aither_shell;
+            if (remote && typeof remote === "object") {
+              const resApply = applyCloudShellPrefs(remote, { applyLayout });
+              resolve({ ok: true, synced: true, ...resApply });
+              return;
+            }
+          } catch { /* ignore */ }
+          resolve({ ok: true, synced: true, applied: false });
+        });
+      });
+      req.on("timeout", () => { req.destroy(); resolve({ ok: false, synced: false }); });
+      req.on("error", () => resolve({ ok: false, synced: false }));
+      req.end();
+    });
+  }
+
+  function setUiShell(shellId, { pushCloud = true } = {}) {
+    const next = normalizeUiShell(shellId);
+    uiShell = next;
+    try {
+      const desktopCfgFile = path.join(homeDir, ".config", "awnix", "desktop.json");
+      const cur = readJsonObjSafe(desktopCfgFile) || { schema: 1 };
+      cur.ui_shell = next;
+      cur.ui_mode = next === "uprizeos" ? "activity" : (next === "hearth" ? "family" : "workstation");
+      fs.mkdirSync(path.dirname(desktopCfgFile), { recursive: true });
+      fs.writeFileSync(desktopCfgFile, JSON.stringify(cur, null, 2) + "\n", "utf8");
+    } catch { /* ignore */ }
+    try {
+      if (next === "hearth") {
+        setTheme(WEAR_PALETTES.hearth);
+      } else if (String(loadSavedTheme()?.preset || "").toLowerCase() === "hearth") {
+        setTheme(WEAR_PALETTES.aither);
+      }
+    } catch { /* ignore */ }
+    notifyState();
+    if (pushCloud) {
+      void syncCloudShellPrefs({ ui_shell: next });
+    }
+    return getState();
   }
   let currentTheme = null;
   let themeWatcher = null;
@@ -1068,12 +1383,13 @@ function createEncasingShell({
     }
     themeWatchDir = watchDir;
     const watchingParentDir = path.resolve(watchDir) === path.resolve(targetDir);
+    const recursiveWatch = !watchingParentDir && process.platform === "darwin";
 
     const scheduleCheck = () => {
       if (themeWatchTimer) clearTimeout(themeWatchTimer);
       themeWatchTimer = setTimeout(() => {
         themeWatchTimer = null;
-        if (!watchingParentDir && fs.existsSync(targetDir)) {
+        if (!watchingParentDir && !recursiveWatch && fs.existsSync(targetDir)) {
           attachThemeWatcher();
         }
         applyLiveThemeUpdate();
@@ -1082,9 +1398,11 @@ function createEncasingShell({
     };
 
     try {
-      themeWatcher = fs.watch(watchDir, { persistent: false }, (_eventType, filename) => {
+      const watchOpts = recursiveWatch ? { persistent: false, recursive: true } : { persistent: false };
+      themeWatcher = fs.watch(watchDir, watchOpts, (_eventType, filename) => {
         if (watchingParentDir) {
-          if (filename && String(filename) !== targetBase) return;
+          const fname = filename ? String(filename) : "";
+          if (fname && fname !== targetBase && !fname.startsWith(`${targetBase}.`)) return;
         }
         scheduleCheck();
       });
@@ -1290,10 +1608,11 @@ function createEncasingShell({
   }
 
   function readDeskSession() {
+    const baseHome = homeDir || os.homedir();
     let bearerToken = "";
     try {
       const bearerPath = String(process.env.AITHER_SESSION_BEARER_FILE || "").trim()
-        || path.join(os.homedir(), ".aither", "session-bearer");
+        || path.join(baseHome, ".aither", "session-bearer");
       if (fs.existsSync(bearerPath)) {
         const raw = fs.readFileSync(bearerPath, "utf8").trim();
         if (raw && !/\s/.test(raw)) bearerToken = raw;
@@ -1306,7 +1625,7 @@ function createEncasingShell({
     let profile = "";
     let user = null;
     try {
-      const authPath = path.join(os.homedir(), ".aither", "auth.json");
+      const authPath = path.join(baseHome, ".aither", "auth.json");
       if (fs.existsSync(authPath)) {
         const rawText = fs.readFileSync(authPath, "utf8");
         try {
@@ -1459,7 +1778,7 @@ function createEncasingShell({
   function withEmbedParam(rawUrl) {
     try {
       const cleaned = /getartcraft\.com/i.test(String(rawUrl || ""))
-        ? "https://app.aitherium.com/workspace/one?tab=craft"
+        ? `http://127.0.0.1:${Number(process.env.AWNIX_MC_PORT || 9446)}/studio?tab=craft`
         : String(rawUrl || "");
       const u = new URL(cleaned);
       const host = u.hostname.toLowerCase();
@@ -1680,6 +1999,9 @@ function createEncasingShell({
           sandbox: true,
         },
       });
+      if (typeof view.setBackgroundColor === "function") {
+        view.setBackgroundColor("#07080B");
+      }
       const HEADER_H = 32;
       const layoutView = () => {
         if (win.isDestroyed()) return;
@@ -1782,6 +2104,21 @@ function createEncasingShell({
         view.webContents.on("did-navigate-in-page", onHostedNav);
       }
 
+      const renderLoadError = (code, desc, failedUrl) => {
+        if (win.isDestroyed() || view.webContents.isDestroyed()) return;
+        const safeDesc = String(desc || "Unable to load page").replace(/[<>&"]/g, "");
+        const safeUrl = String(failedUrl || targetUrl).replace(/[<>&"]/g, "");
+        const html = `<!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#07080B;color:#E2E8F0;font-family:system-ui,-apple-system,sans-serif"><div style="max-width:440px;padding:28px;border:1px solid #1E293B;border-radius:12px;background:#0C0E13"><div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#38BDF8;margin-bottom:8px">AitherOS · Connection Interrupted</div><div style="font-size:15px;font-weight:600;margin-bottom:8px">${safeDesc} (${Number(code) || 0})</div><div style="font-size:12px;color:#94A3B8;word-break:break-all;margin-bottom:18px">${safeUrl}</div><button onclick="location.href=${JSON.stringify(String(targetUrl))}" style="background:#38BDF8;color:#07080B;border:none;border-radius:8px;padding:8px 16px;font-weight:600;cursor:pointer">Retry</button></div></body></html>`;
+        void view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {});
+      };
+      view.webContents.on("did-fail-load", (_ev, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        if (isMainFrame === false || errorCode === -3) return;
+        renderLoadError(errorCode, errorDescription, validatedURL);
+      });
+      view.webContents.on("render-process-gone", (_ev, details) => {
+        renderLoadError(-1, `Renderer exited (${details?.reason || "crashed"})`, targetUrl);
+      });
+
       win.on("closed", () => {
         appWindows.delete(appKey);
         try { if (!view.webContents.isDestroyed()) view.webContents.close(); } catch { /* ignore */ }
@@ -1791,7 +2128,11 @@ function createEncasingShell({
         query: { key: appKey, title: appTitle, url: targetUrl },
       });
       if (hosted) {
-        void ensureHostedSession({ force: false, targetUrl }).finally(() => {
+        const sessionWithBudget = Promise.race([
+          ensureHostedSession({ force: false, targetUrl }).catch(() => false),
+          new Promise((resolve) => setTimeout(() => resolve(false), 3500)),
+        ]);
+        void sessionWithBudget.finally(() => {
           if (!win.isDestroyed() && !view.webContents.isDestroyed()) {
             void view.webContents.loadURL(targetUrl).catch(() => {});
           }
@@ -2030,15 +2371,167 @@ function createEncasingShell({
   }
 
   function loadUiLauncher(filename) {
-    try {
-      return require(`D:\\aitheros-ui\\desktop\\windows\\${filename}`);
-    } catch {
-      try {
-        return require(`/var/mnt/d/aitheros-ui/desktop/windows/${filename}`);
-      } catch {
-        return null;
-      }
+    if (typeof loadLauncher === "function") {
+      try { return loadLauncher(filename); } catch { /* fall through */ }
     }
+    const candidates = [
+      path.join(__dirname, "..", "..", "..", "desktop", "windows", filename),
+      `D:\\aitheros-ui\\desktop\\windows\\${filename}`,
+      `/var/mnt/d/aitheros-ui/desktop/windows/${filename}`,
+    ];
+    for (const p of candidates) {
+      try {
+        if (fs.existsSync(p)) return require(p);
+      } catch { /* try next */ }
+    }
+    return null;
+  }
+
+  function localMcBase() {
+    return `http://127.0.0.1:${Number(process.env.AWNIX_MC_PORT || 9446)}`;
+  }
+
+  function localStrataBase() {
+    return `http://127.0.0.1:${Number(process.env.AWNIX_STRATA_PORT || process.env.STRATA_PORT || 9445)}`;
+  }
+
+  function localAitherOneBase() {
+    return `http://127.0.0.1:${Number(process.env.AITHERONE_PORT || process.env.AITHER_ONE_PORT || 8224)}`;
+  }
+
+  function localNexusBase() {
+    return `http://127.0.0.1:${Number(process.env.AITHER_NEXUS_PORT || process.env.AWNIX_NEXUS_PORT || process.env.NEXUS_PORT || 8225)}`;
+  }
+
+  function openLocalMissionControl(route, matchRe, opts = {}) {
+    const cleanRoute = route && String(route).startsWith("/") ? String(route) : `/${String(route || "")}`;
+    const localUrl = `${localMcBase()}${cleanRoute}`;
+    const openFn = opts.standalone ? openStandaloneApp : openNativeAppWindow;
+    const launcher = loadUiLauncher("mission-control-desktop.cjs");
+    const waitMs = process.env.AITHER_TEST_OFFLINE === "1" ? 25 : 3500;
+    if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
+      launcher.ensureMissionControlUrl({ waitMs, route: cleanRoute, fallbackUrl: localUrl }).then((url) => {
+        openFn(url || localUrl, matchRe, opts);
+      }).catch(() => {
+        openFn(localUrl, matchRe, opts);
+      });
+      return;
+    }
+    openFn(localUrl, matchRe, opts);
+  }
+
+  function openLocalStrata(matchRe, opts = {}) {
+    const localUrl = `${localStrataBase()}/`;
+    const openFn = opts.standalone === false ? openNativeAppWindow : openStandaloneApp;
+    const launcher = loadUiLauncher("strata-desktop.cjs");
+    const waitMs = process.env.AITHER_TEST_OFFLINE === "1" ? 25 : 3500;
+    if (launcher && typeof launcher.ensureStrataUrl === "function") {
+      launcher.ensureStrataUrl({ waitMs, fallbackUrl: localUrl }).then((url) => {
+        openFn(url || localUrl, matchRe, opts);
+      }).catch(() => {
+        openFn(localUrl, matchRe, opts);
+      });
+      return;
+    }
+    openFn(localUrl, matchRe, opts);
+  }
+
+  function openLocalAitherOne(matchRe, opts = {}) {
+    const localUrl = `${localAitherOneBase()}/`;
+    const openFn = opts.standalone === false ? openNativeAppWindow : openStandaloneApp;
+    const launcher = loadUiLauncher("aitherone-desktop.cjs");
+    const waitMs = process.env.AITHER_TEST_OFFLINE === "1" ? 25 : 3500;
+    if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
+      launcher.ensureAitherOneUrl({ waitMs, fallbackUrl: localUrl }).then((url) => {
+        openFn(url || localUrl, matchRe, opts);
+      }).catch(() => {
+        openFn(localUrl, matchRe, opts);
+      });
+      return;
+    }
+    openFn(localUrl, matchRe, opts);
+  }
+
+  function openLocalAac(route = "/", opts = {}) {
+    const port = Number(process.env.AWNIX_AAC_PORT || 9470) || 9470;
+    const cleanRoute = route && String(route).startsWith("/") ? String(route) : `/${String(route || "")}`;
+    const localBase = `http://127.0.0.1:${port}`;
+    const localUrl = `${localBase}${cleanRoute}`;
+    const fallbackUrl = "https://app.aitherium.com/aac";
+    const winOpts = {
+      width: 1280,
+      height: 860,
+      title: "AitherAAC Voice Board",
+      key: "aither-aac",
+      standalone: true,
+      ...opts,
+    };
+    const probeHealth = () => new Promise((resolve) => {
+      try {
+        const req = http.get(`${localBase}/health`, { timeout: 600 }, (res) => {
+          res.resume();
+          resolve(res.statusCode === 200);
+        });
+        req.on("error", () => resolve(false));
+        req.on("timeout", () => { try { req.destroy(); } catch { /* ignore */ } resolve(false); });
+      } catch {
+        resolve(false);
+      }
+    });
+    const tryStartDaemon = () => {
+      try {
+        const candidates = [
+          path.join(os.homedir(), ".local", "bin", "awnix-aac"),
+          path.resolve(__dirname, "..", "..", "..", "desktop", "linux", "awnix-aac"),
+        ];
+        const script = candidates.find((p) => { try { return fs.existsSync(p); } catch { return false; } });
+        if (!script) return false;
+        const py = process.platform === "win32" ? "python" : "python3";
+        const child = spawn(py, [script, "--serve", "--port", String(port), "--no-open"], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.unref();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    probeHealth().then(async (alive) => {
+      if (alive) {
+        openStandaloneApp(localUrl, /aither.?aac|127\.0\.0\.1:9470/i, winOpts);
+        return;
+      }
+      if (process.env.AITHER_TEST_OFFLINE !== "1" && tryStartDaemon()) {
+        for (let i = 0; i < 12; i += 1) {
+          await new Promise((r) => setTimeout(r, 150));
+          if (await probeHealth()) {
+            openStandaloneApp(localUrl, /aither.?aac|127\.0\.0\.1:9470/i, winOpts);
+            return;
+          }
+        }
+      }
+      openNativeAppWindow(fallbackUrl, /aither.?aac/i, winOpts);
+    }).catch(() => {
+      openNativeAppWindow(fallbackUrl, /aither.?aac/i, winOpts);
+    });
+  }
+
+  function openLocalNexus(matchRe, opts = {}) {
+    const localUrl = `${localNexusBase()}/nexus`;
+    const openFn = opts.standalone === false ? openNativeAppWindow : openStandaloneApp;
+    const launcher = loadUiLauncher("nexus-desktop.cjs");
+    const waitMs = process.env.AITHER_TEST_OFFLINE === "1" ? 25 : 3500;
+    if (launcher && typeof launcher.ensureNexusUrl === "function") {
+      launcher.ensureNexusUrl({ waitMs, fallbackUrl: localUrl }).then((url) => {
+        openFn(url || localUrl, matchRe, opts);
+      }).catch(() => {
+        openFn(localUrl, matchRe, opts);
+      });
+      return;
+    }
+    openFn(localUrl, matchRe, opts);
   }
 
   function dispatchAction(cmd, arg) {
@@ -2053,6 +2546,10 @@ function createEncasingShell({
     if (cmd === "stratagem.close") { closeStratagem(); return; }
     if (cmd === "app.lock" || cmd === "power.lock") {
       try { fleetPower.lock(); } catch { /* ignore */ }
+      return;
+    }
+    if (cmd === "power.stay-awake") {
+      toggleStayAwake();
       return;
     }
     if (cmd === "power.sleep") {
@@ -2084,8 +2581,15 @@ function createEncasingShell({
       try {
         if (Menu && typeof Menu.buildFromTemplate === "function") {
           const hosts = fleetPower.loadWolHosts();
+          const stayAwakeOn = isStayAwakeActive();
           const template = [
             { label: "Lock Workstation", click: () => dispatchAction("power.lock") },
+            {
+              label: "Stay Awake (Keep GargBot Online)",
+              type: "checkbox",
+              checked: stayAwakeOn,
+              click: () => dispatchAction("power.stay-awake"),
+            },
             { label: "Sleep", click: () => dispatchAction("power.sleep") },
             { label: "Hibernate", click: () => dispatchAction("power.hibernate") },
             { label: "Power & Sleep Settings…", click: () => dispatchAction("power.settings") },
@@ -2126,12 +2630,207 @@ function createEncasingShell({
     if (cmd === "shell.autohide-right") { void toggleAutoHideRight(); return; }
     if (cmd === "shell.mouse-cycle") { try { cycleMouseMode(); } catch { /* ignore */ } return; }
     if (cmd === "shell.hotbar") { void toggleHotbar(); return; }
-    if (cmd === "gargbot.open") { openGargbot(); return; }
+    if (cmd === "gargbot.open" || cmd === "gargbot.show") { openGargbot(); return; }
     if (cmd === "gargbot.hide") { hideGargbot(); return; }
+    if (
+      cmd === "aw.settings.sync"
+      || cmd === "aw.recover.list"
+      || cmd === "aw.share.status"
+      || cmd === "aw.doctor"
+      || cmd === "aw.tunnel.status"
+      || cmd === "aw.node.status"
+      || cmd === "aw.sessions"
+      || cmd === "aw.repl"
+      || cmd === "aw.predict"
+      || cmd === "aw.relay"
+    ) {
+      try {
+        const verbMap = {
+          "aw.settings.sync": ["aw-settings", ""],
+          "aw.recover.list": ["aw-recover", String(arg || path.join(homeDir, ".aither", "snapshots"))],
+          "aw.share.status": ["aw-share", String(arg || "")],
+          "aw.doctor": ["aw-doctor", ""],
+          "aw.tunnel.status": ["aw-tunnel", ""],
+          "aw.node.status": ["aw-node", ""],
+          "aw.sessions": ["aw-sessions", ""],
+          "aw.repl": ["aw-repl", String(arg || "")],
+          "aw.predict": ["aw-predict", ""],
+          "aw.relay": ["aw-relay", String(arg || "")],
+        };
+        const [verb, verbArg] = verbMap[cmd];
+        if (cmd === "aw.share.status" && !verbArg) {
+          showBubble("Use `awshare publish <file>` or Alt+Space -> aw-share to publish/fetch verified bundles.", 4500, {
+            title: "awshare · Verified Bundles",
+            source: "aw-bot-stack",
+            persistent: false,
+            autoSpeak: false,
+            sounds: false,
+          });
+          return;
+        }
+        void awCli.runAw(verb, verbArg).then((res) => {
+          showBubble(String(res?.text || (res?.ok ? "Done." : "Unavailable.")), 5000, {
+            title: res?.title || cmd,
+            source: "aw-bot-stack",
+            persistent: false,
+            autoSpeak: false,
+            sounds: false,
+          });
+        }).catch(() => {});
+      } catch { /* ignore */ }
+      return;
+    }
+    if (
+      cmd === "aw.quiet.status"
+      || cmd === "aw.quiet.scream"
+      || cmd === "aw.quiet.sleep"
+      || cmd === "aw.quiet.wake"
+    ) {
+      try {
+        const subMap = {
+          "aw.quiet.status": ["status"],
+          "aw.quiet.scream": ["scream-check", "--since", "15m"],
+          "aw.quiet.sleep": ["sleep", "all"],
+          "aw.quiet.wake": ["wake", "all"],
+        };
+        const subArgs = subMap[cmd];
+        const bin = process.platform === "win32" ? "wsl.exe" : "/usr/local/bin/aither-quiet";
+        const argv = process.platform === "win32"
+          ? ["-e", "/usr/local/bin/aither-quiet", ...subArgs]
+          : subArgs;
+        execFile(bin, argv, { timeout: 60000, windowsHide: true }, (err, stdout, stderr) => {
+          const text = String(stdout || stderr || (err ? err.message : "Done.")).trim().slice(0, 600);
+          showBubble(text || "Done.", 6000, {
+            title: `aither-quiet · ${subArgs[0]}`,
+            source: "aw-quiet",
+            persistent: false,
+            autoSpeak: false,
+            sounds: false,
+          });
+        });
+      } catch { /* ignore */ }
+      return;
+    }
     if (cmd === "shell.sidecar") { void toggleRight("connect"); return; }
+    if (cmd === "shell.relay" || cmd === "app.relay") { void openRight("relay"); return; }
+    if (cmd === "shell.xr" || cmd === "shell.handcam") {
+      const mode = cmd === "shell.handcam" ? "handcam" : "xr";
+      const targetUrl = mode === "handcam"
+        ? "https://app.aitherium.com/solo?app=xr&mode=handcam"
+        : "https://app.aitherium.com/solo?app=xr";
+      openNativeAppWindow(targetUrl, /app=xr/i, {
+        width: 1180,
+        height: 780,
+        title: mode === "handcam" ? "Aither XR · 21-pt Hand Cam" : "Aither XR Spatial Hub",
+        key: `xr-${mode}`,
+      });
+      return;
+    }
+    if (cmd === "app.business") {
+      openNativeAppWindow("http://127.0.0.1:47931/business", /127\.0\.0\.1:47931\/business/i, {
+        width: 1220,
+        height: 820,
+        title: "Aither Business Desk",
+        key: "business-desk",
+      });
+      return;
+    }
+    if (cmd === "shell.capture-markup" || cmd === "capture.markup") {
+      try { runCommand("capture.open"); } catch { /* ignore */ }
+      return;
+    }
+    if (cmd === "shell.voice-route" || cmd === "voice.route") {
+      const http = require("node:http");
+      const payload = JSON.stringify({ action: "toggle", source: "awdesk-overlay", platform: process.platform });
+      const req = http.request({
+        hostname: "127.0.0.1",
+        port: 8362,
+        path: "/sessions/voice-route",
+        method: "POST",
+        timeout: 2500,
+        headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) },
+      }, (res) => {
+        res.resume();
+        const ok = res.statusCode >= 200 && res.statusCode < 300;
+        showBubble(
+          ok ? "Voice routed via :8362 harness voice-router (Alt+V)." : `Voice router returned HTTP ${res.statusCode} — falling back to local Dictate.`,
+          4000,
+          { title: "Voice Router", source: "voice", persistent: false, autoSpeak: false, sounds: false },
+        );
+        if (!ok) { try { void openDictate("once"); } catch { /* ignore */ } }
+      });
+      req.on("error", () => {
+        try { void openDictate("once"); } catch { /* ignore */ }
+      });
+      req.on("timeout", () => { req.destroy(); try { void openDictate("once"); } catch { /* ignore */ } });
+      req.write(payload);
+      req.end();
+      return;
+    }
+    if (cmd === "shell.ops" || cmd === "shell.c2") { void openRight("ops"); return; }
     if (cmd === "shell.sidecar-close") { void closeRight(); return; }
     if (cmd === "shell.spirits") { void openRight("spirits"); return; }
     if (cmd === "shell.system") { void openRight("system"); return; }
+    if (cmd === "shell.swarm" || cmd === "app.swarm") {
+      openLocalMissionControl("/swarm", /swarm|127\.0\.0\.1:9446\/swarm/i, { width: 1320, height: 860, title: "AitherOS Swarm C2", key: "swarm" });
+      return;
+    }
+    if (cmd === "shell.awsh-sessions" || cmd === "shell.awsh-rc") {
+      const sub = cmd === "shell.awsh-rc" ? "rc" : "sessions live";
+      try {
+        if (process.platform === "win32") {
+          spawn("wt.exe", ["new-tab", "powershell.exe", "-NoExit", "-Command", `awsh ${sub}`], { detached: true, stdio: "ignore" }).unref();
+        } else {
+          spawn("foot", ["-e", "bash", "-lc", `awsh ${sub}; exec bash`], { detached: true, stdio: "ignore" }).unref();
+        }
+      } catch { /* ignore */ }
+      return;
+    }
+    if (cmd === "shell.fleet-checkin") {
+      try {
+        if (process.platform === "win32") {
+          const psScript = path.join(rootDir, "..", "..", "desktop", "windows", "aither-windows-fleet-checkin.ps1");
+          void runCmdAsync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psScript, "-Trigger", "manual"], 30000)
+            .then((out) => showBubble(String(out || "Fleet check-in completed.").trim(), 5000, { title: "Fleet Check-In", source: "c2-ops", persistent: false, autoSpeak: false, sounds: false }))
+            .catch(() => {});
+        } else {
+          const bin = path.join(homeDir, ".local", "bin", "awnix-fleet-checkin");
+          void runCmdAsync(bin, ["run", "--trigger", "manual"], 30000)
+            .then((out) => showBubble(String(out || "Fleet check-in completed.").trim().slice(-240), 5000, { title: "Fleet Check-In", source: "c2-ops", persistent: false, autoSpeak: false, sounds: false }))
+            .catch(() => {});
+        }
+      } catch { /* ignore */ }
+      return;
+    }
+    if (
+      cmd === "fusion.preset:sovereign" ||
+      cmd === "fusion.preset:balanced" ||
+      cmd === "fusion.preset:max" ||
+      cmd.startsWith("fusion.preset:")
+    ) {
+      const preset = cmd.slice("fusion.preset:".length).trim().toLowerCase();
+      if (["sovereign", "balanced", "max"].includes(preset)) {
+        const https = require("node:https");
+        const payload = JSON.stringify({ preset });
+        const req = https.request({
+          hostname: "127.0.0.1",
+          port: 8150,
+          path: "/v1/fusion/policy",
+          method: "PUT",
+          rejectUnauthorized: false,
+          headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) },
+        }, (res) => {
+          res.resume();
+          showBubble(`Fusion preset switched to ${preset.toUpperCase()}.`, 4000, { title: "Fusion C2", source: "c2-ops", persistent: false, autoSpeak: false, sounds: false });
+        });
+        req.on("error", () => {});
+        req.write(payload);
+        req.end();
+      }
+      return;
+    }
+    if (cmd === "shell.harness") { void openRight("harness"); return; }
+    if (cmd === "shell.awstack") { void openRight("harness"); return; }
     if (cmd === "shell.model-posture") {
       if (Menu && typeof Menu.buildFromTemplate === "function") {
         try {
@@ -2143,7 +2842,7 @@ function createEncasingShell({
             { label: "Pool Fast (DeepSeek max tok/s)", click: () => { try { runCommand("models.pool-fast"); } catch { /* ignore */ } } },
             { label: "Pool Lean (DeepSeek local + gemma4)", click: () => { try { runCommand("models.pool-lean"); } catch { /* ignore */ } } },
             { type: "separator" },
-            { label: "Workspace & Model Settings…", click: () => openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 }) },
+            { label: "Workspace & Model Settings…", click: () => openLocalMissionControl("/settings", /settings|127\.0\.0\.1:9446\/settings/i, { width: 1160, height: 800, title: "AitherOS Settings", key: "settings", standalone: true }) },
             { label: "Local GPU & System Telemetry", click: () => { void openRight("system"); } },
           ]);
           const popupWin = (topWin && !topWin.isDestroyed()) ? topWin : undefined;
@@ -2151,7 +2850,7 @@ function createEncasingShell({
           return;
         } catch { /* fallback to settings */ }
       }
-      openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 });
+      openLocalMissionControl("/settings", /settings|127\.0\.0\.1:9446\/settings/i, { width: 1160, height: 800, title: "AitherOS Settings", key: "settings", standalone: true });
       return;
     }
     if (cmd === "console.open") {
@@ -2159,9 +2858,19 @@ function createEncasingShell({
       cmd = "app.aitherone";
     }
     if (cmd === "browser.open") {
-      // Owner 2026-12-07: Electron AitherBrowser was retired in favor of Pure Chromium + awcopilot;
-      // prefer Chrome (not Edge!) pointed at the signed-in Living Desktop /os, or focus existing Chrome.
-      const osUrl = "https://app.aitherium.com/os";
+      // Native AitherBrowser inside AitherDesk first (Windows, Linux, macOS).
+      // Only fall back to external Chrome/Chromium/OS browser when explicitly disabled or unavailable.
+      const explicitUrl = (typeof arg === "string" && /^https?:\/\//i.test(arg.trim()))
+        ? arg.trim()
+        : (arg && typeof arg === "object" && typeof arg.url === "string" && /^https?:\/\//i.test(arg.url.trim())
+          ? arg.url.trim()
+          : "");
+      if (typeof openBrowser === "function") {
+        try {
+          if (openBrowser(explicitUrl || null)) return;
+        } catch { /* fall through to external fallback */ }
+      }
+      const osUrl = explicitUrl || "https://app.aitherium.com/os";
       const launchChromeOrExternal = (chromeExe) => {
         void mintExternalHandoffUrl(osUrl, { fetchImpl: handoffFetch || globalThis.fetch })
           .then((finalUrl) => {
@@ -2183,7 +2892,7 @@ function createEncasingShell({
           .catch(() => hyprAdapter.openBrowser(osUrl));
         return;
       }
-      if (process.platform === "win32") {
+      if (platform === "win32") {
         const chromePaths = [
           "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
           "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
@@ -2222,78 +2931,23 @@ function createEncasingShell({
       return;
     }
     if (cmd === "app.dreams" || cmd === "dreams.open") {
-      const launcher = loadUiLauncher("mission-control-desktop.cjs");
-      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:9446/dreams" : "https://app.aitherium.com/workspace/brain";
-      const opts = { width: 1420, height: 900, title: "Dreams · Daydream · Slumber · AitherSense", key: "dreams" };
-      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
-        launcher.ensureMissionControlUrl({ route: "/dreams", fallbackUrl }).then((url) => {
-          openNativeAppWindow(url || fallbackUrl, /dreams|127\.0\.0\.1:9446\/dreams/i, opts);
-        }).catch(() => {
-          openNativeAppWindow(fallbackUrl, /dreams|brain/i, opts);
-        });
-      } else {
-        openNativeAppWindow(fallbackUrl, /dreams|brain/i, opts);
-      }
+      openLocalMissionControl("/dreams", /dreams|127\.0\.0\.1:9446\/dreams/i, { width: 1420, height: 900, title: "Dreams · Daydream · Slumber · AitherSense", key: "dreams" });
       return;
     }
     if (cmd === "app.flamegraph") {
-      const launcher = loadUiLauncher("mission-control-desktop.cjs");
-      const fallbackUrl = "http://127.0.0.1:9446/brain#flame";
-      const opts = { width: 1420, height: 900, title: "Six Pillars · FlameGraph", key: "flamegraph" };
-      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
-        launcher.ensureMissionControlUrl({ route: "/brain#flame", fallbackUrl }).then((url) => {
-          openNativeAppWindow(url || fallbackUrl, /flame|brain|127\.0\.0\.1:9446/i, opts);
-        }).catch(() => {
-          openNativeAppWindow(fallbackUrl, /flame|brain/i, opts);
-        });
-      } else {
-        openNativeAppWindow(fallbackUrl, /flame|brain/i, opts);
-      }
+      openLocalMissionControl("/brain#flame", /flame|brain|127\.0\.0\.1:9446/i, { width: 1420, height: 900, title: "Six Pillars · FlameGraph", key: "flamegraph" });
       return;
     }
     if (cmd === "app.neurons") {
-      const launcher = loadUiLauncher("mission-control-desktop.cjs");
-      const fallbackUrl = "http://127.0.0.1:9446/brain#neurons";
-      const opts = { width: 1400, height: 900, title: "Six Pillars · Neurons", key: "neurons" };
-      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
-        launcher.ensureMissionControlUrl({ route: "/brain#neurons", fallbackUrl }).then((url) => {
-          openNativeAppWindow(url || fallbackUrl, /neurons|brain|127\.0\.0\.1:9446/i, opts);
-        }).catch(() => {
-          openNativeAppWindow(fallbackUrl, /neurons|brain/i, opts);
-        });
-      } else {
-        openNativeAppWindow(fallbackUrl, /neurons|brain/i, opts);
-      }
+      openLocalMissionControl("/brain#neurons", /neurons|brain|127\.0\.0\.1:9446/i, { width: 1400, height: 900, title: "Six Pillars · Neurons", key: "neurons" });
       return;
     }
     if (cmd === "app.tasks") {
-      const launcher = loadUiLauncher("mission-control-desktop.cjs");
-      const fallbackUrl = "http://127.0.0.1:9446/tasks";
-      const opts = { width: 1360, height: 880, title: "Mission Control · Tasks", key: "mc-tasks" };
-      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
-        launcher.ensureMissionControlUrl({ route: "/tasks", fallbackUrl }).then((url) => {
-          openNativeAppWindow(url || fallbackUrl, /tasks|127\.0\.0\.1:9446/i, opts);
-        }).catch(() => {
-          openNativeAppWindow(fallbackUrl, /tasks/i, opts);
-        });
-      } else {
-        openNativeAppWindow(fallbackUrl, /tasks/i, opts);
-      }
+      openLocalMissionControl("/tasks", /tasks|127\.0\.0\.1:9446/i, { width: 1360, height: 880, title: "Mission Control · Tasks", key: "mc-tasks" });
       return;
     }
     if (cmd === "app.calendar.web") {
-      const launcher = loadUiLauncher("mission-control-desktop.cjs");
-      const fallbackUrl = "http://127.0.0.1:9446/calendar";
-      const opts = { width: 1320, height: 860, title: "Mission Control · Calendar", key: "mc-calendar" };
-      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
-        launcher.ensureMissionControlUrl({ route: "/calendar", fallbackUrl }).then((url) => {
-          openNativeAppWindow(url || fallbackUrl, /calendar|127\.0\.0\.1:9446/i, opts);
-        }).catch(() => {
-          openNativeAppWindow(fallbackUrl, /calendar/i, opts);
-        });
-      } else {
-        openNativeAppWindow(fallbackUrl, /calendar/i, opts);
-      }
+      openLocalMissionControl("/calendar", /calendar|127\.0\.0\.1:9446/i, { width: 1320, height: 860, title: "Mission Control · Calendar", key: "mc-calendar" });
       return;
     }
     if (cmd === "brain.warm_kv" || cmd === "brain.compact" || cmd === "brain.prune_stale") {
@@ -2321,13 +2975,19 @@ function createEncasingShell({
       return;
     }
     if (cmd === "app.skills") {
-      openNativeAppWindow("https://app.aitherium.com/skills?embed=1&host=os", /skills/i, { width: 1360, height: 880, title: "AitherOS · Skills", key: "skills" });
+      openLocalMissionControl("/skills", /skills|127\.0\.0\.1:9446\/skills/i, { width: 1360, height: 880, title: "AitherOS · Skills", key: "skills" });
       return;
     }
-    if (cmd === "inbox.open" || cmd === "app.decisions") { openStandaloneApp("https://app.aitherium.com/decisions", /decisions|inbox.*aither/i, { width: 1120, height: 780 }); return; }
-    if (cmd === "settings.open" || cmd === "app.profile") { openStandaloneApp("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800 }); return; }
+    if (cmd === "inbox.open" || cmd === "app.decisions") {
+      openLocalMissionControl("/decisions", /decisions|inbox|127\.0\.0\.1:9446\/decisions/i, { width: 1120, height: 780, title: "AitherOS Decisions", key: "decisions", standalone: true });
+      return;
+    }
+    if (cmd === "settings.open" || cmd === "app.profile") {
+      openLocalMissionControl("/settings", /settings|127\.0\.0\.1:9446\/settings/i, { width: 1160, height: 800, title: "AitherOS Settings", key: "settings", standalone: true });
+      return;
+    }
     if (cmd === "shell.user-hub") {
-      openNativeAppWindow("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither|hub/i, { width: 1200, height: 820, title: "AitherOS · User Hub", key: "user-hub" });
+      openLocalMissionControl("/settings", /settings|hub|127\.0\.0\.1:9446\/settings/i, { width: 1200, height: 820, title: "AitherOS · User Hub", key: "user-hub" });
       return;
     }
     if (cmd === "app.awsettings" && process.platform === "win32") {
@@ -2351,71 +3011,54 @@ function createEncasingShell({
     }
     if (cmd === "terminal.open") {
       if (process.platform === "win32") {
-        try { spawn("wt.exe", [], { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
+        const cleanLabel = (v) =>
+          Array.from(String(v == null ? "" : v), (ch) => {
+            const code = ch.charCodeAt(0);
+            return code < 32 || code === 127 ? " " : ch;
+          }).join("").trim().slice(0, 80);
+        let wtArgs = ["-w", "0", "nt", "--title", "✦ awsh", "--suppressApplicationTitle"];
+        if (typeof arg === "string" && cleanLabel(arg)) {
+          const raw = cleanLabel(arg);
+          const tabTitle = raw.startsWith("✦") ? raw : `✦ ${raw}`;
+          wtArgs = ["-w", "0", "nt", "--title", tabTitle, "--suppressApplicationTitle", "powershell.exe"];
+        } else if (arg && typeof arg === "object") {
+          const title = cleanLabel(arg.title);
+          const sessionId = cleanLabel(arg.sessionId);
+          const harness = cleanLabel(arg.harness);
+          const agent = cleanLabel(arg.agent);
+          const cwd = typeof arg.cwd === "string" ? arg.cwd.trim() : "";
+          let tabTitle = "✦ awsh";
+          if (title) {
+            tabTitle = title.startsWith("✦") ? title : `✦ ${title}`;
+          } else if (sessionId) {
+            const prefix = [harness || "awsh", agent].filter(Boolean).join("/");
+            tabTitle = `✦ ${prefix} · ${sessionId.slice(0, 8)}`;
+          } else if (harness || agent) {
+            tabTitle = `✦ ${[harness || "awsh", agent].filter(Boolean).join(" · ")}`;
+          } else if (cwd) {
+            tabTitle = `✦ ${path.basename(cwd) || "awsh"}`;
+          }
+          wtArgs = ["-w", "0", "nt", "--title", tabTitle, "--suppressApplicationTitle", ...(cwd ? ["-d", cwd] : []), "powershell.exe"];
+        }
+        try { spawn("wt.exe", wtArgs, { detached: true, stdio: "ignore" }).unref(); return; } catch { /* fall through */ }
       } else if (hyprAdapter && typeof hyprAdapter.openTerminal === "function") {
         if (hyprAdapter.openTerminal()) return;
       }
     }
     if (cmd === "app.pillars" || cmd === "app.brain") {
-      const launcher = loadUiLauncher("mission-control-desktop.cjs");
-      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:9446/brain" : "https://app.aitherium.com/workspace/brain";
-      const opts = { width: 1380, height: 880, title: "Six Pillars Cognitive Spine", key: "pillars" };
-      if (launcher && typeof launcher.ensureMissionControlUrl === "function") {
-        launcher.ensureMissionControlUrl({ route: "/brain", fallbackUrl }).then((url) => {
-          openNativeAppWindow(url || fallbackUrl, /six pillars|127\.0\.0\.1:9446|brain/i, opts);
-        }).catch(() => {
-          openNativeAppWindow(fallbackUrl, /six pillars|brain/i, opts);
-        });
-      } else {
-        openNativeAppWindow(fallbackUrl, /six pillars|brain/i, opts);
-      }
+      openLocalMissionControl("/brain", /six pillars|127\.0\.0\.1:9446|brain/i, { width: 1380, height: 880, title: "Six Pillars Cognitive Spine", key: "pillars" });
       return;
     }
     if (cmd === "app.aitherone") {
-      const launcher = loadUiLauncher("aitherone-desktop.cjs");
-      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:8224/" : "https://one.aitherium.com/";
-      const opts = { width: 1440, height: 920 };
-      if (launcher && typeof launcher.ensureAitherOneUrl === "function") {
-        launcher.ensureAitherOneUrl().then((url) => {
-          openStandaloneApp(url || fallbackUrl, /aitherone|127\.0\.0\.1:8224|one\.aitherium\.com/i, opts);
-        }).catch(() => {
-          openStandaloneApp(fallbackUrl, /aitherone|one\.aitherium\.com/i, opts);
-        });
-      } else {
-        openStandaloneApp(fallbackUrl, /aitherone|one\.aitherium\.com/i, opts);
-      }
+      openLocalAitherOne(/aitherone|127\.0\.0\.1:8224/i, { width: 1440, height: 920, title: "AitherOne", key: "aitherone" });
       return;
     }
     if (cmd === "app.strata" || cmd === "files.open" || cmd === "strata.open") {
-      const launcher = loadUiLauncher("strata-desktop.cjs");
-      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:9445/" : "https://app.aitherium.com/workspace/storage";
-      const re = /strata|127\.0\.0\.1:9445|workspace\/storage/i;
-      const opts = { width: 1360, height: 880, title: "AitherStrata Files", key: "strata" };
-      if (launcher && typeof launcher.ensureStrataUrl === "function") {
-        launcher.ensureStrataUrl().then((url) => {
-          openStandaloneApp(url || fallbackUrl, re, opts);
-        }).catch(() => {
-          openStandaloneApp(fallbackUrl, re, opts);
-        });
-      } else {
-        openStandaloneApp(fallbackUrl, re, opts);
-      }
+      openLocalStrata(/strata|127\.0\.0\.1:9445/i, { width: 1360, height: 880, title: "AitherStrata Files", key: "strata" });
       return;
     }
     if (cmd === "app.nexus") {
-      const launcher = loadUiLauncher("nexus-desktop.cjs");
-      const fallbackUrl = platform === "linux" ? "http://127.0.0.1:8225/" : "https://app.aitherium.com/workspace/one?tab=knowledge";
-      const re = /nexus|127\.0\.0\.1:8225|tab=knowledge/i;
-      const opts = { width: 1380, height: 880 };
-      if (launcher && typeof launcher.ensureNexusUrl === "function") {
-        launcher.ensureNexusUrl().then((url) => {
-          openStandaloneApp(url || fallbackUrl, re, opts);
-        }).catch(() => {
-          openStandaloneApp(fallbackUrl, re, opts);
-        });
-      } else {
-        openStandaloneApp(fallbackUrl, re, opts);
-      }
+      openLocalNexus(/nexus|127\.0\.0\.1:8225/i, { width: 1380, height: 880, title: "AitherNexus", key: "nexus" });
       return;
     }
     if (cmd === "app.agy") {
@@ -2433,10 +3076,37 @@ function createEncasingShell({
       return;
     }
     if (cmd === "app.cmdctr") { toggleMissionControl(); return; }
+    if (cmd === "app.aither-beadspace" || cmd === "app.aether-beadspace") { toggleBeadspaceWindow(); return; }
     if (cmd === "app.cmdctr.close") { closeMissionControl(); return; }
-    if (cmd === "app.cmdctr.web") { openNativeAppWindow("https://app.aitherium.com/mission-control", /mission control|command center/i, { width: 1360, height: 880, title: "Mission Control", key: "cmdctr-web" }); return; }
-    if (cmd === "app.openaw") { openNativeAppWindow("https://openaw.org/", /openaw/i, { width: 1280, height: 840, title: "openAW", key: "openaw" }); return; }
-    if (cmd === "app.ctrlctr") { openNativeAppWindow("https://app.aitherium.com/workspace/settings", /settings.*aither|account.*aither/i, { width: 1160, height: 800, title: "AitherOS Settings", key: "settings" }); return; }
+    if (cmd === "app.cmdctr.web" || cmd === "app.ops") {
+      openLocalMissionControl("/ops", /mission control|ops|127\.0\.0\.1:9446\/ops/i, { width: 1360, height: 880, title: "Mission Control · Ops", key: "ops" });
+      return;
+    }
+    if (cmd === "app.openaw" || cmd.startsWith("app.openaw:")) {
+      let openawUrl = "https://www.openaw.org/";
+      try {
+        const homeDir = os.homedir();
+        const explicitSlug = cmd.startsWith("app.openaw:") ? cmd.slice("app.openaw:".length).trim().toLowerCase() : "";
+        const oawFile = path.join(homeDir, ".aither", "openaw.json");
+        const wsFile = path.join(homeDir, ".aither", "active-workspace.json");
+        const oawCfg = fs.existsSync(oawFile) ? JSON.parse(fs.readFileSync(oawFile, "utf8")) : {};
+        const wsCfg = fs.existsSync(wsFile) ? JSON.parse(fs.readFileSync(wsFile, "utf8")) : {};
+        const origin = String(oawCfg.origin || "https://www.openaw.org").replace(/\/+$/, "");
+        const tenantMap = (oawCfg.tenant_world_map && typeof oawCfg.tenant_world_map === "object") ? oawCfg.tenant_world_map : {};
+        const activeSlug = explicitSlug || (wsCfg.tenant_id && tenantMap[wsCfg.tenant_id]) || oawCfg.active_world || "";
+        if (/^https?:\/\//i.test(origin)) {
+          openawUrl = activeSlug && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(activeSlug)
+            ? `${origin}/#p=${encodeURIComponent(activeSlug)}`
+            : `${origin}/`;
+        }
+      } catch { /* fallback to default openaw.org */ }
+      openNativeAppWindow(openawUrl, /openaw/i, { width: 1280, height: 840, title: "openAW", key: "openaw" });
+      return;
+    }
+    if (cmd === "app.ctrlctr") {
+      openLocalMissionControl("/settings", /settings|127\.0\.0\.1:9446\/settings/i, { width: 1160, height: 800, title: "AitherOS Settings", key: "settings" });
+      return;
+    }
     if (cmd === "app.audio") { try { runCommand("audio.settings"); } catch { /* ignore */ } return; }
     if (cmd === "app.notes") { try { runCommand("note.new"); } catch { /* ignore */ } return; }
     if (cmd === "app.clip") { toggleLauncher(); return; }
@@ -2471,26 +3141,26 @@ function createEncasingShell({
     if (cmd === "app.mail") { openStandaloneApp("https://mail.aitherium.com/", /aithermail|mail\.aitherium/i, { width: 1260, height: 840 }); return; }
     if (cmd === "app.relay") { openStandaloneApp("https://relay.aitherium.com/", /aitherrelay|relay\.aitherium/i, { width: 1240, height: 820 }); return; }
     if (cmd === "app.artcraft" || cmd === "app.draw") {
-      openNativeAppWindow("https://app.aitherium.com/solo?app=image-studio", /artcraft|image studio/i, { width: 1380, height: 880, title: "ArtCraft · Image Studio", key: "artcraft" });
+      openLocalMissionControl("/studio?tab=craft", /artcraft|studio|127\.0\.0\.1:9446\/studio/i, { width: 1380, height: 880, title: "ArtCraft · Image Studio", key: "artcraft" });
       return;
     }
     if (cmd === "app.pulse") { toggleMissionControl("pulse"); return; }
     if (cmd === "app.pulse.web") { openNativeAppWindow("https://pulse.aitherium.com/", /fleet pulse|pulse\.aitherium/i, { width: 1320, height: 860, title: "Fleet Pulse", key: "pulse-web" }); return; }
     if (cmd === "app.darkmatters") { openNativeAppWindow("https://aitherium.com/?app=darkmatters", /dark.?matters/i, { width: 1400, height: 900, title: "Dark Matters", key: "darkmatters" }); return; }
-    if (cmd === "app.mediaforge") {
-      openNativeAppWindow("https://app.aitherium.com/studio?mode=media", /media|iris|studio/i, { width: 1380, height: 880, title: "Iris Media Studio", key: "mediaforge" });
+    if (cmd === "app.mediaforge" || cmd === "app.studio") {
+      openLocalMissionControl("/studio", /media|iris|studio|127\.0\.0\.1:9446\/studio/i, { width: 1380, height: 880, title: "Iris Media Studio", key: "mediaforge" });
       return;
     }
     if (cmd === "app.eusyra") {
-      openNativeAppWindow("https://app.aitherium.com/solo?app=eusyra", /eusyra/i, { width: 1360, height: 880, title: "Eusyra Studio", key: "eusyra" });
+      openLocalMissionControl("/studio?tab=eusyra", /eusyra|studio|127\.0\.0\.1:9446\/studio/i, { width: 1360, height: 880, title: "Eusyra Studio", key: "eusyra" });
       return;
     }
     if (cmd === "app.iris") {
-      openNativeAppWindow("https://app.aitherium.com/iris", /iris/i, { width: 1380, height: 880, title: "Iris Studio", key: "iris" });
+      openLocalMissionControl("/studio", /iris|studio|127\.0\.0\.1:9446\/studio/i, { width: 1380, height: 880, title: "Iris Studio", key: "iris" });
       return;
     }
     if (cmd === "app.fusion") {
-      openNativeAppWindow("https://app.aitherium.com/settings/fusion", /fusion|router/i, { width: 1320, height: 860, title: "Aither Fusion Center", key: "fusion" });
+      openLocalMissionControl("/fusion", /fusion|router|127\.0\.0\.1:9446\/fusion/i, { width: 1320, height: 860, title: "Aither Fusion Center", key: "fusion" });
       return;
     }
     if (cmd === "app.saga") { openStandaloneApp("https://saga.aitherium.com/?view=creative", /saga/i, { width: 1360, height: 880 }); return; }
@@ -2499,24 +3169,87 @@ function createEncasingShell({
       const target = String(arg.target || "").trim();
       if (!target) return;
       if (kind === "url") {
-        const u = target.startsWith("/") ? `https://app.aitherium.com${target}` : target;
-        openStandaloneApp(u, new RegExp(String(arg.title || "aither").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), { width: 1340, height: 870 });
+        if (target.startsWith("/")) {
+          openLocalMissionControl(target, new RegExp(String(arg.title || "aither").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), { width: 1340, height: 870, standalone: true });
+          return;
+        }
+        openStandaloneApp(target, new RegExp(String(arg.title || "aither").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), { width: 1340, height: 870 });
         return;
       }
       const t = target.toLowerCase();
       if (t === "darkmatters") { dispatchAction("app.darkmatters"); return; }
-      if (t === "mediaforge") { dispatchAction("app.mediaforge"); return; }
+      if (t === "mediaforge" || t === "studio" || t === "media-studio") { dispatchAction("app.mediaforge"); return; }
       if (t === "aitherone") { dispatchAction("app.aitherone"); return; }
-      if (t === "nexus") { dispatchAction("app.nexus"); return; }
+      if (t === "nexus" || t === "knowledge") { dispatchAction("app.nexus"); return; }
       if (t === "artcraft") { dispatchAction("app.artcraft"); return; }
       if (t === "saga") { dispatchAction("app.saga"); return; }
       if (t === "terminal") { dispatchAction("terminal.open"); return; }
-      if (t === "strata") { dispatchAction("files.open"); return; }
-      if (t === "swarm") { openStandaloneApp("https://app.aitherium.com/swarm", /swarm/i, { width: 1340, height: 860 }); return; }
-      openStandaloneApp(`https://aitherium.com/?app=${encodeURIComponent(t)}`, new RegExp(t, "i"), { width: 1320, height: 860 });
+      if (t === "strata" || t === "storage") { dispatchAction("files.open"); return; }
+      if (t === "swarm") { dispatchAction("shell.swarm"); return; }
+      if (t === "fusion" || t === "fusion-center") { dispatchAction("app.fusion"); return; }
+      if (t === "ops" || t === "ops-board") { dispatchAction("app.ops"); return; }
+      if (t === "brain") { dispatchAction("app.brain"); return; }
+      if (t === "dreams") { dispatchAction("app.dreams"); return; }
+      if (t === "decisions") { dispatchAction("app.decisions"); return; }
+      if (t === "chat" || t === "aither-chat") { dispatchAction("chat.open"); return; }
+      if (t === "skills") { dispatchAction("app.skills"); return; }
+      if (t === "settings") { dispatchAction("settings.open"); return; }
+      if (t === "gargtracker" || t === "certtracker") { dispatchAction("app.gargtracker"); return; }
+      if (t === "obsidian") { dispatchAction("app.obsidian"); return; }
+      if (t === "microsec") { dispatchAction("app.microsec"); return; }
+      if (t === "wallets" || t === "agent-wallets") { dispatchAction("app.wallets"); return; }
+      if (t === "aither-studio") { dispatchAction("app.aither-studio"); return; }
+      if (t === "aither-aac" || t === "aac") { dispatchAction("app.aither-aac"); return; }
+      if (t === "awxr-studio" || t === "awxr" || t === "360-studio") { dispatchAction("app.awxr-studio"); return; }
+      openLocalMissionControl(`/?app=${encodeURIComponent(t)}`, new RegExp(t, "i"), { width: 1320, height: 860, standalone: true });
       return;
     }
     if (cmd === "app.gargbot") { openGargbot(); return; }
+    if (cmd === "app.gargtracker" || cmd === "app.certtracker") { openStandaloneApp("http://127.0.0.1:8792/", /gargtracker|certtracker|resume forge/i, { width: 1320, height: 860, title: "GargTracker & Resume Forge" }); return; }
+    if (cmd === "app.microsec") {
+      openLocalMissionControl("/?view=security", /microsec|security|127\.0\.0\.1:9446/i, {
+        width: 1320,
+        height: 860,
+        title: "Aither MicroSec",
+        key: "microsec",
+        standalone: true,
+      });
+      return;
+    }
+    if (cmd === "app.wallets" || cmd === "app.agent-wallets") {
+      openNativeAppWindow("https://app.aitherium.com/admin/wallets", /wallet|agent.?wallet/i, {
+        width: 1320,
+        height: 860,
+        title: "Agent Wallets",
+        key: "wallets",
+      });
+      return;
+    }
+    if (cmd === "app.aither-studio") {
+      openNativeAppWindow("https://iris.aitherium.com/studio?mode=media", /aither.?studio|iris.*studio/i, {
+        width: 1380,
+        height: 880,
+        title: "Aither Studio (Iris × Eusyra)",
+        key: "aither-studio",
+      });
+      return;
+    }
+    if (cmd === "app.aither-aac" || cmd === "app.aac") {
+      openLocalAac("/");
+      return;
+    }
+    if (cmd === "app.awxr-studio" || cmd === "app.awxr") {
+      const xrPort = Number(process.env.AWNIX_XR_PORT || 9455) || 9455;
+      openStandaloneApp(`http://127.0.0.1:${xrPort}/?tab=array`, /awxr|127\.0\.0\.1:9455/i, {
+        width: 1380,
+        height: 880,
+        title: "AWXR 360° Studio",
+        key: "awxr-studio",
+        standalone: true,
+      });
+      return;
+    }
+    if (cmd === "app.obsidian") { openExternalUrl("obsidian://open?path=E%3A%5CAither-Media%5Cgarg-company-brain%5Cobsidian-vault"); return; }
     if (cmd === "app.music") { openStandaloneApp("https://music.youtube.com/", /youtube music/i, { width: 1180, height: 800 }); return; }
     if (cmd === "app.bluetooth" && process.platform === "win32") { openExternalUrl("ms-settings:bluetooth"); return; }
     if (cmd === "app.mesh" || cmd === "app.network") { toggleMeshWindow(); return; }
@@ -2677,8 +3410,26 @@ function createEncasingShell({
     ipcMain.handle("aither-shell:telemetry", () => telemetryReader());
     ipcMain.handle("aither-shell:volume", (_e, force) => readMasterVolume(Boolean(force)));
     ipcMain.handle("aither-shell:get-state", () => getState());
-    ipcMain.handle("aither-shell:set-layout", (_e, mode) => setLayout(mode));
-    ipcMain.handle("aither-shell:toggle-zen", () => toggleZen());
+    ipcMain.handle("aither-shell:set-layout", async (_e, mode) => {
+      const st = await setLayout(mode);
+      void syncCloudShellPrefs({ layout_mode: st.layout_mode });
+      return st;
+    });
+    ipcMain.handle("aither-shell:set-ui-shell", async (_e, shellId) => {
+      setUiShell(shellId, { pushCloud: false });
+      if (layoutMode === "zen") {
+        await setLayout("command");
+      }
+      const next = getState();
+      void syncCloudShellPrefs({ ui_shell: next.ui_shell, layout_mode: next.layout_mode });
+      return next;
+    });
+    ipcMain.handle("aither-shell:sync-shell-prefs", (_e, patch) => syncCloudShellPrefs(patch || null, { applyLayout: true }));
+    ipcMain.handle("aither-shell:toggle-zen", async () => {
+      const st = await toggleZen();
+      void syncCloudShellPrefs({ layout_mode: st.layout_mode });
+      return st;
+    });
     ipcMain.handle("aither-shell:toggle-left-overlay", () => toggleLeftOverlay());
     ipcMain.handle("aither-shell:set-left-overlay", (_e, enabled) => setLeftOverlay(Boolean(enabled)));
     ipcMain.handle("aither-shell:recording-state", () => {
@@ -2733,6 +3484,7 @@ function createEncasingShell({
       }
       await new Promise((r) => setTimeout(r, Math.max(220, steps * 165 + 140)));
       shellTelemetry.invalidateVirtualDesktops();
+      void pushWindowsToStrip(true);
       return getVirtualDesktopsCached(true);
     });
     ipcMain.handle("aither-shell:new-desktop", async () => {
@@ -2748,6 +3500,7 @@ function createEncasingShell({
       if (!sent) await sendWinCtrlD();
       await new Promise((r) => setTimeout(r, 260));
       shellTelemetry.invalidateVirtualDesktops();
+      void pushWindowsToStrip(true);
       return getVirtualDesktopsCached(true);
     });
     const getDetectedWorkspaceHint = async () => {
@@ -2767,7 +3520,7 @@ function createEncasingShell({
       return "";
     };
     const broadcastWorkspace = (ws) => {
-      for (const w of [topWin, leftWin, hotbarWin]) {
+      for (const w of [topWin, leftWin, hotbarWin, workspaceMenuWin]) {
         try { if (w && !w.isDestroyed()) w.webContents.send("aither-shell:workspace-changed", ws); } catch { /* ignore */ }
       }
     };
@@ -2864,18 +3617,51 @@ function createEncasingShell({
         });
       });
     });
+    const applyWorkspaceSideEffects = (ws) => {
+      const slug = String(ws?.activeSlug || ws?.active || "").toLowerCase();
+      const brand = String(ws?.activeBrand || "").toLowerCase();
+      const isGarg = slug === "garg" || slug === "gargbot" || slug.includes("garg") || brand.includes("garg");
+      if (isGarg) {
+        try { setTheme(WEAR_PALETTES.gargbot); } catch { /* ignore */ }
+        openGargbot();
+      } else {
+        hideGargbot();
+        try {
+          const curTheme = loadSavedTheme();
+          if (String(curTheme?.preset || curTheme?.id || "").toLowerCase() === "gargbot") {
+            setTheme(WEAR_PALETTES.aither);
+          }
+        } catch { /* ignore */ }
+      }
+    };
     ipcMain.handle("aither-shell:set-workspace", async (_e, nameOrId) => {
       const hint = await getDetectedWorkspaceHint();
       const ws = saveActiveWorkspace(nameOrId, { detectedHint: hint });
+      applyWorkspaceSideEffects(ws);
       broadcastWorkspace(ws);
+      void syncCloudShellPrefs({ workspace_slug: ws.activeSlug, workspace_name: ws.activeBrand || ws.active });
       return ws;
+    });
+    ipcMain.on("aither-shell:workspace-menu-close", () => closeWorkspaceMenu());
+    ipcMain.on("aither-shell:workspace-open-portal", (_e, url) => {
+      const target = String(url || "").trim() || "https://app.aitherium.com";
+      openStandaloneApp(target, /login|auth/i.test(target) ? /login|auth/i : null, {
+        width: /login|auth/i.test(target) ? 1120 : 1280,
+        height: /login|auth/i.test(target) ? 780 : 840,
+        title: /login|auth/i.test(target) ? "Sign In · Aitherium" : "Aitherium Workspace",
+      });
     });
     ipcMain.handle("aither-shell:workspace-menu", async () => {
       const hint = await getDetectedWorkspaceHint();
       const ws = loadAitherWorkspaces({ detectedHint: hint });
+      if (BrowserWindow && screen) {
+        toggleWorkspaceMenuWindow();
+        return ws;
+      }
       if (Menu && typeof Menu.buildFromTemplate === "function") {
         const portalUrl = ws.activeRecord?.portal_url || "https://app.aitherium.com";
         const isZen = layoutMode === "zen";
+        const curShell = normalizeUiShell(uiShell);
         const template = [
           { label: `Active Workspace: ${ws.activeBrand || ws.active}`, enabled: false },
           { label: "Open Workspace Portal…", click: () => openStandaloneApp(portalUrl, null, { width: 1280, height: 840, title: ws.activeBrand || ws.active }) },
@@ -2886,17 +3672,21 @@ function createEncasingShell({
             checked: item.slug === ws.activeSlug,
             click: () => {
               const updated = saveActiveWorkspace(item.name, { detectedHint: hint });
+              applyWorkspaceSideEffects(updated);
               broadcastWorkspace(updated);
+              void syncCloudShellPrefs({ workspace_slug: updated.activeSlug, workspace_name: updated.activeBrand || updated.active });
             },
           })),
           { type: "separator" },
-          { label: "Layout Mode", enabled: false },
-          { label: "✦ Zen Mode (Ctrl+Shift+A)", type: "radio", checked: isZen, click: () => void setLayout("zen") },
-          { label: "◫ Command Cockpit", type: "radio", checked: !isZen, click: () => void setLayout("command") },
+          { label: "Desktop Modes (awnix0 Parity)", enabled: false },
+          { label: "✿ HomeOS (Hearth)", type: "radio", checked: !isZen && curShell === "hearth", click: () => { setUiShell("hearth", { pushCloud: false }); if (layoutMode === "zen") void setLayout("command"); void syncCloudShellPrefs({ ui_shell: "hearth", layout_mode: "command" }); } },
+          { label: "◈ AitherOS (Workstation)", type: "radio", checked: !isZen && curShell === "aitheros", click: () => { setUiShell("aitheros", { pushCloud: false }); if (layoutMode === "zen") void setLayout("command"); void syncCloudShellPrefs({ ui_shell: "aitheros", layout_mode: "command" }); } },
+          { label: "▲ UprizeOS (Spatial 3D)", type: "radio", checked: !isZen && curShell === "uprizeos", click: () => { setUiShell("uprizeos", { pushCloud: false }); if (layoutMode === "zen") void setLayout("command"); void syncCloudShellPrefs({ ui_shell: "uprizeos", layout_mode: "command" }); } },
+          { label: "✦ Zen Mode (Ctrl+Shift+A)", type: "radio", checked: isZen, click: () => void setLayout("zen").then(() => syncCloudShellPrefs({ layout_mode: "zen" })) },
           { type: "separator" },
+          { label: "↻ Sync Workspace & Mode Across Fleet", click: () => void syncCloudShellPrefs(null, { applyLayout: true }) },
           { label: "Sign In / Switch Account…", click: () => openStandaloneApp("https://app.aitherium.com/login", /login|auth/i, { width: 1120, height: 780, title: "Sign In · Aitherium" }) },
           { label: "Workspace Settings…", click: () => dispatchAction("settings.open") },
-          { label: "awsettings (Local Config)…", click: () => dispatchAction("app.awsettings") },
         ];
         Menu.buildFromTemplate(template).popup();
       }
@@ -2930,6 +3720,125 @@ function createEncasingShell({
         return { ok: Boolean(tok), token: tok };
       } catch {
         return { ok: false, token: "" };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-health", async () => {
+      try {
+        return await harnessBridge.getHarnessHealth();
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-sessions", async () => {
+      try {
+        return await harnessBridge.listUnifiedSessions();
+      } catch (err) {
+        return { ok: false, sessions: [], error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-swarms", async () => {
+      try {
+        return await harnessBridge.listSwarms();
+      } catch (err) {
+        return { ok: false, swarms: [], error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-spawn", async (_e, opts = {}) => {
+      try {
+        const safeOpts = opts && typeof opts === "object" ? opts : {};
+        return await harnessBridge.spawnSession(safeOpts);
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-steer", async (_e, payload = {}) => {
+      try {
+        const p = payload && typeof payload === "object" ? payload : {};
+        const opts = {};
+        if (p.submit !== undefined) opts.submit = Boolean(p.submit);
+        if (p.daemon) opts.daemon = String(p.daemon);
+        return await harnessBridge.steerSession(p.sessionId, p.text, Object.keys(opts).length ? opts : undefined);
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-interrupt", async (_e, payload = {}) => {
+      try {
+        const isObj = Boolean(payload && typeof payload === "object");
+        const sid = typeof payload === "string" ? payload : (isObj ? payload.sessionId : "");
+        const opts = isObj && payload.daemon ? { daemon: String(payload.daemon) } : undefined;
+        return await harnessBridge.interruptSession(sid, opts);
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-events", async (_e, payload = {}) => {
+      try {
+        const p = payload && typeof payload === "object" ? payload : {};
+        const opts = { since: Number(p.since) || 0 };
+        if (p.daemon) opts.daemon = String(p.daemon);
+        return await harnessBridge.pollSessionEvents(String(p.sessionId || ""), opts);
+      } catch (err) {
+        return { ok: false, events: [], error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-tail", async (_e, payload = {}) => {
+      try {
+        const p = payload && typeof payload === "object" ? payload : {};
+        return harnessBridge.getSessionTail(String(p.transcriptPath || ""), { maxLines: Number(p.maxLines) || 60 });
+      } catch (err) {
+        return { ok: false, lines: [], error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:harness-dispatch", async (_e, payload = {}) => {
+      try {
+        const p = payload && typeof payload === "object" ? payload : {};
+        const { text = "", ...rest } = p;
+        return await harnessBridge.dispatchPrompt(String(text || ""), rest);
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:aw-stack-probe", async () => {
+      try {
+        return await awCli.probeAwStack();
+      } catch (err) {
+        return { ok: false, tools: [], error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:aw-verb", async (_e, payload = {}) => {
+      try {
+        const p = payload && typeof payload === "object" ? payload : {};
+        return await awCli.runAw(String(p.verb || ""), String(p.arg || ""));
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
+      }
+    });
+    ipcMain.handle("aither-shell:relay", async (_e, payload = {}) => {
+      try {
+        const p = payload && typeof payload === "object" ? payload : {};
+        const route = String(p.route || "").trim();
+        if (!route.startsWith("/business/relay/")) {
+          return { ok: false, error: "invalid relay route" };
+        }
+        const method = String(p.method || "GET").toUpperCase() === "POST" ? "POST" : "GET";
+        let tok = String(process.env.AITHER_HARNESS_TOKEN || "").trim();
+        if (!tok) {
+          try { tok = fs.readFileSync(path.join(homeDir, ".aither", "harness_token"), "utf8").trim(); } catch { /* ignore */ }
+        }
+        const headers = { "Content-Type": "application/json" };
+        if (tok) headers.Authorization = `Bearer ${tok}`;
+        const port = Number(process.env.AITHER_DESK_PORT) || 47931;
+        const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+          method,
+          headers,
+          body: method === "POST" && p.body !== undefined ? JSON.stringify(p.body) : undefined,
+          signal: AbortSignal.timeout(4500),
+        });
+        const text = await res.text();
+        try { return JSON.parse(text); } catch { return { ok: res.ok, status: res.status, raw: text.slice(0, 240) }; }
+      } catch (err) {
+        return { ok: false, error: String(err?.message || err) };
       }
     });
     ipcMain.handle("aither-shell:pulse", () => fetchJson("https://pulse.aitherium.com/status", 3500));
@@ -3601,9 +4510,11 @@ function createEncasingShell({
     const wa = disp.workArea || b;
     // When auto-hide is active, start Left Rail below the full-width Open-Window Strip so it never overlaps window pills
     const top = b.y + TOPBAR_HEIGHT + (autoHideLeft ? WINSTRIP_HEIGHT : 0);
-    // Stop cleanly above BOTH the Windows taskbar (workArea) AND the MMO Hotbar — never cover wing hotkey badges!
-    let bottom = Math.min(b.y + b.height, wa.y + wa.height) - HOTBAR_HEIGHT - 4;
-    if (hotbarWin && !hotbarWin.isDestroyed()) {
+    // Stop cleanly above BOTH the Windows taskbar (workArea) AND the MMO Hotbar without double-subtracting HOTBAR_HEIGHT.
+    const hasHotbar = Boolean(hotbarWin && !hotbarWin.isDestroyed());
+    let bottom = Math.min(b.y + b.height, wa.y + wa.height);
+    if (hasHotbar) {
+      bottom = Math.min(bottom, (wa.y + wa.height) - HOTBAR_HEIGHT - 4);
       try {
         const hb = hotbarWin.getBounds();
         if (hb && Number.isFinite(hb.y) && hb.y > top + 200) {
@@ -3820,15 +4731,47 @@ function createEncasingShell({
     try { void wc.executeJavaScript(js, true).catch(() => {}); } catch { /* ignore */ }
   }
 
+  async function syncAitherCookiesToDefaultSession() {
+    try {
+      const sesApi = electron?.session;
+      if (!sesApi || typeof sesApi.fromPartition !== "function" || !sesApi.defaultSession) return;
+      const src = sesApi.fromPartition("persist:living-desktop");
+      const dst = sesApi.defaultSession;
+      if (!src?.cookies || !dst?.cookies) return;
+      const cookies = await src.cookies.get({ domain: "aitherium.com" });
+      for (const c of cookies || []) {
+        if (!c || !c.name || !c.domain) continue;
+        const host = String(c.domain).replace(/^\./, "");
+        const url = `https://${host}${c.path || "/"}`;
+        try {
+          await dst.cookies.set({
+            url,
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path || "/",
+            secure: true,
+            httpOnly: Boolean(c.httpOnly),
+            sameSite: "no_restriction",
+            expirationDate: c.expirationDate,
+          });
+        } catch { /* ignore individual cookie errors */ }
+      }
+    } catch { /* best-effort */ }
+  }
+
   async function openRight(tab = "connect", opts = {}) {
     if (linuxDelegate("awnix-shell-mode", [tab === "connect" ? "copilot" : tab])) return;
-    const focusTab = opts && opts.focusTab ? String(opts.focusTab) : (tab === "chat" ? "chat" : "");
+    const focusTab = opts && opts.focusTab ? String(opts.focusTab) : (tab === "chat" ? "chat" : (tab === "ops" ? "c2 ops" : ""));
     const prefill = opts && opts.prefill ? String(opts.prefill) : "";
-    const useRealCopilot = (tab === "connect" || tab === "chat");
+    const useRealCopilot = (tab === "connect" || tab === "chat" || tab === "ops");
     const extId = useRealCopilot
       ? (typeof resolveAwcopilotExtId === "function" ? String(await resolveAwcopilotExtId() || "") : await ensureAwcopilotExtension())
       : "";
     const desiredMode = (useRealCopilot && extId) ? "copilot" : "fallback";
+    if (desiredMode === "copilot") {
+      await syncAitherCookiesToDefaultSession();
+    }
     const deliverFallbackTab = () => {
       if (!rightWin || rightWin.isDestroyed()) return;
       try { rightWin.webContents.send("aither-shell:tab", tab); } catch { /* ignore */ }
@@ -4108,18 +5051,15 @@ function createEncasingShell({
     } catch { /* ignore */ }
   }
 
-  async function openShellImpl({ withRight = false } = {}) {
+  async function openShellImpl({ withRight = false, withHotbar = false, withWinStrip = false } = {}) {
     if (linuxDelegate("awnix-shell-mode", ["on"])) { active = true; layoutMode = "command"; pinPaused = false; notifyState(); return getState(); }
     active = true;
     layoutMode = "command";
     pinPaused = false;
     preZenShellState = null;
-    // Exact 1:1 awnix0 4-layer order:
-    //   1. Top Status Bar (0, 0, fullW, 30)
-    //   2. Bottom 2D MMO Hotbar (0, bottom-60, fullW, 60)
-    //   3. Left Rail (0, 30, 236, remainingH)
-    //   4. Top Open-Window Strip (236, 30, fullW-236, 30)
-    // Auto-hide Windows taskbar while AitherOS shell is active (hotbar tracks it cleanly if hovered up)
+    // Taskbar / bottom hotbar / open-window strip are optional and OFF by default across
+    // all OSes (Super+Space Launcher & Alt+Space Radial drive navigation). Only open
+    // hotbar or winStrip when explicitly requested or opted into.
     if (appBar.isSupported()) {
       try { await appBar.setTaskbarAutoHide(true); } catch { /* ignore */ }
     } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
@@ -4127,11 +5067,15 @@ function createEncasingShell({
     }
     await openTopBar();
     await new Promise((r) => setTimeout(r, 70));
-    await openHotbar({ dockBottom: true });
-    await new Promise((r) => setTimeout(r, 70));
+    if (withHotbar) {
+      await openHotbar({ dockBottom: true });
+      await new Promise((r) => setTimeout(r, 70));
+    }
     await openLeft({ reserveBottom: 0 });
     await new Promise((r) => setTimeout(r, 70));
-    await openWinStrip();
+    if (withWinStrip) {
+      await openWinStrip();
+    }
     if (withRight) await openRight("connect");
     if (appBar.isSupported()) {
       await new Promise((r) => setTimeout(r, 150));
@@ -4208,8 +5152,8 @@ function createEncasingShell({
       );
       preZenShellState = {
         hadLeft: anySideOrBottom ? Boolean(leftWin && !leftWin.isDestroyed()) : true,
-        hadHotbar: anySideOrBottom ? Boolean(hotbarWin && !hotbarWin.isDestroyed()) : true,
-        hadWinStrip: anySideOrBottom ? Boolean(winStripWin && !winStripWin.isDestroyed()) : true,
+        hadHotbar: Boolean(hotbarWin && !hotbarWin.isDestroyed()),
+        hadWinStrip: Boolean(winStripWin && !winStripWin.isDestroyed()),
         hadRight: Boolean(rightWin && !rightWin.isDestroyed()),
         rightTab: "connect",
         autoHideLeft: Boolean(autoHideLeft),
@@ -4253,6 +5197,16 @@ function createEncasingShell({
     if (appBar.isSupported()) {
       try { await appBar.setTaskbarAutoHide(false); } catch { /* ignore */ }
       try { await appBar.refitWindows?.(); } catch { /* ignore */ }
+      // Windows Explorer updates SPI_GETWORKAREA asynchronously after ABM_REMOVE + taskbar unhide;
+      // schedule follow-up refits so maximized windows expand cleanly full-bleed.
+      for (const delayMs of [120, 380]) {
+        const zenRefitTimer = setTimeout(() => {
+          if (layoutMode === "zen" && appBar.isSupported()) {
+            void appBar.refitWindows?.().catch(() => {});
+          }
+        }, delayMs);
+        if (zenRefitTimer.unref) zenRefitTimer.unref();
+      }
     } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
       await syncHyprShellMargins();
     }
@@ -4282,24 +5236,34 @@ function createEncasingShell({
     const wantWinStrip = savedPre ? savedPre.hadWinStrip !== false : true;
     const wantRight = Boolean(savedPre && savedPre.hadRight);
 
-    if (appBar.isSupported()) {
-      try { await appBar.setTaskbarAutoHide(wantHotbar); } catch { /* ignore */ }
-    } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
-      try { await hyprAdapter.syncHyprWindowRules?.(); } catch { /* ignore */ }
+    try {
+      if (appBar.isSupported()) {
+        try { await appBar.setTaskbarAutoHide(wantHotbar); } catch { /* ignore */ }
+      } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
+        try { await hyprAdapter.syncHyprWindowRules?.(); } catch { /* ignore */ }
+      }
+
+      await openTopBar();
+      if (wantHotbar) await openHotbar({ dockBottom: true });
+      if (wantLeft) await openLeft({ reserveBottom: 0 });
+      if (wantWinStrip) await openWinStrip();
+      if (wantRight) await openRight(savedPre?.rightTab || "connect");
+      if (wantLeft && autoHideLeft) await setAutoHideLeft(true);
+      if (wantRight && autoHideRight) await setAutoHideRight(true);
+    } finally {
+      preZenShellState = null;
+      pinPaused = false;
     }
-
-    await openTopBar();
-    if (wantHotbar) await openHotbar({ dockBottom: true });
-    if (wantLeft) await openLeft({ reserveBottom: 0 });
-    if (wantWinStrip) await openWinStrip();
-    if (wantRight) await openRight(savedPre?.rightTab || "connect");
-    if (wantLeft && autoHideLeft) await setAutoHideLeft(true);
-    if (wantRight && autoHideRight) await setAutoHideRight(true);
-
-    preZenShellState = null;
-    pinPaused = false;
     if (appBar.isSupported()) {
       try { await appBar.refitWindows?.(); } catch { /* ignore */ }
+      for (const delayMs of [150, 420]) {
+        const cmdRefitTimer = setTimeout(() => {
+          if (layoutMode === "command" && active && appBar.isSupported()) {
+            void appBar.refitWindows?.().catch(() => {});
+          }
+        }, delayMs);
+        if (cmdRefitTimer.unref) cmdRefitTimer.unref();
+      }
       schedulePinSettle();
     } else if (hyprAdapter && isUnifiedLinuxShellEnabled()) {
       await syncHyprShellMargins();
@@ -4553,8 +5517,13 @@ function createEncasingShell({
       autoHideLeft = Boolean(saved.autoHideLeft);
       leftOverlay = Boolean(saved.leftOverlay);
       autoHideRight = Boolean(saved.autoHideRight);
+      const diskDesk = readJsonObjSafe(path.join(homeDir, ".config", "awnix", "desktop.json")) || {};
+      uiShell = normalizeUiShell(saved.ui_shell || saved.uiShell || diskDesk.ui_shell);
       const savedLayout = normalizeLayoutMode(saved.layout_mode || saved.layoutMode) || "command";
       const shouldOpenShell = hasSavedFile ? Boolean(saved.active) : unifiedLinux;
+      if (process.env.AITHER_TEST_OFFLINE !== "1" && !process.env.NODE_TEST_CONTEXT) {
+        setTimeout(() => { void syncCloudShellPrefs(null, { applyLayout: true }); }, 2500).unref?.();
+      }
       if (savedLayout === "zen" && shouldOpenShell) {
         preZenShellState = (saved.preZen && typeof saved.preZen === "object") ? saved.preZen : null;
         await enterZenModeImpl();
@@ -4563,7 +5532,11 @@ function createEncasingShell({
       layoutMode = "command";
       pinPaused = false;
       if (shouldOpenShell) {
-        await openShellImpl({ withRight: Boolean(saved.rightOpen) });
+        await openShellImpl({
+          withRight: Boolean(saved.rightOpen),
+          withHotbar: Boolean(saved.hotbarOpen),
+          withWinStrip: Boolean(saved.winStripOpen),
+        });
         if (autoHideLeft) await setAutoHideLeft(true);
         if (autoHideRight && saved.rightOpen) await setAutoHideRight(true);
       } else if (saved.hotbarOpen) {
@@ -4870,6 +5843,7 @@ function createEncasingShell({
     if (linuxDelegate("awnix-touch-keys", ["full"])) return;
     wireIpc();
     closeMissionControl();
+    closeWorkspaceMenu();
     for (const entry of Array.from(appWindows.values())) {
       try { if (entry?.win && !entry.win.isDestroyed()) entry.win.close(); } catch { /* ignore */ }
     }
@@ -5278,6 +6252,43 @@ function createEncasingShell({
     calendarWin.on("closed", () => { calendarWin = null; });
   }
 
+  let workspaceMenuWin = null;
+  function closeWorkspaceMenu() {
+    if (workspaceMenuWin && !workspaceMenuWin.isDestroyed()) {
+      try { workspaceMenuWin.close(); } catch { /* ignore */ }
+    }
+    workspaceMenuWin = null;
+  }
+  function toggleWorkspaceMenuWindow() {
+    if (!BrowserWindow || !screen) return;
+    if (workspaceMenuWin && !workspaceMenuWin.isDestroyed()) {
+      closeWorkspaceMenu();
+      return;
+    }
+    const disp = screen.getPrimaryDisplay();
+    const b = disp.bounds;
+    const wa = disp.workArea || b;
+    const w = Math.min(344, Math.max(260, wa.width - 16));
+    const h = Math.min(548, Math.max(320, wa.height - TOPBAR_HEIGHT - 16));
+    const x = b.x + 6;
+    const y = b.y + TOPBAR_HEIGHT + 4;
+    workspaceMenuWin = new BrowserWindow({
+      x, y, width: w, height: h,
+      frame: false, transparent: true, resizable: false, movable: false,
+      skipTaskbar: true, alwaysOnTop: true, hasShadow: false, focusable: true,
+      title: "Aitherium Workspace Switcher", backgroundColor: "#00000000",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true, nodeIntegration: false,
+      },
+    });
+    workspaceMenuWin.setAlwaysOnTop(true, "screen-saver");
+    workspaceMenuWin.loadFile(resolveAwkitSurface("encasing-shell-workspace-menu.html"));
+    workspaceMenuWin.once("ready-to-show", () => { try { workspaceMenuWin?.show(); workspaceMenuWin?.focus(); } catch { /* ignore */ } });
+    workspaceMenuWin.on("blur", () => { setTimeout(() => closeWorkspaceMenu(), 120); });
+    workspaceMenuWin.on("closed", () => { workspaceMenuWin = null; });
+  }
+
   let meshWin = null;
   function toggleMeshWindow() {
     if (!BrowserWindow || !screen) return;
@@ -5303,6 +6314,48 @@ function createEncasingShell({
     });
     meshWin.loadFile(resolveAwkitSurface("encasing-shell-mesh.html"));
     meshWin.on("closed", () => { meshWin = null; });
+  }
+
+  let beadspaceWin = null;
+  function toggleBeadspaceWindow() {
+    if (!BrowserWindow || !screen) return;
+    if (beadspaceWin && !beadspaceWin.isDestroyed()) {
+      if (beadspaceWin.isVisible()) { beadspaceWin.hide(); return; }
+      if (beadspaceWin.isMinimized()) beadspaceWin.restore();
+      beadspaceWin.show();
+      beadspaceWin.focus();
+      return;
+    }
+    const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const wa = disp.workArea || disp.bounds || { x: 0, y: 0, width: 1600, height: 960 };
+    const w = Math.min(1440, Math.max(1020, Math.round(wa.width * 0.82)));
+    const h = Math.min(900, Math.max(680, Math.round(wa.height * 0.84)));
+    beadspaceWin = new BrowserWindow({
+      x: Math.round(wa.x + (wa.width - w) / 2),
+      y: Math.round(wa.y + (wa.height - h) / 2),
+      width: w, height: h,
+      minWidth: 860, minHeight: 560,
+      show: false,
+      frame: true,
+      autoHideMenuBar: true,
+      resizable: true,
+      movable: true,
+      skipTaskbar: false,
+      title: "AitherOS × BeadSpace",
+      backgroundColor: "#07080B",
+      webPreferences: {
+        preload: path.join(__dirname, "encasing-shell-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    const aitherSurface = resolveAwkitSurface("aither-beadspace.html");
+    const beadspaceSurface = fs.existsSync(aitherSurface) ? aitherSurface : resolveAwkitSurface("aether-beadspace.html");
+    beadspaceWin.loadFile(beadspaceSurface);
+    beadspaceWin.once("ready-to-show", () => {
+      try { beadspaceWin?.show(); beadspaceWin?.focus(); } catch { /* ignore */ }
+    });
+    beadspaceWin.on("closed", () => { beadspaceWin = null; });
   }
 
   function closeStratagem() {
@@ -5520,6 +6573,7 @@ function createEncasingShell({
     closeBubble();
     closeCalendar();
     stopReadAloud();
+    stopStayAwake({ silent: true });
     stopThemeWatcher();
     clearPinTimers();
     if (hoverTimer) { clearInterval(hoverTimer); hoverTimer = null; }
@@ -5529,6 +6583,7 @@ function createEncasingShell({
       stratagemWin = null;
     }
     closeMissionControl();
+    closeWorkspaceMenu();
     for (const entry of Array.from(appWindows.values())) {
       try { if (entry?.win && !entry.win.isDestroyed()) entry.win.close(); } catch { /* ignore */ }
     }
@@ -5546,6 +6601,16 @@ function createEncasingShell({
     startThemeWatcher();
   }
 
+  async function pushWindowsToStrip(force = false) {
+    if (!winStripWin || winStripWin.isDestroyed()) return;
+    try {
+      const wins = await listWindowsCached({ force });
+      if (winStripWin && !winStripWin.isDestroyed()) {
+        winStripWin.webContents.send("aither-shell:windows-changed", wins);
+      }
+    } catch { /* ignore */ }
+  }
+
   function notifyVirtualDesktopsChanged() {
     shellTelemetry.invalidateVirtualDesktops();
     const reader = hyprAdapter && typeof hyprAdapter.readVirtualDesktops === "function"
@@ -5557,6 +6622,7 @@ function createEncasingShell({
           try { topWin.webContents.send("aither-shell:virtual-desktops-changed", vd); } catch { /* ignore */ }
         }
       }).catch(() => {});
+      void pushWindowsToStrip(true);
     }, 180);
     if (vdTimer.unref) vdTimer.unref();
   }
@@ -5567,6 +6633,8 @@ function createEncasingShell({
     toggleShell,
     setLayout,
     toggleZen,
+    setUiShell,
+    syncCloudShellPrefs,
     dispatchAction,
     restoreSavedState,
     getState,
@@ -5611,6 +6679,8 @@ function createEncasingShell({
     toggleCalendar,
     closeCalendar,
     playSynthWav,
+    toggleStayAwake,
+    isStayAwakeActive,
     shutdown,
     getTheme: loadSavedTheme,
     setTheme,
