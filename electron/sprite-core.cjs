@@ -154,8 +154,10 @@ function teachPayload({ arg = null, selection = "", clipboard = "", lastCaption 
   return { kind: "fact", title: cleanText(title, TITLE_MAX) || "A note", content, source };
 }
 
+const { controlPlaneUrl } = require("./genesis-url.cjs");
+
 function controlPlane(env = process.env) {
-  return String(env.AITHER_PORTAL_URL || env.AITHER_ELYSIUM_URL || CONTROL_PLANE).replace(/\/+$/, "");
+  return controlPlaneUrl(env);
 }
 
 /**

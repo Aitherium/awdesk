@@ -1,0 +1,16 @@
+{
+  "version": "1.0.0",
+  "layers": {
+    "shell": {
+      "canonical_electron_entry": "apps/desk/electron/main.cjs",
+      "primary_bridge_port": 47931
+    },
+    "runtime": {
+      "awsh_port": 8362
+    }
+  },
+  "native_desktop_hosts": [
+    "desk",
+    "awnix"
+  ]
+}

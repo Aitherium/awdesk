@@ -28,7 +28,13 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const WORKFLOW_DIR = path.join(__dirname, "..", "..", "..", ".github", "workflows");
+function resolveWorkflowDir() {
+  const local = path.join(__dirname, "..", ".github", "workflows");
+  if (fs.existsSync(local)) return local;
+  return path.join(__dirname, "..", "..", "..", ".github", "workflows");
+}
+
+const WORKFLOW_DIR = resolveWorkflowDir();
 const WORKFLOW_FILES = fs.existsSync(WORKFLOW_DIR)
   ? fs.readdirSync(WORKFLOW_DIR).filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
   : [];
