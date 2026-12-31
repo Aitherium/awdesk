@@ -82,7 +82,7 @@ test("browser-context-push supports https:// URLs without throwing ERR_INVALID_P
   // Using an unroutable loopback TLS port verifies node:https was chosen rather than
   // failing synchronously with ERR_INVALID_PROTOCOL from node:http.
   const res = await browserContextPush.postPush(
-    { url: "https://example.test/" },
+    { url: "https://example.com/" },
     { url: "https://127.0.0.1:1/api/bridge/genesis/browser/agent-context/push", token: "tok", mirrorHarness: false },
   );
   assert.equal(res.ok, false);
@@ -102,7 +102,7 @@ test("voice-chat.py resolves canonical Genesis URL, rejects MCP hosts, and defau
       "  'default_genesis': mod.resolve_genesis_url({}),",
       "  'mcp_blocked': mod.resolve_genesis_url({'AITHER_API_URL': 'https://mcp.aitherium.com'}),",
       "  'local_mcp_blocked': mod.resolve_genesis_url({'AITHER_GENESIS_URL': 'http://127.0.0.1:8182'}),",
-      "  'direct': mod.resolve_genesis_url({'AITHER_GENESIS_URL': 'https://gen.test/'}),",
+      "  'direct': mod.resolve_genesis_url({'AITHER_GENESIS_URL': 'https://genesis.example.com/'}),",
       "  'default_events': mod.resolve_persona_events_url({}),",
       "  'bridge_override': mod.resolve_persona_events_url({'AWDESK_BRIDGE_URL': 'http://127.0.0.1:47951/'}),",
       "}))",
@@ -117,7 +117,7 @@ test("voice-chat.py resolves canonical Genesis URL, rejects MCP hosts, and defau
   assert.equal(out.default_genesis, "https://api.aitherium.com/api/genesis");
   assert.equal(out.mcp_blocked, "https://api.aitherium.com/api/genesis");
   assert.equal(out.local_mcp_blocked, "https://api.aitherium.com/api/genesis");
-  assert.equal(out.direct, "https://gen.test");
+  assert.equal(out.direct, "https://genesis.example.com");
   assert.equal(out.default_events, "http://127.0.0.1:47931/events");
   assert.equal(out.bridge_override, "http://127.0.0.1:47951/events");
 });
