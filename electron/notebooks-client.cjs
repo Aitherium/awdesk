@@ -22,7 +22,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const CONTROL_PLANE = "https://api.aitherium.com";
 const VIEW_URL = "https://aitherium.com/workspace/one?tab=notebooks&id=";
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 
@@ -52,8 +51,10 @@ function briefsDir(env = process.env) {
   return env.AITHER_BRIEFS_DIR || path.join(aitherDir(env), "briefs");
 }
 
+const { controlPlaneUrl } = require("./genesis-url.cjs");
+
 function controlPlane(env = process.env) {
-  return String(env.AITHER_PORTAL_URL || env.AITHER_ELYSIUM_URL || CONTROL_PLANE).replace(/\/+$/, "");
+  return controlPlaneUrl(env);
 }
 
 const SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;

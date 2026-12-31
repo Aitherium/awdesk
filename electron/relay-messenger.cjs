@@ -15,6 +15,7 @@ const http = require("node:http");
 const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
+const { genesisApiBase, namesMcpGateway } = require("./genesis-url.cjs");
 
 const DEFAULT_RELAY_URL = "https://relay.aitherium.com/api/relay/v1";
 const AIM_STATUSES = Object.freeze(["online", "away", "busy"]);
@@ -520,15 +521,21 @@ async function replyForumThread(threadId, content, opts = {}) {
   };
 }
 
+function resolveGenesisUrl(opts = {}, env = process.env) {
+  const explicit = String(opts.genesisUrl || "").trim();
+  if (explicit && !namesMcpGateway(explicit, env)) {
+    return explicit.replace(/\/+$/, "");
+  }
+  return genesisApiBase(env);
+}
+
 async function sendAitherChat({ prompt, history = [], model = "" } = {}, opts = {}) {
   const text = String(prompt || "").trim();
   if (!text) throw new Error("prompt cannot be empty");
   const nick = resolveRelayNick(opts);
   const headers = relayHeaders(opts);
 
-  const genesisBase = String(opts.genesisUrl || process.env.AITHER_GENESIS_URL || "http://127.0.0.1:8182")
-    .trim()
-    .replace(/\/+$/, "");
+  const genesisBase = resolveGenesisUrl(opts);
   const res1 = await httpJson("POST", `${genesisBase}/v1/chat`, {
     headers,
     body: { message: text, nick, history: Array.isArray(history) ? history : [] },
@@ -577,6 +584,7 @@ module.exports = {
   normalizeChannel,
   readForumThread,
   replyForumThread,
+  resolveGenesisUrl,
   resolveRelayNick,
   resolveRelayToken,
   resolveRelayUrl,

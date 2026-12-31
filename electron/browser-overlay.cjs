@@ -60,7 +60,7 @@ const LIVING_OS_OPS = Object.freeze({
 });
 const OS_ORIGIN = "https://aitherium.com";
 const TOKEN_COOKIE = "aither_auth_token";
-const TOKEN_URLS = Object.freeze(["https://aitherium.com", "https://app.aitherium.com", "https://portal.aitherium.com"]);
+const TOKEN_URLS = Object.freeze(["https://aitherium.com", "https://app.aitherium.com", "https://api.aitherium.com"]);
 /** The launcher publishes the adk daemon's port here (Windows reserved ranges move it). */
 const LAUNCHER_CONNECT_URL = "http://127.0.0.1:8899/connect.json";
 const ADK_FALLBACK = "http://127.0.0.1:9001";

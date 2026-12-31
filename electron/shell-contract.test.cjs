@@ -6,8 +6,11 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 
+const DESK_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
-const CONTRACT_PATH = path.join(REPO_ROOT, "packages", "shell-contract", "shell-contract.json");
+const MONOREPO_CONTRACT_PATH = path.join(REPO_ROOT, "packages", "shell-contract", "shell-contract.json");
+const VENDORED_CONTRACT_PATH = path.join(DESK_ROOT, "vendor", "shell-contract.json");
+const CONTRACT_PATH = fs.existsSync(MONOREPO_CONTRACT_PATH) ? MONOREPO_CONTRACT_PATH : VENDORED_CONTRACT_PATH;
 const { createBridgeServer } = require("./bridge-server.cjs");
 
 function requestServer(address, { path: reqPath, method = "GET", headers = {}, body = null }) {
@@ -32,8 +35,8 @@ test("shell-contract.json is valid and aligns main.cjs, living-desktop-window.cj
   assert.deepEqual(contract.native_desktop_hosts, ["desk", "awnix"]);
 
   // Duplicate unified fork must stay retired (single canonical Electron entrypoint)
-  assert.equal(fs.existsSync(path.join(REPO_ROOT, "apps/desk/electron/unified/unified-main.cjs")), false);
-  assert.equal(fs.existsSync(path.join(REPO_ROOT, "apps/desk/src/unified/UnifiedApp.tsx")), false);
+  assert.equal(fs.existsSync(path.join(DESK_ROOT, "electron", "unified", "unified-main.cjs")), false);
+  assert.equal(fs.existsSync(path.join(DESK_ROOT, "src", "unified", "UnifiedApp.tsx")), false);
 
   // living-desktop-window.cjs must NOT force legacy ?shell=aither-desktop (which booted broken /desktop Terminal)
   const ldSrc = fs.readFileSync(path.join(__dirname, "living-desktop-window.cjs"), "utf8");
