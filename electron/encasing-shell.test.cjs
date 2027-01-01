@@ -756,6 +756,74 @@ test("aither-shell:mc-snapshot works without injected readTelemetry and snoozedC
   }
 });
 
+test("showBubble adapts initial width/height to long content and bubble.resize clamps cleanly to workArea", async () => {
+  const { EventEmitter } = require("node:events");
+  const tmpState = path.join(os.tmpdir(), `encasing-bubble-adapt-${process.pid}-${Date.now()}.json`);
+  const created = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.bounds = { x: opts.x || 0, y: opts.y || 0, width: opts.width || 420, height: opts.height || 270 };
+      this.destroyed = false;
+      this.webContents = {
+        once: (ev, fn) => { if (ev === "did-finish-load") fn(); },
+        send: () => {},
+      };
+      created.push(this);
+    }
+    setAlwaysOnTop() {}
+    loadFile() {}
+    showInactive() {}
+    getBounds() { return { ...this.bounds }; }
+    setBounds(b) { this.bounds = { ...this.bounds, ...b }; }
+    isDestroyed() { return this.destroyed; }
+    close() { this.destroyed = true; this.emit("closed"); }
+  }
+  const fakeScreen = {
+    getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+    getDisplayMatching: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+  };
+  const fakeIpc = { on: () => {}, handle: () => {}, removeHandler: () => {}, removeAllListeners: () => {} };
+  const sh = createEncasingShell({
+    platform: "win32",
+    electron: {
+      BrowserWindow: FakeBrowserWindow,
+      screen: fakeScreen,
+      ipcMain: fakeIpc,
+      shell: { openExternal() {} },
+    },
+    statePath: tmpState,
+  });
+  try {
+    const longMsg = "No connection could be made because the target machine actively refused it; container aitheros-discordrelaybridge: not running; every unit that ran before runs again: 3 missing: aither-aither-directory.service, aither-retrieval.service, aither-workflowhub.service. The memory cap was already reverted and WSL restarted twice. Failing checks are listed; evidence in ~/.aither/maintenance-window/runs/boot-20270101-0526.json.";
+    sh.showBubble(longMsg, 0, {
+      cardId: "d-wptq",
+      title: "MAINTENANCE-WINDOW",
+      priority: "critical",
+      options: [{ key: "fix", label: "Send an agent to fix it now" }, { key: "look", label: "I will look" }],
+    });
+    assert.equal(created.length, 1);
+    const b0 = created[0].getBounds();
+    assert.ok(b0.width >= 500, `expected adaptive width >= 500 for long card, got ${b0.width}`);
+    assert.ok(b0.height >= 360, `expected adaptive height >= 360 for long card, got ${b0.height}`);
+
+    sh.dispatchAction("bubble.resize", { width: 540, height: 620 });
+    const b1 = created[0].getBounds();
+    assert.equal(b1.width, 540);
+    assert.equal(b1.height, 620);
+    assert.ok(b1.x + b1.width <= 1920, "must stay within right display edge");
+    assert.ok(b1.y + b1.height <= 1040, "must stay within bottom workArea edge");
+
+    // Excessive height must clamp cleanly to 80% of workArea height (832)
+    sh.dispatchAction("bubble.resize", { width: 540, height: 2400 });
+    const b2 = created[0].getBounds();
+    assert.equal(b2.height, Math.floor(1040 * 0.80));
+  } finally {
+    await sh.shutdown();
+    try { fs.unlinkSync(tmpState); } catch { /* ignore */ }
+  }
+});
+
 test("openNativeAppWindow routes *.aitherium.com apps onto signed-in persist:living-desktop, awaits session sync before loadURL, and self-heals login bounce once", async () => {
   const { EventEmitter } = require("node:events");
   assert.equal(HOSTED_APP_PARTITION, "persist:living-desktop");
@@ -1483,8 +1551,319 @@ test("syncCloudShellPrefs converges stale GargBot/command Windows state to newer
     const stAfter = await setShell(null, "uprizeos");
     assert.equal(stAfter.ui_shell, "uprizeos");
     assert.equal(stAfter.layout_mode, "command");
+
+    // Tier 4 FAIRIES parity: normalizeUiShell & setUiShell preserve fairies + ui_mode="fairies"
+    const stFairies = await setShell(null, "hpc");
+    assert.equal(stFairies.ui_shell, "fairies");
+    assert.equal(stFairies.layout_mode, "command");
+    const desktopFairies = JSON.parse(fs.readFileSync(path.join(tmpHome, ".config", "awnix", "desktop.json"), "utf8"));
+    assert.equal(desktopFairies.ui_shell, "fairies");
+    assert.equal(desktopFairies.ui_mode, "fairies");
+
+    // Workspace menu & topbar surfaces expose all 4 tiers including FAIRIES
+    const wsMenuHtml = fs.readFileSync(path.join(__dirname, "encasing-shell-workspace-menu.html"), "utf8");
+    assert.match(wsMenuHtml, /id="modeFairies"/);
+    assert.match(wsMenuHtml, /setUiShell\?\.\("fairies"\)/);
+    const topbarHtml = fs.readFileSync(path.join(__dirname, "encasing-shell-topbar.html"), "utf8");
+    assert.match(topbarHtml, /modeName = "FAIRIES"/);
   } finally {
     await sh.shutdown();
     try { fs.rmSync(tmpHome, { recursive: true, force: true }); } catch { /* ignore */ }
   }
+});
+
+test("D2: HomeOS/UprizeOS/FAIRIES tier windows, dynamic model-posture Menu, and steering IPC handlers work cleanly", async () => {
+  const { EventEmitter } = require("node:events");
+  const { createModelRouter } = require("./model-router.cjs");
+  const { createEdgeSwarmClient } = require("./edge-swarm-client.cjs");
+  const { normalizeUiShell } = require("./encasing-shell.cjs");
+
+  assert.equal(normalizeUiShell("homeos"), "hearth");
+  assert.equal(normalizeUiShell("fairies"), "fairies");
+  assert.equal(normalizeUiShell("uprizeos"), "uprizeos");
+
+  const createdWins = [];
+  const menuTemplates = [];
+  const ipcHandlers = new Map();
+  class FakeWin extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.opts = opts;
+      this.visible = opts.show !== false;
+      this.destroyed = false;
+      this.loadedFile = "";
+      this.webContents = { isDestroyed: () => false, send: () => {}, once: () => {}, setWindowOpenHandler: () => {} };
+      createdWins.push(this);
+    }
+    loadFile(p) { this.loadedFile = p; }
+    setBounds() {}
+    setAlwaysOnTop() {}
+    show() { this.visible = true; }
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    focus() {}
+    isMinimized() { return false; }
+    restore() {}
+    getBounds() { return this.opts || { x: 0, y: 0, width: 400, height: 400 }; }
+    close() { this.destroyed = true; this.emit("closed"); }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+  }
+  const fakeElectron = {
+    BrowserWindow: FakeWin,
+    screen: { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }) },
+    ipcMain: {
+      handle: (ch, fn) => ipcHandlers.set(ch, fn),
+      on: () => {},
+    },
+    Menu: {
+      buildFromTemplate: (tpl) => {
+        menuTemplates.push(tpl);
+        return { popup: () => {} };
+      },
+    },
+    shell: { openExternal: () => {} },
+  };
+  const router = createModelRouter({ routingMode: "local_first", fusionPreset: "balanced" });
+  const edgeSwarm = createEdgeSwarmClient({
+    getRoutingMode: () => router.getSnapshot().routing_mode,
+    env: { AITHER_TEST_OFFLINE: "1" },
+  });
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "d2-shell-"));
+  const sh = createEncasingShell({
+    electron: fakeElectron,
+    platform: "win32",
+    homeDir: tmpHome,
+    statePath: path.join(tmpHome, "state.json"),
+    themePath: path.join(tmpHome, "theme.json"),
+    modelRouter: router,
+    edgeSwarmClient: edgeSwarm,
+    quotaClient: { getStatus: async () => ({ ok: true, local: { cost_usd: 0 }, cloud: { ok: false, reason: "offline" } }) },
+  });
+  try {
+    sh.setUiShell("hearth", { pushCloud: false });
+    const homeWin = createdWins.find((w) => w.loadedFile.endsWith("homeos-shell.html"));
+    assert.ok(homeWin, "setUiShell('hearth') must open homeos-shell.html");
+    assert.equal(homeWin.isVisible(), true);
+
+    sh.dispatchAction("homeos.hide");
+    assert.equal(homeWin.isVisible(), false);
+
+    sh.setUiShell("fairies", { pushCloud: false });
+    assert.equal(sh.getState().ui_shell, "fairies");
+
+    sh.dispatchAction("shell.model-posture");
+    assert.ok(menuTemplates.length >= 1);
+    const flatLabels = menuTemplates[0].map((i) => i.label).filter(Boolean);
+    assert.ok(flatLabels.some((l) => l.includes("Local Only")));
+    const localOnlyItem = menuTemplates[0].find((i) => i.label && i.label.includes("Local Only"));
+    localOnlyItem.click();
+    assert.equal(router.getSnapshot().routing_mode, "local_only");
+
+    const routeSet = ipcHandlers.get("aither-shell:model-route-set");
+    const routeRes = await routeSet(null, { routingMode: "hybrid_fusion", fusionPreset: "max" });
+    assert.equal(routeRes.ok, true);
+    assert.equal(routeRes.routing_mode, "hybrid_fusion");
+    assert.equal(routeRes.fusion_preset, "max");
+
+    const edgeSt = await ipcHandlers.get("aither-shell:edge-status")();
+    assert.equal(edgeSt.ok, false);
+    const qSt = await ipcHandlers.get("aither-shell:quota-status")();
+    assert.equal(qSt.local.cost_usd, 0);
+  } finally {
+    await sh.shutdown();
+    try { fs.rmSync(tmpHome, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test("wireIpc registers every handler once (no duplicate widgets-get crash) so aither-shell:ask and aither-shell:answer-card are always live", async () => {
+  const { EventEmitter } = require("node:events");
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "encasing-strict-ipc-"));
+  const ipcHandlers = new Map();
+  class FakeWin extends EventEmitter {
+    constructor() {
+      super();
+      this.webContents = new EventEmitter();
+      this.webContents.isDestroyed = () => false;
+      this.webContents.send = () => {};
+    }
+    setAlwaysOnTop() {}
+    loadFile() { this.webContents.emit("did-finish-load"); return Promise.resolve(); }
+    showInactive() {}
+    isDestroyed() { return false; }
+    isFocused() { return false; }
+    close() { this.emit("closed"); }
+  }
+  const strictElectron = {
+    BrowserWindow: FakeWin,
+    ipcMain: {
+      on() {},
+      handle(ch, fn) {
+        if (ipcHandlers.has(ch)) {
+          throw new Error(`Attempted to register a second handler for '${ch}'`);
+        }
+        ipcHandlers.set(ch, fn);
+      },
+    },
+    screen: { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }) },
+    shell: { openExternal() {} },
+  };
+  const answered = [];
+  const sh = createEncasingShell({
+    electron: strictElectron,
+    platform: "win32",
+    homeDir: tmpHome,
+    statePath: path.join(tmpHome, "state.json"),
+    themePath: path.join(tmpHome, "theme.json"),
+    answerCard: (id, key) => { answered.push({ id, key }); return { ok: true }; },
+  });
+  try {
+    sh.showBubble("Aither needs you now: test card", 0, { cardId: "d-test", persistent: true });
+    for (const ch of [
+      "aither-shell:widgets-get",
+      "aither-shell:widgets-undo",
+      "aither-shell:answer-card",
+      "encasing:card-fix",
+      "aither-shell:ask",
+    ]) {
+      assert.ok(ipcHandlers.has(ch), `strict wireIpc must register ${ch}`);
+    }
+    const ansRes = await ipcHandlers.get("aither-shell:answer-card")(null, { id: "d-test", key: "approve" });
+    assert.equal(ansRes.ok, true);
+    assert.deepEqual(answered, [{ id: "d-test", key: "approve" }]);
+  } finally {
+    await sh.shutdown();
+    try { fs.rmSync(tmpHome, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test("encasing-shell-bubble.html CSP allows loopback fetch, resolves 'approved'/'deny' directly against pending decision cards, and preserves offline footer status", async () => {
+  const vm = require("node:vm");
+  const bubblePath = path.join(__dirname, "encasing-shell-bubble.html");
+  const html = fs.readFileSync(bubblePath, "utf8");
+  assert.match(html, /connect-src[^;]*http:\/\/127\.0\.0\.1:\*/i, "bubble CSP must allow loopback connect-src for WebView2 bridge");
+
+  const scriptMatch = html.match(/<script>\s*([\s\S]*?)\s*<\/script>\s*<\/body>/i);
+  assert.ok(scriptMatch, "bubble inline script must exist");
+
+  function makeEl(id = "") {
+    const listeners = new Map();
+    const classes = new Set();
+    const children = [];
+    const el = {
+      id,
+      value: "",
+      textContent: "",
+      title: "",
+      disabled: false,
+      scrollTop: 0,
+      scrollHeight: 100,
+      className: "",
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle: (x, force) => (force === undefined ? (classes.has(x) ? classes.delete(x) : classes.add(x)) : (force ? classes.add(x) : classes.delete(x))),
+        contains: (x) => classes.has(x),
+      },
+      addEventListener: (ev, fn) => { (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
+      dispatch: (ev, arg = {}) => { for (const fn of listeners.get(ev) || []) fn(arg); },
+      focus: () => { el.dispatch("focus"); },
+      appendChild: (c) => { children.push(c); return c; },
+      removeAttribute: () => {},
+      querySelectorAll: () => children,
+      get innerHTML() { return ""; },
+      set innerHTML(_v) { children.length = 0; },
+      children,
+    };
+    return el;
+  }
+
+  const els = new Map();
+  for (const id of [
+    "spiritLbl", "portraitWrap", "portraitImg", "portraitMonogram", "originPill",
+    "priorityBadge", "cardBody", "ctxBox", "ctxTitle", "ctxDetail", "thread",
+    "optsRow", "sub", "bubble", "replyIn", "sendBtn", "pinBtn", "histBtn",
+    "readBtn", "fixBtn", "chatBtn", "copyBtn", "threadBtn", "snoozeBtn", "closeBtn", "micBtn",
+  ]) els.set(id, makeEl(id));
+
+  const answerCalls = [];
+  const askCalls = [];
+  let bubbleCb = null;
+  const mockApi = {
+    onBubble: (cb) => { bubbleCb = cb; },
+    onBubbleResolved: () => {},
+    run: () => {},
+    getInbox: async () => ([
+      {
+        id: "d-68wd",
+        title: "Owner terminal wants to send outside the fleet to 127.0.0.1:47931/health (G5)",
+        status: "open",
+        options: [
+          { key: "deny", label: "Deny" },
+          { key: "approve", label: "Approve this one" },
+        ],
+      },
+    ]),
+    answerCard: async (id, key) => { answerCalls.push({ id, key }); return { ok: true }; },
+    ask: async (prompt) => { askCalls.push(prompt); return { ok: false, reply: "No local Aither agent (:10001) or LLM (:8126 / :10000) responded." }; },
+  };
+
+  const ctx = {
+    window: { aitherShell: mockApi },
+    document: {
+      getElementById: (id) => els.get(id) || makeEl(id),
+      createElement: () => makeEl(),
+    },
+    navigator: { clipboard: { writeText: async () => {} } },
+    setTimeout: (fn) => { return { fn }; },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Promise,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Object,
+  };
+  vm.runInNewContext(scriptMatch[1], ctx);
+  assert.ok(bubbleCb, "bubble must subscribe to onBubble");
+
+  // 1) Speech overlay WITHOUT cardId: typing 'approved' resolves matching open card via getInbox -> answerCard
+  bubbleCb({
+    category: "speech",
+    host: "DESKTOP-EG38V5F",
+    priority: "normal",
+    text: "Aither needs you now: Owner terminal wants to send outside the fleet to 127.0.0.1:47931/health (G5)",
+  });
+  els.get("replyIn").value = "approved";
+  els.get("sendBtn").dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(answerCalls, [{ id: "d-68wd", key: "approve" }]);
+  assert.equal(askCalls.length, 0, "typing 'approved' on a pending decision must NOT fall through to LLM chat");
+  assert.match(els.get("sub").textContent, /Answered: Approve this one/);
+
+  // 2) Card WITH explicit cardId: typing 'deny' resolves directly
+  bubbleCb({
+    cardId: "d-9999",
+    title: "Confirm deploy",
+    text: "Proceed?",
+    options: [{ key: "deny", label: "Deny" }, { key: "approve", label: "Approve" }],
+  });
+  els.get("replyIn").value = "deny";
+  els.get("sendBtn").dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(answerCalls[1], { id: "d-9999", key: "deny" });
+  assert.equal(askCalls.length, 0);
+
+  // 3) Regular question with offline {ok:false} reply preserves 'offline · pinned' (focus does not clobber)
+  els.get("replyIn").value = "why did this trigger?";
+  els.get("sendBtn").dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(askCalls.length, 1);
+  assert.equal(els.get("sub").textContent, "offline · pinned");
 });

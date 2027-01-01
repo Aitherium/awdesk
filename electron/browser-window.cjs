@@ -250,6 +250,8 @@ let splitGeometry = null;
 const paneSurfaces = createSurfaceState(deskLayout.DETACHABLE);
 /** pane -> its own BrowserWindow, while detached. */
 const paneWindows = new Map();
+/** Current right-panel attachment posture ("desk" | "edge" | "float"), reported on /health. */
+let panelDetachMode = "desk";
 /** The browser window is closing: pane windows go with it and stay "open" for next time. */
 let closingBrowser = false;
 function paneDetached(pane) {
@@ -580,8 +582,9 @@ function state() {
     stages: { list: browserStages.list(getStages()), active: activeStageId(),
       scope: stageScope(), warnings: stagesWarn },
     bookmarked: getLibrary().isBookmarked(wc.getURL()),
-    // The chrome page's own height (the bookmarks bar adds a row) and that bar's contents.
+    // The chrome page's own height (scales with UI density + bookmarks bar) and density tokens.
     chromeHeight: chromeHeight(),
+    uiDensity: uiDensityState(),
     bookmarksBar: getPrefs().bookmarksBar ? libraryMod.barModel(getLibrary().bookmarks()) : null,
     downloads: downloads.list(),
     rail: railState(),
@@ -2438,7 +2441,9 @@ function openInEdge(url) {
   // A workspace app stays in the managed browser: Edge has no policy, watermark or audit.
   if (getWorkspace().policy.governs(target)) return { ok: false, error: "1 workspace app stays in this browser — your workspace policy does not let it open in Edge" };
   try {
-    require("node:child_process").spawn(exe, [target], { detached: true, stdio: "ignore", windowsHide: false }).unref();
+    const child = require("node:child_process").spawn(exe, [target], { detached: true, stdio: "ignore", windowsHide: false });
+    if (child && typeof child.on === "function") child.on("error", () => {});
+    if (child && typeof child.unref === "function") child.unref();
     return { ok: true };
   } catch (error) {
     return { ok: false, error: String((error && error.message) || error) };
@@ -3039,16 +3044,23 @@ function launchExternalChromium(url) {
         stdio: "ignore",
         env: { ...process.env, AWNIX_BROWSER_REENTRY: "1" },
       });
+      if (child && typeof child.on === "function") child.on("error", () => {});
       if (child && typeof child.unref === "function") child.unref();
       return { ok: true, url: target, via: "awnix-open-browser --chromium" };
     }
+    const pathDirs = String(process.env.PATH || "/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
     for (const bin of ["chromium", "chromium-browser", "google-chrome"]) {
+      const found = pathDirs.map((d) => path.join(d, bin)).find((p) => {
+        try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+      });
+      if (!found) continue;
       try {
-        const child = cp.spawn(bin, [target], {
+        const child = cp.spawn(found, [target], {
           detached: true,
           stdio: "ignore",
           env: { ...process.env, AWNIX_BROWSER_REENTRY: "1" },
         });
+        if (child && typeof child.on === "function") child.on("error", () => {});
         if (child && typeof child.unref === "function") child.unref();
         return { ok: true, url: target, via: bin };
       } catch { /* next */ }
@@ -3087,6 +3099,7 @@ function triggerDesktopCopilotRail() {
         if (fs.existsSync(bin)) {
           try {
             const c = require("node:child_process").spawn(bin, ["copilot"], { detached: true, stdio: "ignore" });
+            if (c && typeof c.on === "function") c.on("error", () => {});
             if (c && typeof c.unref === "function") c.unref();
             return { ok: true, via: "awnix-shell-mode" };
           } catch { /* ignore */ }
@@ -3163,6 +3176,7 @@ function browserMenu() {
       { label: "Zoom out", accelerator: "CmdOrCtrl+-", registerAccelerator: false, click: () => runBrowserAction("zoom-out") },
       { label: "Reset to 100%", accelerator: "CmdOrCtrl+0", registerAccelerator: false, click: () => runBrowserAction("zoom-reset") },
     ] },
+    { label: `UI Size (${uiDensityMetrics().label})`, submenu: uiDensityMenuItems() },
     { label: "Find on page", accelerator: "CmdOrCtrl+F", registerAccelerator: false, click: () => runBrowserAction("find") },
     { label: "Print…", accelerator: "CmdOrCtrl+P", registerAccelerator: false, click: () => runBrowserAction("print") },
     { label: "Translate page", click: () => runBrowserAction("translate") },
@@ -3196,7 +3210,7 @@ function browserMenu() {
       click: (item) => { shieldAction("pause-site", item.checked, id); } },
     { label: "Remove tracking from links (utm_*, fbclid, gclid…)", type: "checkbox", checked: ab.stripParams(),
       click: (item) => { ab.setStripParams(item.checked); } },
-    { label: "Tell sites not to sell or share my data (GPC)", type: "checkbox", checked: ab.gpc(),
+    { label: "Tell sites not to sell or share my data (GPC — may trigger WAF checks)", type: "checkbox", checked: ab.gpc(),
       click: (item) => { ab.setGpc(item.checked); } },
     { label: `Update the block lists (${ab.hostCount().toLocaleString()} hosts, ${ab.stats().rules.toLocaleString()} rules, ${ab.stats().cosmetic.toLocaleString()} hidden boxes)`,
       click: () => { void ab.refresh({ force: true }).then(() => pushState()); } },
@@ -3708,8 +3722,54 @@ function answerExternalApp(id, notice, actionId) {
 // and "Clear browsing data". browser-library-pages.cjs owns the channels and the fence;
 // this is the host it calls.
 
+function uiDensityMetrics() {
+  return rail.resolveUiDensity(getPrefs().uiDensity, { baseZoom: resolveBrowserBaseZoom() });
+}
+
+function uiDensityState() {
+  const baseZoom = resolveBrowserBaseZoom();
+  const pref = rail.normalizeUiDensity(getPrefs().uiDensity);
+  const effective = rail.resolveUiDensity(pref, { baseZoom });
+  const auto = rail.resolveUiDensity("auto", { baseZoom });
+  return {
+    pref,
+    effective: effective.id,
+    auto: auto.id,
+    autoLabel: auto.label,
+    metrics: effective,
+    options: rail.UI_DENSITY_ORDER.map((id) => ({ id, label: rail.UI_DENSITIES[id].label })),
+  };
+}
+
+function setUiDensity(density) {
+  const next = rail.normalizeUiDensity(density);
+  setPrefs({ uiDensity: next });
+  layout();
+  pushState();
+  return { ok: true, pref: next, effective: uiDensityMetrics().id, chromeHeight: chromeHeight() };
+}
+
+function uiDensityMenuItems() {
+  const st = uiDensityState();
+  return [
+    {
+      label: `Auto (${st.autoLabel})`,
+      type: "radio",
+      checked: st.pref === "auto",
+      click: () => setUiDensity("auto"),
+    },
+    { type: "separator" },
+    ...rail.UI_DENSITY_ORDER.map((id) => ({
+      label: rail.UI_DENSITIES[id].label,
+      type: "radio",
+      checked: st.pref === id,
+      click: () => setUiDensity(id),
+    })),
+  ];
+}
+
 function chromeHeight() {
-  return CHROME_HEIGHT + (getPrefs().bookmarksBar ? BOOKMARKS_BAR_HEIGHT : 0);
+  return rail.chromeHeightForDensity(uiDensityMetrics(), Boolean(getPrefs().bookmarksBar));
 }
 
 function setBookmarksBar(on) {
@@ -4425,7 +4485,7 @@ function warmTenantEntitlement() {
 
 /**
  * Where Online app `id` opens in `mode` right now: the tenant host, or the platform for an app the
- * owner's workspace switch does not grant (garg.aitherium.com/solo/?app=aeon, owner 2026-11-17).
+ * owner's workspace switch does not grant (tenant.aitherium.com/solo/?app=aeon, owner 2026-11-17).
  * Never waits: an answer not read yet means the tenant, as before.
  */
 function placeOnlineApp(id, mode) {
@@ -6177,6 +6237,7 @@ function wireIpc() {
       if (arg) ensureTaskbar();
       return relayout();
     }
+    if (action === "ui-density") return setUiDensity(arg);
     if (action === "section") {
       const name = String(arg || "");
       const folded = new Set(getPrefs().collapsedSections);
@@ -6698,13 +6759,53 @@ const PANE_WINDOW_SIZE = Object.freeze({
   panel: { width: 420, height: 760 }, dock: { width: 960, height: 380 }, taskbar: { width: 960, height: 120 },
 });
 
+/** Compute target bounds for a detached Assistant panel ("edge" pinned right strip vs "float" inset window). */
+function computePanelModeBounds(mode, workArea, savedBounds, fallback, { fromEdge = false, areas = null } = {}) {
+  const wa = workArea && Number(workArea.width) > 0 && Number(workArea.height) > 0
+    ? {
+        x: Math.round(Number(workArea.x) || 0),
+        y: Math.round(Number(workArea.y) || 0),
+        width: Math.round(Number(workArea.width)),
+        height: Math.round(Number(workArea.height)),
+      }
+    : { x: 0, y: 0, width: 1920, height: 1080 };
+  if (mode === "edge") {
+    const width = Math.max(360, Math.min(440, Math.round(wa.width / 4)));
+    const height = Math.max(480, wa.height);
+    return { x: wa.x + Math.max(0, wa.width - width), y: wa.y, width, height };
+  }
+  const fw = Math.max(400, Math.min(460, Math.round(wa.width / 4)));
+  const fh = Math.max(560, Math.min(860, Math.round(wa.height * 0.76)));
+  const inset = {
+    x: wa.x + Math.max(24, wa.width - fw - 48),
+    y: wa.y + Math.max(24, Math.round((wa.height - fh) / 2)),
+    width: fw,
+    height: fh,
+  };
+  if (fromEdge) return inset;
+  const candidateAreas = Array.isArray(areas) && areas.length ? areas : [wa];
+  return deskLayout.fitBounds(savedBounds, candidateAreas, fallback || inset);
+}
+
+function getPanelMode() {
+  return paneDetached("panel") ? panelDetachMode : "desk";
+}
+
 /**
  * Pop a pane into its own window (put it on any monitor). Same move as a popped-out
  * tab: the VIEW changes window, so the page keeps its state and its IPC sender is
  * still the one main checks. Its bounds are remembered per pane and reused next time
  * -- unless that monitor is gone (desk-layout.fitBounds).
+ *
+ * For `panel`, accepts `"panel"`, `"panel:float"`, or `"panel:edge"` so Windows, macOS,
+ * and Linux all get real Edge (right-edge always-on-top strip) vs Float (inset draggable
+ * window) transitions without needing an external WM daemon.
  */
-function detachPane(pane) {
+function detachPane(paneArg, opts = {}) {
+  const [pane, rawMode] = String(paneArg || "").trim().toLowerCase().split(":");
+  const mode = pane === "panel"
+    ? ((rawMode === "edge" || opts.mode === "edge") ? "edge" : "float")
+    : "float";
   if (!deskLayout.DETACHABLE.includes(pane)) {
     return { ok: false, error: `${deskLayout.PANE_LABELS[pane] || pane} cannot leave the window (it is the window's own chrome)` };
   }
@@ -6714,21 +6815,63 @@ function detachPane(pane) {
   if (pane === "panel" && getPrefs().panelCollapsed) setPrefs({ panelCollapsed: false });
   const view = paneView(pane);
   if (!alive(view)) return { ok: false, error: `${deskLayout.PANE_LABELS[pane]} is not running` };
-  const existing = paneWindows.get(pane);
-  if (existing && !existing.isDestroyed()) { existing.show(); existing.focus(); return { ok: true }; }
   const { BrowserWindow, screen } = electron();
   const main = win.getBounds();
   const size = PANE_WINDOW_SIZE[pane];
   const fallback = { x: main.x + 80, y: main.y + 80, ...size };
   let areas = [];
-  try { areas = screen.getAllDisplays().map((d) => d.workArea); } catch { /* no screen yet */ }
+  let workArea = null;
+  try {
+    areas = screen.getAllDisplays().map((d) => d.workArea);
+    const disp = typeof screen.getDisplayMatching === "function"
+      ? screen.getDisplayMatching(main)
+      : (typeof screen.getPrimaryDisplay === "function" ? screen.getPrimaryDisplay() : null);
+    workArea = (disp && disp.workArea) || areas[0] || null;
+  } catch { /* no screen yet */ }
   const saved = getPrefs().desk.detached[pane];
-  const bounds = deskLayout.fitBounds(saved && saved.bounds, areas, fallback);
+
+  const existing = paneWindows.get(pane);
+  if (existing && !existing.isDestroyed()) {
+    if (pane === "panel") {
+      const prevMode = panelDetachMode;
+      if (mode === "edge") {
+        if (prevMode === "float") {
+          setPrefs({ desk: deskLayout.withDetached(getPrefs().desk, pane, { bounds: existing.getBounds(), open: true }) });
+        }
+        existing.setBounds(computePanelModeBounds("edge", workArea, null, fallback, { areas }));
+        try { existing.setAlwaysOnTop(true, "floating"); } catch { /* platform optional */ }
+        try { existing.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* platform optional */ }
+        panelDetachMode = "edge";
+      } else {
+        try { existing.setAlwaysOnTop(false); } catch { /* platform optional */ }
+        try { existing.setVisibleOnAllWorkspaces(false); } catch { /* platform optional */ }
+        if (prevMode === "edge") {
+          existing.setBounds(computePanelModeBounds("float", workArea, saved && saved.bounds, fallback, { fromEdge: true, areas }));
+        }
+        panelDetachMode = "float";
+      }
+    }
+    existing.show();
+    existing.focus();
+    return { ok: true, ...(pane === "panel" ? { mode: panelDetachMode } : {}) };
+  }
+
+  const bounds = pane === "panel"
+    ? computePanelModeBounds(mode, workArea, saved && saved.bounds, fallback, { areas })
+    : deskLayout.fitBounds(saved && saved.bounds, areas, fallback);
   const w = new BrowserWindow({
-    ...bounds, minWidth: 240, minHeight: 100, title: `${deskLayout.PANE_LABELS[pane]} — Aither`,
+    ...bounds,
+    minWidth: pane === "panel" ? 360 : 240,
+    minHeight: pane === "panel" ? 480 : 100,
+    title: `${deskLayout.PANE_LABELS[pane]} — Aither`,
+    alwaysOnTop: pane === "panel" && mode === "edge",
     autoHideMenuBar: true, backgroundColor: "#0f1218",
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  if (pane === "panel" && mode === "edge") {
+    try { w.setAlwaysOnTop(true, "floating"); } catch { /* platform optional */ }
+    try { w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* platform optional */ }
+  }
   w.loadURL("about:blank").catch(() => {});
   try { win.contentView.removeChildView(view); } catch { /* not a child */ }
   w.contentView.addChildView(view);
@@ -6736,7 +6879,9 @@ function detachPane(pane) {
   const remember = () => {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      if (!w.isDestroyed()) setPrefs({ desk: deskLayout.withDetached(getPrefs().desk, pane, { bounds: w.getBounds() }) });
+      if (w.isDestroyed()) return;
+      if (pane === "panel" && panelDetachMode === "edge") return;
+      setPrefs({ desk: deskLayout.withDetached(getPrefs().desk, pane, { bounds: w.getBounds() }) });
     }, 300);
   };
   attachChildWindowResizer(w, view, { onResize: remember });
@@ -6744,16 +6889,26 @@ function detachPane(pane) {
   // Closed from its own title bar: the pane comes home (the window is the oracle).
   w.on("closed", () => { clearTimeout(saveTimer); attachPane(pane, { closing: true }); });
   paneWindows.set(pane, w);
-  setPrefs({ desk: deskLayout.withDetached(getPrefs().desk, pane, { bounds: w.getBounds(), open: true }) });
+  if (pane === "panel") panelDetachMode = mode;
+  setPrefs({
+    desk: deskLayout.withDetached(
+      getPrefs().desk,
+      pane,
+      pane === "panel" && mode === "edge"
+        ? { open: true }
+        : { bounds: w.getBounds(), open: true },
+    ),
+  });
   observePanes();
   layout();
   pushState();
-  return { ok: true };
+  return { ok: true, ...(pane === "panel" ? { mode: panelDetachMode } : {}) };
 }
 
 /** Bring a detached pane back into the browser and close its window. */
 function attachPane(pane, { closing = false } = {}) {
   if (!deskLayout.DETACHABLE.includes(pane)) return { ok: false, error: `${pane} is not a detachable pane` };
+  if (pane === "panel") panelDetachMode = "desk";
   const w = paneWindows.get(pane);
   paneWindows.delete(pane);
   const view = paneView(pane);
@@ -6781,7 +6936,7 @@ function resetLayout() {
   const desk = getPrefs().desk;
   const fresh = deskLayout.normalizeDesk({});
   setPrefs({ railWidth: null, panelWidth: null, railCollapsed: false,
-    panelCollapsed: false, taskbar: false, collapsedSections: [], expandedSections: [], railAllSections: false,
+    panelCollapsed: false, uiDensity: "auto", taskbar: true, collapsedSections: [], expandedSections: [], railAllSections: false,
     dock: true, dockOpen: false, dockHeight: null,
     desk: { ...desk, panes: fresh.panes, layerOrder: fresh.layerOrder, activePreset: null,
       rail: { ...fresh.rail, pinned: desk.rail.pinned } } });
@@ -6913,6 +7068,7 @@ function tabMenu(id) {
     { type: "separator" },
     popped.has(id) ? { label: "Dock back into the browser", click: () => dockTab(id) }
       : { label: "Pop out to new window", click: () => popOutTab(id) },
+    { label: `UI Size (${uiDensityMetrics().label})`, submenu: uiDensityMenuItems() },
     { type: "separator" },
     { label: "Close tab", enabled: !tab.pinned, click: () => closeTab(id) },
     { label: "Close tabs to the left", enabled: leftIds.length > 0, click: () => closeTabsBulk("left", id) },
@@ -7708,6 +7864,9 @@ module.exports = {
   isBrowserWindowOpen,
   /** The registry's layout.* / rail.* / canvas.* commands (command-registry `layout` field). */
   layoutCommand,
+  /** Current right-panel posture ("desk" | "edge" | "float") and pure bounds helper for tests. */
+  getPanelMode,
+  computePanelModeBounds,
   /** The registry's browser.* commands (command-registry `browser` field), their labels' facts, and Alt+Space's lists. */
   browserCommand,
   commandFacts,
@@ -7747,6 +7906,9 @@ module.exports = {
   attachChildWindowResizer,
   isAvatarHiddenByOs,
   defaultBrowserZoom,
+  uiDensityMetrics,
+  uiDensityState,
+  setUiDensity,
   setEngineBridges,
   setRailsState,
   importFromChromiumProfile,

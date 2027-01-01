@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self' http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
 <title>AitherOS 2D MMO Hotbar</title>
 <link rel="stylesheet" href="./darkglass-theme.css" />
 <script src="../shared/window-classifier.js"></script>
@@ -15,9 +15,9 @@
   }
   .bar {
     height: 100%; width: 100%; display: flex; align-items: center; justify-content: space-between;
-    padding: 3px 10px; gap: 8px; overflow: hidden;
-    background: linear-gradient(180deg, #090C12 0%, #05070B 100%);
-    border-top: 1px solid #1B2333;
+    padding: 4px 10px; gap: 8px; overflow: hidden;
+    background: linear-gradient(180deg, #0A0E16 0%, #06080D 100%);
+    border: 1px solid #26324A; border-radius: 11px;
   }
   button {
     all: unset; box-sizing: border-box; cursor: pointer;
@@ -37,18 +37,18 @@
   }
   .q-ic:hover { color: #F1F5F9; background: #111725; border-color: #222D44; }
   .wing {
-    display: flex; align-items: center; gap: 5px; height: 100%; max-height: 52px; padding: 2px 5px; border-radius: 9px;
-    background: #07080B; border: 1px solid rgba(255, 255, 255, 0.08); flex: 0 1 auto; min-width: 0;
+    display: flex; align-items: center; gap: 4px; height: 100%; max-height: 62px; padding: 2px 5px; border-radius: 9px;
+    background: #07080B; border: 1px solid rgba(255, 255, 255, 0.08); flex: 0 0 auto; min-width: 0;
   }
-  .wing .slot { min-width: 72px; max-width: 94px; flex: 0 1 84px; }
+  .wing .slot { min-width: 74px; max-width: 98px; flex: 0 0 auto; padding: 2px 5px; }
   .wing-badge {
     font: 700 9px/1 var(--font-mono, "JetBrains Mono", monospace);
-    letter-spacing: 0.8px; color: #00E5FF; padding: 0 6px; text-transform: uppercase;
+    letter-spacing: 0.8px; color: var(--accent-primary, #6ea8fe); padding: 0 6px; text-transform: uppercase;
   }
   .adapt-tag {
-    font: 700 8.5px/1 var(--font-mono, monospace); color: #00E5FF;
+    font: 700 8.5px/1 var(--font-mono, monospace); color: var(--accent-primary, #6ea8fe);
     padding: 2px 5px; border-radius: 4px;
-    border: 1px solid rgba(0, 229, 255, 0.45); background: rgba(0, 229, 255, 0.10);
+    border: 1px solid rgba(110, 168, 254, 0.45); background: rgba(110, 168, 254, 0.10);
     cursor: pointer; letter-spacing: 0.4px;
   }
   .adapt-tag.off {
@@ -63,19 +63,19 @@
   .strat-tag:hover { background: rgba(250, 204, 21, 0.22); border-color: #FACC15; color: #FEF08A; }
   .hk-badge {
     display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font: 700 9.5px/1.05 var(--font-mono, "JetBrains Mono", Consolas, monospace);
+    font: 700 8px/1.15 var(--font-mono, "JetBrains Mono", Consolas, monospace);
     color: #FDE047; background: rgba(250, 204, 21, 0.14);
     border: 1px solid rgba(250, 204, 21, 0.42);
-    padding: 1px 5px; border-radius: 4px; pointer-events: none; letter-spacing: 0.15px;
+    padding: 1px 3px; border-radius: 4px; pointer-events: none; letter-spacing: -0.2px;
   }
   .deck {
-    display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; height: 100%; max-height: 52px; max-width: 1260px; margin: 0 auto;
+    display: flex; align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; height: 100%; max-height: 62px; max-width: 1360px; margin: 0 auto;
     padding: 2px 5px; border-radius: 9px;
     background: #07080B; border: 1px solid rgba(255, 255, 255, 0.08);
   }
   .pager {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 3px; height: 100%; max-height: 44px; min-width: 148px; padding: 0 8px;
+    gap: 4px; height: 100%; max-height: 52px; min-width: 152px; padding: 0 7px;
     border-radius: 8px; background: #0C101A; border: 1px solid #1D2638; flex: none;
   }
   .pager-row { display: flex; align-items: center; gap: 6px; }
@@ -83,7 +83,7 @@
     font: 700 10px/1 var(--font-mono, "JetBrains Mono", monospace);
     letter-spacing: 0.7px; color: #C084FC; min-width: 82px; text-align: center; cursor: pointer;
   }
-  .pager-lbl.dock { color: #00E5FF; }
+  .pager-lbl.dock { color: var(--accent-primary, #6ea8fe); }
   .pager-lbl.apps { color: #FACC15; }
   .pager-lbl.input { color: #FB7185; }
   .pager-lbl.brain { color: #34D399; }
@@ -98,19 +98,20 @@
   .dots { display: flex; gap: 4px; align-items: center; }
   .dot { width: 5px; height: 5px; border-radius: 50%; background: #2A344B; cursor: pointer; transition: width 120ms ease; }
   .dot.on { width: 14px; border-radius: 999px; background: #A855F7; box-shadow: 0 0 8px rgba(168,85,247,0.65); }
-  .dot.dock.on { background: #00E5FF; box-shadow: 0 0 8px rgba(0,229,255,0.7); }
+  .dot.dock.on { background: var(--accent-primary, #6ea8fe); box-shadow: 0 0 8px rgba(110, 168, 254, 0.7); }
   .dot.apps.on { background: #FACC15; box-shadow: 0 0 8px rgba(250,204,21,0.65); }
   .dot.input.on { background: #FB7185; box-shadow: 0 0 8px rgba(251,113,133,0.65); }
   .dot.brain.on { background: #34D399; box-shadow: 0 0 8px rgba(52,211,153,0.65); }
   .dot.spirits.on { background: #F472B6; box-shadow: 0 0 8px rgba(244,114,182,0.65); }
   .slots { display: flex; flex: 1; height: 100%; align-items: stretch; gap: 5px; min-width: 0; }
   .slot {
-    flex: 1; min-width: 0; height: 100%; min-height: 0; max-height: 48px; padding: 2px 4px;
+    flex: 1; min-width: 0; height: 100%; min-height: 0; max-height: 58px; padding: 2px 4px;
     border-radius: 7px; background: #0C0E13;
     border: 1px solid rgba(255, 255, 255, 0.10);
     flex-direction: column; justify-content: center; gap: 1px; position: relative; overflow: hidden;
   }
   .slot:hover { background: #141822; border-color: rgba(255, 255, 255, 0.25); transform: translateY(-1px); opacity: 1 !important; }
+  .slot.firing { background: rgba(34, 211, 238, 0.20) !important; border-color: #22D3EE !important; transform: scale(0.97) !important; }
   .slot.hi { border-color: rgba(255, 255, 255, 0.28); background: #121620; }
   .slot.docked {
     border-color: rgba(250, 204, 21, 0.68);
@@ -118,9 +119,9 @@
     background: linear-gradient(180deg, rgba(44, 36, 15, 0.96) 0%, rgba(18, 15, 9, 0.98) 100%);
   }
   .slot.focused-win {
-    border-color: rgba(0, 229, 255, 0.78);
-    border-bottom: 2px solid #00E5FF;
-    background: linear-gradient(180deg, rgba(14, 34, 48, 0.96) 0%, rgba(10, 18, 28, 0.98) 100%);
+    border-color: rgba(110, 168, 254, 0.78);
+    border-bottom: 2px solid var(--accent-primary, #6ea8fe);
+    background: linear-gradient(180deg, rgba(22, 34, 52, 0.96) 0%, rgba(17, 18, 20, 0.98) 100%);
   }
   .slot.running {
     border-bottom: 2px solid rgba(56, 189, 248, 0.50);
@@ -131,27 +132,27 @@
     background: #080A10;
     border-color: rgba(71, 85, 105, 0.22);
   }
-  .slot.heat-hot { border-color: rgba(0, 229, 255, 0.65); background: #0D141D; }
+  .slot.heat-hot { border-color: rgba(110, 168, 254, 0.65); background: #161c26; }
   .slot.heat-warm { border-color: rgba(245, 158, 11, 0.58); background: #14110C; }
   .slot.heat-cold { opacity: 0.65; }
   .slot .heat-bar {
     position: absolute; left: 4px; right: 4px; bottom: 0; height: 2px;
     border-radius: 2px 2px 0 0; pointer-events: none;
   }
-  .slot.heat-hot .heat-bar { background: #00E5FF; box-shadow: 0 0 6px rgba(0, 229, 255, 0.7); }
+  .slot.heat-hot .heat-bar { background: var(--accent-primary, #6ea8fe); box-shadow: 0 0 6px rgba(110, 168, 254, 0.7); }
   .slot.heat-warm .heat-bar { background: #F59E0B; box-shadow: 0 0 6px rgba(245, 158, 11, 0.55); }
   .slot .k {
     display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font: 700 8.5px/1 var(--font-mono, "JetBrains Mono", Consolas, monospace); color: #67E8F9;
+    font: 700 8px/1.15 var(--font-mono, "JetBrains Mono", Consolas, monospace); color: #67E8F9;
     background: rgba(34, 211, 238, 0.12); border: 1px solid rgba(34, 211, 238, 0.30);
-    padding: 1px 4px; border-radius: 3px; pointer-events: none; flex: none;
+    padding: 1px 3px; border-radius: 3px; pointer-events: none; flex: none; letter-spacing: -0.2px;
   }
   .slot .k.combo {
     color: #FDE047; background: rgba(250, 204, 21, 0.14); border-color: rgba(250, 204, 21, 0.42);
   }
   .slot .ic { display: flex; align-items: center; justify-content: center; color: #CBD5E1; line-height: 1; flex: none; }
-  .slot .ic svg { width: 12px; height: 12px; }
-  .slot .lb { font-size: 9px; font-weight: 600; color: #F1F5F9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; line-height: 1; flex: none; }
+  .slot .ic svg { width: 13px; height: 13px; }
+  .slot .lb { font-size: 9.5px; font-weight: 600; color: #F1F5F9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; line-height: 1.38; padding: 0 1px 1px; flex: none; }
   .right-dock {
     display: flex; align-items: center; gap: 7px; padding-left: 10px;
     border-left: 1px solid #182030; flex: none;
@@ -164,20 +165,20 @@
   .user-btn:hover { background: #111725; color: #FFF; }
   .user-btn svg { width: 13px; height: 13px; color: #38BDF8; }
   .clock-box { text-align: right; font-size: 10px; line-height: 1.25; color: #CBD5E1; min-width: 58px; }
-  @media (max-width: 1840px) {
-    .bar { padding: 3px 6px; gap: 6px; }
-    .wing { gap: 4px; padding: 2px 4px; }
-    .wing .slot { min-width: 64px; max-width: 82px; flex: 0 1 74px; }
+  @media (max-width: 1920px) {
+    .bar { padding: 3px 6px; gap: 5px; }
+    .wing { gap: 3px; padding: 2px 4px; }
+    .wing .slot { min-width: 68px; max-width: 86px; flex: 0 0 auto; padding: 2px 4px; }
+    .slot .k, .hk-badge { font-size: 7.5px; padding: 1px 2.5px; letter-spacing: -0.25px; }
     .pager { min-width: 128px; padding: 0 6px; }
     .pager-lbl { min-width: 70px; font-size: 9.5px; }
   }
-  @media (max-width: 1480px) {
-    .wing .slot { min-width: 54px; flex: 0 1 64px; }
-    .wing-badge { display: none; }
-    .pager { min-width: 112px; padding: 0 5px; }
+  @media (max-width: 1540px) {
+    .wing .slot { min-width: 56px; flex: 0 1 64px; }
+    .pager { min-width: 118px; padding: 0 5px; }
     .slots { gap: 3px; }
-    .slot .k { font-size: 8px; padding: 1px 3px; }
-    .slot .lb { font-size: 8.5px; }
+    .slot .k, .hk-badge { font-size: 7px; padding: 1px 2px; }
+    .slot .lb { font-size: 8.5px; line-height: 1.35; }
   }
 </style>
 </head>
@@ -239,25 +240,30 @@
     share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><line x1="8.3" y1="13.2" x2="15.7" y2="17.8"/><line x1="15.7" y1="6.2" x2="8.3" y2="10.8"/></svg>',
   };
 
-  // Left Wing (1:1 parity with awnix0: Dictate | Read | Magnify — clear Windows key combos, zero collisions)
+  const _navPlat = typeof navigator !== "undefined" ? String(navigator.platform || navigator.userAgent || "") : "";
+  const IS_WIN_HOST = /win/i.test(_navPlat);
+  const IS_MAC_HOST = /mac/i.test(_navPlat);
+  const HK_MOD = IS_MAC_HOST ? "Cmd" : (IS_WIN_HOST ? "Win" : "Super");
+
+  // Left Wing (1:1 parity with awnix: Dictate | Read | Magnify — OS-aware key combos, zero collisions)
   const LEFT_WING_SLOTS = [
     { id: "voice_dictate", ic: "mic",    lb: "Dictate", cmd: "input.dictate", hk: "C+A+S+D", gesture: "3F-Hold", seq: "↓↑←→", title: "Dictate · Hotkey: Ctrl+Alt+Shift+D · Gesture: 3F-Hold · Stratagem: ↓↑←→" },
     { id: "read_aloud",    ic: "volume", lb: "Read",    cmd: "read.aloud",    hk: "C+A+S+R", gesture: "",        seq: "Alt+↑←→", title: "Read Aloud · Hotkey: Ctrl+Alt+Shift+R · Stratagem: Alt+↑←→ (click again to stop)" },
-    { id: "sys_magnify",   ic: "search", lb: "Magnify", cmd: "app.magnify",   hk: "Win++",   gesture: "",        seq: "Alt+↑↑",  title: "Magnify · Hotkey: Win++ · Stratagem: Alt+↑↑" },
+    { id: "sys_magnify",   ic: "search", lb: "Magnify", cmd: "app.magnify",   hk: `${HK_MOD}++`,   gesture: "",        seq: "Alt+↑↑",  title: `Magnify · Hotkey: ${HK_MOD}++ · Stratagem: Alt+↑↑` },
   ];
 
-  // Right Wing Context Domains (1:1 parity with awnix0 — clear Windows key combos, every hotkey live-registered)
+  // Right Wing Context Domains (1:1 parity with awnix — clear Windows key combos, every hotkey live-registered)
   const WING_SKILLS = {
     agent_do:      { id: "agent_do",      ic: "zap",    lb: "AgentDo",   cmd: "agent.do",        hk: "C+A+A",   seq: "↑↑↓↓",     title: "AgentDo · Hotkey: Ctrl+Alt+A · Stratagem: ↑↑↓↓" },
     code_forge:    { id: "code_forge",    ic: "code",   lb: "CodeFix",   cmd: "spirit.demiurge", hk: "C+A+S+1", seq: "Shift+↑→→", title: "CodeFix (Demiurge) · Hotkey: Ctrl+Alt+Shift+1 · Stratagem: Shift+↑→→" },
-    brain_pillars: { id: "brain_pillars", ic: "brain",  lb: "6-Pillars", cmd: "app.pillars",     hk: "C+A+S+2", seq: "←→↑↑",     title: "6-Pillars Brain (matches awnix0 :9446/brain) · Hotkey: Ctrl+Alt+Shift+2 · Stratagem: ←→↑↑" },
+    brain_pillars: { id: "brain_pillars", ic: "brain",  lb: "6-Pillars", cmd: "app.pillars",     hk: "C+A+S+2", seq: "←→↑↑",     title: "6-Pillars Brain (:9446/brain) · Hotkey: Ctrl+Alt+Shift+2 · Stratagem: ←→↑↑" },
     copilot:       { id: "copilot",       ic: "chat",   lb: "Copilot",   cmd: "shell.sidecar",   hk: "C+A+S+C", gesture: "4F↘", seq: "→→↑", title: "Copilot Rail · Hotkey: Ctrl+Alt+Shift+C · Gesture: 4F↘ · Stratagem: →→↑" },
     deep_research: { id: "deep_research", ic: "search", lb: "Research",  cmd: "spirit.lyra",     hk: "C+A+S+3", seq: "Shift+↑←←", title: "Research (Lyra) · Hotkey: Ctrl+Alt+Shift+3 · Stratagem: Shift+↑←←" },
     voice_council: { id: "voice_council", ic: "users",  lb: "Council",   cmd: "app.cmdctr",      hk: "C+A+S+4", gesture: "4F↑", seq: "↑↓→←↑", title: "8-Way Council · Hotkey: Ctrl+Alt+Shift+4 · Gesture: 4F↑ · Stratagem: ↑↓→←↑" },
     read_card:     { id: "read_card",     ic: "volume", lb: "ReadCard",  cmd: "read.aloud",      hk: "C+A+V",   seq: "Alt+↑←→",  title: "ReadCard · Hotkey: Ctrl+Alt+V · Stratagem: Alt+↑←→" },
     decisions_hub: { id: "decisions_hub", ic: "check",  lb: "Decisions", cmd: "inbox.open",      hk: "C+A+S+5", seq: "↓↓←↑→",    title: "Decision Cards · Hotkey: Ctrl+Alt+Shift+5 · Stratagem: ↓↓←↑→" },
     media_gen:     { id: "media_gen",     ic: "image",  lb: "Studio",    cmd: "spirit.iris",     hk: "C+A+S+6", seq: "Shift+→↑→", title: "Iris Media Studio · Hotkey: Ctrl+Alt+Shift+6 · Stratagem: Shift+→↑→" },
-    strata_files:  { id: "strata_files",  ic: "folder", lb: "Strata",    cmd: "app.strata",      hk: "Win+E",   seq: "→↓→",      title: "AitherStrata Files · Hotkey: Win+E · Stratagem: →↓→" },
+    strata_files:  { id: "strata_files",  ic: "folder", lb: "Strata",    cmd: "app.strata",      hk: `${HK_MOD}+E`,   seq: "→↓→",      title: `AitherStrata Files · Hotkey: ${HK_MOD}+E · Stratagem: →↓→` },
     fleet_pulse:   { id: "fleet_pulse",   ic: "heart",  lb: "Pulse",     cmd: "app.pulse",       hk: "C+A+S+7", seq: "Shift+↓↓↑", title: "Fleet Pulse · Hotkey: Ctrl+Alt+Shift+7 · Stratagem: Shift+↓↓↑" },
   };
   const DOMAIN_WING_ORDER = {
@@ -301,18 +307,18 @@
     return u.count * Math.exp(-Math.LN2 * (age / HALF_LIFE_MS));
   }
 
-  // Canonical APPS I & APPS II slots (1:1 parity with awnix0)
+  // Canonical APPS I & APPS II slots (1:1 parity with awnix)
   const CANONICAL_APPS_1 = [
-    { id: "agy",        k: "F1",  ic: "code",     lb: "AGY",        cmd: "app.agy",        c: "#00E5FF", hi: true },
+    { id: "agy",        k: "F1",  ic: "code",     lb: "AGY",        cmd: "app.agy",        c: "#6EA8FE", hi: true },
     { id: "cmdctr",     k: "F2",  ic: "grid",     lb: "CmdCtr",     cmd: "app.cmdctr",     c: "#38BDF8" },
     { id: "awsh",       k: "F3",  ic: "term",     lb: "awsh",       cmd: "terminal.open",  c: "#A855F7" },
     { id: "browser",    k: "F4",  ic: "globe",    lb: "Browser",    cmd: "browser.open",   c: "#22D3EE" },
     { id: "strata",     k: "F5",  ic: "folder",   lb: "Strata",     cmd: "app.strata",     c: "#F59E0B" },
     { id: "iris",       k: "F6",  ic: "image",    lb: "Iris",       cmd: "spirit.iris",    c: "#EC4899" },
     { id: "draw",       k: "F7",  ic: "edit",     lb: "Draw",       cmd: "app.draw",       c: "#F472B6", hk: "C+A+D" },
-    { id: "snip",       k: "F8",  ic: "scissors", lb: "Snip",       cmd: "snip.region",    c: "#22D3EE", hk: "Win+S+S" },
+    { id: "snip",       k: "F8",  ic: "scissors", lb: "Snip",       cmd: "snip.region",    c: "#22D3EE", hk: `${HK_MOD}+S+S` },
     { id: "radial",     k: "F9",  ic: "compass",  lb: "Radial",     cmd: "radial.open",    c: "#34D399", hk: "Alt+Spc", seq: "↑←→↓" },
-    { id: "rolodex",    k: "F10", ic: "layers",   lb: "Rolodex",    cmd: "rolodex.open",   c: "#00E5FF" },
+    { id: "rolodex",    k: "F10", ic: "layers",   lb: "Rolodex",    cmd: "rolodex.open",   c: "#6EA8FE" },
   ];
   const CANONICAL_APPS_2 = [
     { id: "aitherchat", k: "F1",  ic: "chat",     lb: "AitherChat", cmd: "chat.open",      c: "#38BDF8" },
@@ -350,14 +356,14 @@
     {
       cat: "skills", label: "SKL·CODE 2/3", ctx: "code",
       items: [
-        { k: "F1", ic: "git", lb: "awGit", cmd: "terminal.open", c: "#F97316" },
+        { k: "F1", ic: "git", lb: "awGit", cmd: "app.awgit", c: "#F97316" },
         { k: "F2", ic: "mic", lb: "Dictate", cmd: "input.dictate", c: "#FB7185" },
         { k: "F3", ic: "keyboard", lb: "TouchKeys", cmd: "input.qwerty", c: "#22D3EE" },
         { k: "F4", ic: "brain", lb: "6-Pillars", cmd: "app.pillars", c: "#34D399" },
         { k: "F5", ic: "code", lb: "CodeFix", cmd: "spirit.demiurge", c: "#A855F7" },
         { k: "F6", ic: "flame", lb: "FlameGraph", cmd: "app.flamegraph", c: "#F59E0B", hi: true },
         { k: "F7", ic: "zap", lb: "WarmKV", cmd: "brain.warm_kv", c: "#22D3EE" },
-        { k: "F8", ic: "grid", lb: "Compact", cmd: "brain.compact", c: "#8B5CF6" },
+        { k: "F8", ic: "grid", lb: "Compact", cmd: "brain.compact", c: "#9096A2" },
         { k: "F9", ic: "check", lb: "VeraSpec", cmd: "spirit.vera", c: "#34D399" },
         { k: "F10", ic: "search", lb: "Research", cmd: "spirit.lyra", c: "#38BDF8" },
       ],
@@ -412,7 +418,7 @@
       items: [
         { k: "F1", ic: "brain", lb: "6-Pillars", cmd: "app.pillars", c: "#34D399", hi: true },
         { k: "F2", ic: "flame", lb: "FlameGraph", cmd: "app.flamegraph", c: "#F59E0B" },
-        { k: "F3", ic: "share", lb: "Neurons", cmd: "app.neurons", c: "#00E5FF" },
+        { k: "F3", ic: "share", lb: "Neurons", cmd: "app.neurons", c: "#6EA8FE" },
         { k: "F4", ic: "zap", lb: "WarmKV", cmd: "brain.warm_kv", c: "#38BDF8" },
         { k: "F5", ic: "layers", lb: "Compact", cmd: "brain.compact", c: "#C084FC" },
         { k: "F6", ic: "scissors", lb: "PruneCtx", cmd: "brain.prune_stale", c: "#FB7185" },
@@ -497,13 +503,23 @@
 
   // Progressive context-aware skill discovery + live DOCK window state
   let lastCtx = "";
+  let pointerDown = false;
+  let pendingRender = false;
+  let pendingWings = false;
+  let pressedSlotBtn = null;
+  let pressedSlotMeta = null;
+  let lastFiredKey = "";
+  let lastFiredAt = 0;
+
+  const SHELL_TITLE_RE = /^aitheros\s+(hotbar|top bar|window strip|left rail|right|awconnect|osd|bubble|radial|command center|dictate|stratagem|app launcher|calendar|workspace)/i;
+
   function updateDockWindows(wins) {
     const arr = Array.isArray(wins) ? wins : [];
     const sig = arr.map((w) => `${w.hwnd || w.address}:${w.active ? 1 : 0}:${w.minimized || w.docked ? 1 : 0}:${w.workspace || 1}:${w.title || ""}`).join("|");
     dockWindows = arr;
     if (sig !== lastDockSig) {
       lastDockSig = sig;
-      if (ROWS[idx] && ROWS[idx].cat === "dock") render();
+      if (ROWS[idx] && ROWS[idx].cat === "dock") scheduleRender();
     }
   }
   api.onWindowsChanged?.(updateDockWindows);
@@ -511,17 +527,44 @@
     const nextWs = Number((vd && vd.activeIndex) || 0) + 1;
     if (nextWs !== activeWorkspaceNum) {
       activeWorkspaceNum = nextWs;
-      if (ROWS[idx] && ROWS[idx].cat === "dock") render();
+      if (ROWS[idx] && ROWS[idx].cat === "dock") scheduleRender();
     }
   });
+
+  function scheduleRender() {
+    if (pointerDown) {
+      pendingRender = true;
+      return;
+    }
+    render();
+  }
+  function scheduleWings() {
+    if (pointerDown) {
+      pendingWings = true;
+      return;
+    }
+    renderWings();
+  }
+  function flushDeferredRender() {
+    if (pointerDown) return;
+    if (pendingRender) {
+      pendingRender = false;
+      pendingWings = false;
+      render();
+    } else if (pendingWings) {
+      pendingWings = false;
+      renderWings();
+    }
+  }
 
   async function syncContextSkills() {
     try {
       const wins = await api.listWindows?.();
       if (Array.isArray(wins)) updateDockWindows(wins);
       const fg = Array.isArray(wins) ? wins.find((w) => w && w.active) : null;
-      const t = String(fg?.title || "").toLowerCase();
-      if (!t) return;
+      const rawTitle = String(fg?.title || "").trim();
+      if (!rawTitle || SHELL_TITLE_RE.test(rawTitle)) return;
+      const t = rawTitle.toLowerCase();
       let ctx = "code";
       if (/(youtube music|spotify|obs|blender|davinci|premiere|studio|iris|vlc|audacity|explorer|strata)/.test(t)) ctx = "files";
       else if (/(antigravity|visual studio|code|cursor|powershell|terminal|wsl|git|cmd|neovim|jetbrains|pycharm)/.test(t)) ctx = "code";
@@ -530,22 +573,93 @@
       else if (/(chrome|edge|firefox|brave|browser|aitherium)/.test(t)) ctx = "web";
       if (ctx !== activeDomain) {
         activeDomain = ctx;
-        renderWings();
+        scheduleWings();
       }
       if (Date.now() >= manualLockUntil && ROWS[idx].cat === "skills" && ctx !== lastCtx) {
         lastCtx = ctx;
         const skillCtx = ctx === "files" ? "media" : (ctx === "comms" || ctx === "ops" ? "web" : ctx);
         const targetIdx = ROWS.findIndex((r) => r.ctx === skillCtx);
-        if (targetIdx >= 0 && targetIdx !== idx) setIdx(targetIdx, false);
+        if (targetIdx >= 0 && targetIdx !== idx) {
+          if (pointerDown) {
+            idx = targetIdx;
+            pendingRender = true;
+          } else {
+            setIdx(targetIdx, false);
+          }
+        }
       }
     } catch {}
   }
   setInterval(syncContextSkills, 2000);
   setTimeout(syncContextSkills, 900);
 
+  function extractSlotMeta(b) {
+    if (!b || !b.dataset) return null;
+    if (b.classList.contains("empty-slot")) return null;
+    if (b.dataset.dockHwnd) {
+      return {
+        kind: "dock",
+        hwnd: b.dataset.dockHwnd,
+        focused: b.dataset.dockFocused === "1",
+        docked: b.dataset.dockDocked === "1",
+      };
+    }
+    if (b.dataset.deskWs) {
+      return { kind: "desk", wsNum: Number(b.dataset.deskWs) || 1 };
+    }
+    if (b.dataset.cmd) {
+      return { kind: "cmd", cmd: b.dataset.cmd, slotId: b.dataset.slotId || "" };
+    }
+    return null;
+  }
+
+  function invokeSlotMeta(meta, btn) {
+    if (!meta) return;
+    const key = meta.kind === "cmd" ? `cmd:${meta.cmd}` : (meta.kind === "dock" ? `dock:${meta.hwnd}` : `desk:${meta.wsNum}`);
+    const now = Date.now();
+    if (key === lastFiredKey && now - lastFiredAt < 180) return;
+    lastFiredKey = key;
+    lastFiredAt = now;
+    if (btn && btn.classList) {
+      btn.classList.add("firing");
+      setTimeout(() => { try { btn.classList.remove("firing"); } catch {} }, 180);
+    }
+    const shellApi = window.aitherShell || api;
+    if (meta.kind === "dock") {
+      if (meta.focused && !meta.docked) {
+        void shellApi.minimizeWindow?.(meta.hwnd);
+      } else {
+        void shellApi.focusWindow?.(meta.hwnd);
+      }
+      setTimeout(syncContextSkills, 150);
+    } else if (meta.kind === "desk") {
+      void shellApi.switchDesktop?.(meta.wsNum);
+    } else if (meta.kind === "cmd") {
+      if (meta.slotId) recordUsage(meta.slotId);
+      if (typeof shellApi.run === "function") {
+        shellApi.run(meta.cmd);
+      } else {
+        try {
+          fetch("http://127.0.0.1:47931/commands/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cmd: meta.cmd }),
+          }).catch(() => {});
+        } catch {}
+      }
+    }
+  }
+
   function makeWingBtn(it) {
     const b = document.createElement("button");
     b.className = "slot";
+    if (b.dataset) {
+      b.dataset.cmd = it.cmd || "";
+      if (it.id) b.dataset.slotId = it.id;
+    } else if (typeof b.setAttribute === "function") {
+      b.setAttribute("data-cmd", it.cmd || "");
+      if (it.id) b.setAttribute("data-slot-id", it.id);
+    }
     const lines = [it.lb];
     if (it.hk) lines.push(`Hotkey: ${it.hk}`);
     if (it.gesture) lines.push(`Gesture: ${it.gesture}`);
@@ -553,7 +667,6 @@
     b.title = it.title || lines.join("\n");
     const badge = it.hk ? `<span class="hk-badge">${it.hk}</span>` : "";
     b.innerHTML = `${badge}<span class="ic">${SVG[it.ic] || SVG.sparkles}</span><span class="lb">${it.lb}</span>`;
-    b.addEventListener("click", () => api.run?.(it.cmd));
     return b;
   }
 
@@ -692,35 +805,26 @@
       const safeLb = String(it.lb ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       b.innerHTML = `<span class="${keyCls}">${keyBadge}</span>${icHtml}<span class="lb">${safeLb}</span>${barHtml}`;
       if (it.isDockWindow) {
-        b.addEventListener("click", async () => {
-          if (it.focused && !it.docked) {
-            await api.minimizeWindow?.(it.hwnd);
-          } else {
-            await api.focusWindow?.(it.hwnd);
-          }
-          setTimeout(syncContextSkills, 150);
-        });
+        b.dataset.dockHwnd = String(it.hwnd || "");
+        b.dataset.dockFocused = it.focused ? "1" : "0";
+        b.dataset.dockDocked = it.docked ? "1" : "0";
         b.addEventListener("contextmenu", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          void api.closeWindow?.(it.hwnd);
+          void (window.aitherShell || api).closeWindow?.(it.hwnd);
           setTimeout(syncContextSkills, 200);
         });
       } else if (it.isDeskJump) {
-        b.addEventListener("click", () => {
-          void api.switchDesktop?.(it.wsNum);
-        });
+        b.dataset.deskWs = String(it.wsNum || 1);
       } else if (!it.isEmpty) {
-        b.addEventListener("click", () => {
-          if (it.id) recordUsage(it.id);
-          api.run?.(it.cmd);
-        });
+        b.dataset.cmd = it.cmd || "";
+        if (it.id) b.dataset.slotId = it.id;
         if (it.lb === "Aither" || it.cmd === "app.cmdctr") {
           b.title = `${it.lb} · Left-click: Mission Control · Right-click: Radial Constellation`;
           b.addEventListener("contextmenu", (e) => {
             e.preventDefault();
             e.stopPropagation();
-            api.run?.("radial.open");
+            (window.aitherShell || api).run?.("radial.open");
           });
         }
       }
@@ -740,14 +844,16 @@
     api.run?.("stratagem.toggle");
   });
 
-  document.getElementById("prev")?.addEventListener("click", () => stepLevelInCategory(-1));
-  document.getElementById("next")?.addEventListener("click", () => stepLevelInCategory(1));
+  document.getElementById("prev")?.addEventListener("click", () => setIdx(idx - 1, true));
+  document.getElementById("next")?.addEventListener("click", () => setIdx(idx + 1, true));
   document.getElementById("rowLbl")?.addEventListener("click", () => stepCategory(1));
   document.querySelectorAll("[data-qcmd]").forEach((el) => {
     el.addEventListener("click", () => api.run?.(el.getAttribute("data-qcmd")));
   });
 
   let wheelLock = 0;
+  let wheelAccum = 0;
+  let wheelLastAt = 0;
   let horizMode = false;
   let rightDown = false;
   let rightUsed = false;
@@ -764,25 +870,76 @@
 
   const barEl = document.getElementById("bar");
   barEl.addEventListener("mousedown", (e) => {
-    if (e.button === 1) { e.preventDefault(); toggleAxis(); }
+    if (e.button === 0) {
+      pointerDown = true;
+      const slot = e.target && e.target.closest ? e.target.closest("button.slot") : null;
+      pressedSlotBtn = slot;
+      pressedSlotMeta = extractSlotMeta(slot);
+    } else if (e.button === 1) { e.preventDefault(); toggleAxis(); }
     else if (e.button === 2) { rightDown = true; rightUsed = false; }
     else if (e.button === 3) { e.preventDefault(); stepCategory(-1); }
     else if (e.button === 4) { e.preventDefault(); stepCategory(1); }
+  }, true);
+  barEl.addEventListener("click", (e) => {
+    const slot = e.target && e.target.closest ? e.target.closest("button.slot") : null;
+    const meta = extractSlotMeta(slot) || pressedSlotMeta;
+    if (meta) {
+      pressedSlotBtn = null;
+      pressedSlotMeta = null;
+      invokeSlotMeta(meta, slot);
+    }
   });
-  window.addEventListener("mouseup", (e) => { if (e.button === 2) rightDown = false; });
+  window.addEventListener("mouseup", (e) => {
+    if (e.button === 2) rightDown = false;
+    if (e.button === 0) {
+      const targetSlot = e.target && e.target.closest ? e.target.closest("button.slot") : null;
+      const fallbackMeta = (targetSlot && pressedSlotBtn && targetSlot === pressedSlotBtn) ? pressedSlotMeta : null;
+      const fallbackBtn = targetSlot;
+      pointerDown = false;
+      if (fallbackMeta) {
+        setTimeout(() => {
+          invokeSlotMeta(fallbackMeta, fallbackBtn);
+          pressedSlotBtn = null;
+          pressedSlotMeta = null;
+          flushDeferredRender();
+        }, 35);
+      } else {
+        pressedSlotBtn = null;
+        pressedSlotMeta = null;
+        flushDeferredRender();
+      }
+    }
+  });
+  window.addEventListener("blur", () => {
+    pointerDown = false;
+    pressedSlotBtn = null;
+    pressedSlotMeta = null;
+    flushDeferredRender();
+  });
   barEl.addEventListener("auxclick", (e) => { if (e.button === 1 || e.button === 3 || e.button === 4) e.preventDefault(); });
   barEl.addEventListener("contextmenu", (e) => { if (rightUsed) { e.preventDefault(); rightUsed = false; } });
-  barEl.addEventListener("wheel", (e) => {
-    const now = Date.now();
-    if (now - wheelLock < 110) return;
-    const ax = Math.abs(e.deltaX), ay = Math.abs(e.deltaY);
-    if (ax < 6 && ay < 6) return;
+  // Capture-phase window wheel listener with smooth detent accumulator so 1 mouse notch = 1 layer
+  // across ALL 12 rows (and Shift+Wheel / horizontal wheel jumps whole categories).
+  window.addEventListener("wheel", (e) => {
     e.preventDefault();
+    const now = Date.now();
+    if (now - wheelLastAt > 260) wheelAccum = 0;
+    wheelLastAt = now;
+    const ax = Math.abs(e.deltaX), ay = Math.abs(e.deltaY);
+    const primary = ax > ay ? e.deltaX : e.deltaY;
+    if (Math.abs(primary) < 1) return;
+    // Normalize line/page wheel modes (Windows mice often report deltaMode=1 with deltaY=±3)
+    const norm = e.deltaMode === 1 ? primary * 40 : (e.deltaMode === 2 ? primary * 120 : primary);
+    wheelAccum += norm;
+    if (now - wheelLock < 90) return;
+    if (Math.abs(wheelAccum) < 30) return;
+    const dir = wheelAccum > 0 ? 1 : -1;
+    wheelAccum = 0;
     wheelLock = now;
     if (rightDown) rightUsed = true;
-    if (ax > ay || e.shiftKey || horizMode || rightDown) stepCategory((ax > ay ? e.deltaX : e.deltaY) > 0 ? 1 : -1);
-    else setIdx(idx + (e.deltaY > 0 ? 1 : -1), true);
-  }, { passive: false });
+    if (ax > ay || e.shiftKey || horizMode || rightDown) stepCategory(dir);
+    else setIdx(idx + dir, true);
+  }, { passive: false, capture: true });
 
   api.onHotbarLayer?.((name) => {
     const n = String(name || "").toLowerCase();

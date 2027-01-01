@@ -4,11 +4,29 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("aitherShell", {
   run: (cmd, arg) => ipcRenderer.send("aither-shell:run", { cmd: String(cmd || ""), arg }),
+  openExternal: (url) => {
+    const clean = String(url || "").trim();
+    if (/^https?:\/\//i.test(clean)) {
+      ipcRenderer.send("aither-shell:run", { cmd: "open.url", arg: clean });
+      return true;
+    }
+    return false;
+  },
+  openUrl: (url) => {
+    const clean = String(url || "").trim();
+    if (/^https?:\/\//i.test(clean)) {
+      ipcRenderer.send("aither-shell:run", { cmd: "open.url", arg: clean });
+      return true;
+    }
+    return false;
+  },
   ask: (prompt, speak, opts) => ipcRenderer.invoke("aither-shell:ask", {
     prompt: String(prompt || ""),
     speak: Boolean(speak),
     ...(opts && typeof opts === "object" ? opts : {}),
   }),
+  speak: (text) => ipcRenderer.invoke("aither-shell:speak", String(text || "")),
+  getPageContext: () => ipcRenderer.invoke("aither-shell:page-context"),
   dictateSubmit: (wavB64, aiPolish = true, format = "wav") => ipcRenderer.invoke("aither-shell:dictate-submit", { wavB64: String(wavB64 || ""), aiPolish: Boolean(aiPolish), format: String(format || "wav") }),
   getTelemetry: () => ipcRenderer.invoke("aither-shell:telemetry"),
   onTelemetry: (cb) => {
@@ -131,4 +149,18 @@ contextBridge.exposeInMainWorld("aitherShell", {
     method: String((opts && opts.method) || "GET").toUpperCase(),
     body: opts && opts.body !== undefined ? opts.body : undefined,
   }),
+  getModelRoute: (opts = {}) => ipcRenderer.invoke("aither-shell:model-route-get", opts && typeof opts === "object" ? opts : {}),
+  setModelRoute: (patch = {}) => ipcRenderer.invoke("aither-shell:model-route-set", patch && typeof patch === "object" ? patch : {}),
+  getQuotaStatus: (opts = {}) => ipcRenderer.invoke("aither-shell:quota-status", opts && typeof opts === "object" ? opts : {}),
+  getEdgeStatus: () => ipcRenderer.invoke("aither-shell:edge-status"),
+  runEdgeTriage: (opts = {}) => ipcRenderer.invoke("aither-shell:edge-triage", opts && typeof opts === "object" ? opts : {}),
+  getSwarmTelemetry: () => ipcRenderer.invoke("aither-shell:swarm-telemetry"),
+  dispatchSwarm: (opts = {}) => ipcRenderer.invoke("aither-shell:swarm-dispatch", opts && typeof opts === "object" ? opts : {}),
+  getWidgets: () => ipcRenderer.invoke("aither-shell:widgets-get"),
+  undoWidget: () => ipcRenderer.invoke("aither-shell:widgets-undo"),
+  onWidgetsChanged: (cb) => {
+    const fn = (_e, items) => cb(items);
+    ipcRenderer.on("aither-shell:widgets-changed", fn);
+    return () => ipcRenderer.removeListener("aither-shell:widgets-changed", fn);
+  },
 });

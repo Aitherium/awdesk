@@ -30,71 +30,12 @@ import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
-from urllib.parse import urlsplit
-
-DEFAULT_CONTROL_PLANE = "https://api.aitherium.com"
-GENESIS_PROXY_PREFIX = "/api/genesis"
-MCP_GATEWAY_HOSTS = frozenset({"mcp.aitherium.com", "gateway.aitherium.com"})
-MCP_GATEWAY_LOCAL_PORT = 8182
-
-
-def names_mcp_gateway(url: str, env: dict[str, str] | None = None) -> bool:
-    """True when ``url`` points at an MCP-only gateway rather than Genesis."""
-    source = os.environ if env is None else env
-    try:
-        parts = urlsplit((url or "").strip())
-        host = (parts.hostname or "").lower()
-        port = parts.port
-    except ValueError:
-        return False
-    if not host:
-        return False
-    hosts = set(MCP_GATEWAY_HOSTS)
-    for var in ("AITHER_MCP_URL", "AITHER_MCP_GATEWAY_URL"):
-        try:
-            other = urlsplit((source.get(var) or "").strip())
-            if other.hostname:
-                hosts.add(other.hostname.lower())
-                if other.port and host == other.hostname.lower() and port == other.port:
-                    return True
-        except ValueError:
-            continue
-    if host in ("127.0.0.1", "localhost", "::1"):
-        return port == MCP_GATEWAY_LOCAL_PORT
-    return host in hosts
-
-
-def resolve_genesis_url(env: dict[str, str] | None = None) -> str:
-    """Resolve the Genesis API base with MCP-gateway guard (never http://localhost:8001)."""
-    source = os.environ if env is None else env
-    for var in ("AITHER_GENESIS_URL", "AITHER_API_URL", "AITHER_GATEWAY_URL"):
-        explicit = (source.get(var) or "").strip()
-        if explicit and not names_mcp_gateway(explicit, source):
-            return explicit.rstrip("/")
-    portal = (source.get("AITHER_PORTAL_URL") or source.get("AITHER_ELYSIUM_URL") or "").strip()
-    if not portal or names_mcp_gateway(portal, source):
-        portal = DEFAULT_CONTROL_PLANE
-    return portal.rstrip("/") + GENESIS_PROXY_PREFIX
-
-
-def resolve_persona_events_url(env: dict[str, str] | None = None) -> str:
-    """Resolve awdesk bridge /events URL (default port 47931, matching bridge-server.cjs)."""
-    source = os.environ if env is None else env
-    explicit = (source.get("DESK_EVENTS_URL") or "").strip()
-    if explicit:
-        return explicit
-    bridge = (source.get("AWDESK_BRIDGE_URL") or "").strip().rstrip("/")
-    if bridge:
-        return f"{bridge}/events"
-    port = (source.get("DESK_BRIDGE_PORT") or "47931").strip() or "47931"
-    return f"http://127.0.0.1:{port}/events"
-
 
 VOICE_BASE = os.environ.get("AITHER_VOICE_URL", "https://127.0.0.1:8084/voice")
-GENESIS_URL = resolve_genesis_url()
-PERSONA_EVENTS = resolve_persona_events_url()
+GENESIS_URL = os.environ.get("AITHER_GENESIS_URL", "http://localhost:8001")
+PERSONA_EVENTS = os.environ.get("DESK_EVENTS_URL", "http://127.0.0.1:47831/events")
 CA_BUNDLE = os.environ.get(
-    "AITHER_CA_BUNDLE", r"D:\AitherOS-Fresh\AitherOS\config\certs\aithernet-ca-bundle.pem"
+    "AITHER_CA_BUNDLE", str(Path.home() / ".aither" / "tls" / "aithernet-ca-bundle.pem")
 )
 SESSION_ID = os.environ.get("DESK_VOICE_SESSION", "desk-voice-chat")
 SAMPLE_RATE = 16_000
@@ -110,27 +51,9 @@ def tls_context() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=CA_BUNDLE)
 
 
-def _auth_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
-    headers = {"Content-Type": "application/json"}
-    if extra:
-        headers.update(extra)
-    token = (os.environ.get("AITHER_API_KEY") or os.environ.get("AITHER_SESSION_TOKEN") or "").strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
-
-
-def post_json(
-    url: str,
-    payload: dict,
-    timeout: float,
-    context: ssl.SSLContext | None = None,
-    headers: dict[str, str] | None = None,
-) -> dict:
+def post_json(url: str, payload: dict, timeout: float, context: ssl.SSLContext | None = None) -> dict:
     request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode(),
-        headers=headers or {"Content-Type": "application/json"},
+        url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}
     )
     with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
         return json.loads(response.read())
@@ -220,10 +143,7 @@ def ask_agent(message: str) -> str:
     except (urllib.error.URLError, OSError, ValueError) as error:
         print(f"  (stream unavailable: {error}; falling back to /chat — this is slow)")
     data = post_json(
-        f"{GENESIS_URL}/chat",
-        {"message": message, "session_id": SESSION_ID},
-        timeout=300,
-        headers=_auth_headers(),
+        f"{GENESIS_URL}/chat", {"message": message, "session_id": SESSION_ID}, timeout=300
     )
     return (data.get("response") or "").strip()
 
@@ -233,7 +153,7 @@ def ask_agent_streaming(message: str) -> str:
     request = urllib.request.Request(
         f"{GENESIS_URL}/chat/stream",
         data=json.dumps({"message": message, "session_id": SESSION_ID}).encode(),
-        headers=_auth_headers({"Accept": "text/event-stream"}),
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
     )
     answer_parts: list[str] = []
     final = ""

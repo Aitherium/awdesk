@@ -83,7 +83,7 @@ function fakeDeps({ graphFind, failTools = [] } = {}) {
 }
 
 async function searchAll(center, query) {
-  const u = createUniversalSearch({ execFile: (_file, _args, _opts, cb) => cb(new Error("off")), platform: "linux", fsImpl: { readdirSync: () => [] },
+  const u = createUniversalSearch({ execFile: () => {}, platform: "linux", fsImpl: { readdirSync: () => [] },
     actionRows: () => [], roots: () => [], screenshotDir: () => "nowhere", searchClient: { discover: async () => ({ ok: false, error: "off" }) } });
   for (const p of center.providers()) u.register(p);
   return u.run(query, { phase: "all" });

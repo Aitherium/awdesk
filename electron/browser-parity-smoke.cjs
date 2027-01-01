@@ -262,14 +262,15 @@ app.whenReady().then(async () => {
   expect("resume everywhere: hidden again", await until(async () => !wc.isLoading() && (await shown("#box")) === "none", 6000), await shown("#box"));
 
   // Tracking: a page address loses its click identifiers before the request leaves,
-  // the other parameter and the fragment stay, and requests carry Sec-GPC and DNT.
+  // the other parameter and the fragment stay, and Sec-GPC / DNT stay off by default
+  // so Electron does not alphabetically re-sort HTTP/2 headers via onBeforeSendHeaders.
   seen.length = 0;
   await wc.loadURL(`${base}/find?utm_source=newsletter&id=7&fbclid=AbC123#top`).catch(() => {});
   await until(() => !wc.isLoading() && wc.getURL().includes("/find?"));
   expect("tracking parameters are stripped from the address", wc.getURL() === `${base}/find?id=7#top`, wc.getURL());
   const finds = seen.filter((r) => r.url.startsWith("/find"));
   expect("the server never sees them", finds.length >= 1 && finds.every((r) => r.url === "/find?id=7"), finds);
-  expect("requests carry Sec-GPC: 1 and DNT: 1", finds.length >= 1 && finds.every((r) => r.gpc === "1" && r.dnt === "1"), finds);
+  expect("requests omit Sec-GPC and DNT by default (native header order preserved)", finds.length >= 1 && finds.every((r) => r.gpc === undefined && r.dnt === undefined), finds);
 
   // Translate: a German page is offered (its lang attribute lies; the text decides),
   // and Translate rewrites the text in place and names the model that did it.
@@ -321,7 +322,7 @@ app.whenReady().then(async () => {
   await wc.loadURL(`${base}/login`).catch(() => {});
   await loaded(wc, "/login");
   await sleep(400); // did-stop-loading has attached the capture listener
-  await wc.executeJavaScript("document.querySelector('[name=u]').value='david';document.querySelector('[name=p]').value='s3cret!\"x';document.getElementById('go').click();");
+  await wc.executeJavaScript("document.querySelector('[name=u]').value='alice';document.querySelector('[name=p]').value='s3cret!\"x';document.getElementById('go').click();");
   const offer = await until(() => { const n = bw.__noticeForTest(active()); return n && n.kind === "password-save" ? n : null; });
   expect("a submitted login is offered for saving", Boolean(offer), bw.__noticeForTest(active()));
   // The landing page asks for notifications on top of the offer: the prompt takes the
@@ -339,12 +340,12 @@ app.whenReady().then(async () => {
       && bw.getPermissionStore().list().length === 0, { early, still, list: bw.getPermissionStore().list() });
     await bw.noticeAction("dismiss");
     const back = await until(() => { const n = bw.__noticeForTest(active()); return n && n.kind === "password-save" ? n : null; });
-    expect("the save offer comes back after the prompt is answered", Boolean(back) && back.data.username === "david"
+    expect("the save offer comes back after the prompt is answered", Boolean(back) && back.data.username === "alice"
       && bw.getPermissionStore().list().length === 0, bw.__noticeForTest(active()));
   }
   if (bw.__noticeForTest(active())) await bw.noticeAction("password-save");
   const saved = bw.getVault().list();
-  expect("the password is saved for the origin", saved.length === 1 && saved[0].username === "david", saved);
+  expect("the password is saved for the origin", saved.length === 1 && saved[0].username === "alice", saved);
   const onDisk = fs.readFileSync(path.join(userData, "browser-passwords.json"), "utf8");
   expect("the vault file never holds the plaintext", !onDisk.includes("s3cret"), "plaintext found");
   await wc.loadURL(`${base}/login`).catch(() => {});
@@ -466,15 +467,16 @@ app.whenReady().then(async () => {
     // the page view moves down with it; the bar shows the folder.
     const chromeWc = bw.getWindow().webContents;
     const pageY = () => bw.getState().rail.rects.page.y;
-    expect("the bookmarks bar is off by default", bw.getState().chromeHeight === bw.CHROME_HEIGHT && bw.getState().bookmarksBar === null
-      && pageY() === bw.CHROME_HEIGHT, { h: bw.getState().chromeHeight, y: pageY() });
+    const dm = (bw.getState().uiDensity && bw.getState().uiDensity.metrics) || { chromeHeight: bw.CHROME_HEIGHT, bookmarksBarHeight: bw.BOOKMARKS_BAR_HEIGHT };
+    expect("the bookmarks bar is off by default", bw.getState().chromeHeight === dm.chromeHeight && bw.getState().bookmarksBar === null
+      && pageY() === dm.chromeHeight, { h: bw.getState().chromeHeight, y: pageY(), dm });
     bw.runBrowserAction("bookmarks-bar");
-    const tall = bw.CHROME_HEIGHT + bw.BOOKMARKS_BAR_HEIGHT;
+    const tall = dm.chromeHeight + dm.bookmarksBarHeight;
     expect("Ctrl+Shift+B shows the bar and the page moves down", bw.getState().chromeHeight === tall && pageY() === tall,
       { h: bw.getState().chromeHeight, y: pageY() });
-    const barDrawn = await until(() => chromeWc.executeJavaScript("(() => { const b = document.getElementById('bmbar'); return !b.hidden"
-      + " && Math.round(b.getBoundingClientRect().height) === 30 && Math.round(document.getElementById('top').getBoundingClientRect().height) === 108"
-      + " ? [...b.querySelectorAll('button')].map((x) => x.textContent).join('|') : ''; })()"));
+    const barDrawn = await until(() => chromeWc.executeJavaScript(`(() => { const b = document.getElementById('bmbar'); return !b.hidden`
+      + ` && Math.round(b.getBoundingClientRect().height) === ${dm.bookmarksBarHeight} && Math.round(document.getElementById('top').getBoundingClientRect().height) === ${tall}`
+      + ` ? [...b.querySelectorAll('button')].map((x) => x.textContent).join('|') : ''; })()`));
     expect("the toolbar draws the bar with the folder on it", /Work/.test(barDrawn || ""), barDrawn || await chromeWc.executeJavaScript("(() => { const b = document.getElementById('bmbar'); return [b.hidden, b.getBoundingClientRect().height, document.getElementById('top').getBoundingClientRect().height, b.textContent, getComputedStyle(document.documentElement).getPropertyValue('--chrome-h')]; })()"));
     // A click on a bar item opens that bookmark; the bar opens nothing that is not one.
     const barUrl = `${base}/done?bar=1`;
@@ -494,7 +496,7 @@ app.whenReady().then(async () => {
     lib.removeBookmark(barUrl);
     bw.__showTabForTest(marks.tabId);
     bw.runBrowserAction("bookmarks-bar");
-    expect("Ctrl+Shift+B again hides it", bw.getState().chromeHeight === bw.CHROME_HEIGHT && pageY() === bw.CHROME_HEIGHT, bw.getState().chromeHeight);
+    expect("Ctrl+Shift+B again hides it", bw.getState().chromeHeight === dm.chromeHeight && pageY() === dm.chromeHeight, bw.getState().chromeHeight);
 
     await js(marks.lwc, `${markRow}.querySelector('[data-act=delete]').click(); 0`);
     const deleted = await until(() => !lib.isBookmarked(markUrl));

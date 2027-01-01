@@ -2,8 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self' http://127.0.0.1:* http://localhost:*; img-src data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
 <title>Aither Fairy Action Card</title>
+<link rel="stylesheet" href="./darkglass-theme.css" />
+<link rel="stylesheet" href="../shared/win-controls.css" />
+<script src="../shared/win-controls.js"></script>
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -14,8 +17,8 @@
   .bubble {
     width: 100%; height: 100%;
     padding: 11px 13px;
-    background: linear-gradient(180deg, rgba(12, 14, 19, 0.98) 0%, rgba(7, 8, 11, 0.99) 100%);
-    border: 1px solid rgba(0, 229, 255, 0.45);
+    background: linear-gradient(180deg, rgba(22, 24, 28, 0.98) 0%, rgba(17, 18, 20, 0.99) 100%);
+    border: 1px solid color-mix(in srgb, var(--accent-primary, #6ea8fe) 45%, transparent);
     border-radius: 14px;
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.82);
     display: flex; flex-direction: column; gap: 8px;
@@ -33,10 +36,10 @@
     width: 36px; height: 36px; flex: none;
     border-radius: 50%;
     overflow: hidden;
-    border: 1.5px solid rgba(0, 229, 255, 0.72);
-    background: radial-gradient(circle at 32% 28%, rgba(0, 229, 255, 0.28), rgba(12, 14, 19, 0.96));
+    border: 1.5px solid color-mix(in srgb, var(--accent-primary, #6ea8fe) 72%, transparent);
+    background: radial-gradient(circle at 32% 28%, rgba(110, 168, 254, 0.28), rgba(22, 24, 28, 0.96));
     display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 0 12px rgba(0, 229, 255, 0.18);
+    box-shadow: 0 0 12px rgba(110, 168, 254, 0.18);
   }
   .portrait img {
     width: 100%; height: 100%; object-fit: cover; display: none;
@@ -45,7 +48,7 @@
   .portrait.has-img .monogram { display: none; }
   .monogram {
     font: 800 14px/1 "JetBrains Mono", monospace;
-    color: #00E5FF;
+    color: var(--accent-primary, #6ea8fe);
     letter-spacing: 0.4px;
   }
   .hdr-meta {
@@ -54,7 +57,7 @@
   .hdr-top {
     display: flex; align-items: center; gap: 6px; min-width: 0;
     font: 700 10.5px/1 "JetBrains Mono", monospace;
-    letter-spacing: 0.6px; color: #00E5FF;
+    letter-spacing: 0.6px; color: var(--accent-primary, #6ea8fe);
   }
   .hdr-pills {
     display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0;
@@ -104,13 +107,13 @@
     color: #CBD5E1; font: 600 10px/1.2 "JetBrains Mono", monospace;
     display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
   }
-  .hbtn:hover:not(:disabled) { border-color: #00E5FF; color: #00E5FF; background: rgba(0, 229, 255, 0.10); }
+  .hbtn:hover:not(:disabled) { border-color: var(--accent-primary, #6ea8fe); color: var(--accent-primary, #6ea8fe); background: rgba(110, 168, 254, 0.10); }
   .hbtn:disabled { opacity: 0.45; cursor: default; }
-  .hbtn.pinned { background: #00E5FF; border-color: #00E5FF; color: #07080B; }
+  .hbtn.pinned { background: var(--accent-primary, #6ea8fe); border-color: var(--accent-primary, #6ea8fe); color: #111214; }
   .hbtn.primary-act {
-    border-color: rgba(0, 229, 255, 0.48); color: #67E8F9; background: rgba(0, 229, 255, 0.10);
+    border-color: rgba(110, 168, 254, 0.48); color: #9ec5fe; background: rgba(110, 168, 254, 0.10);
   }
-  .hbtn.primary-act:hover:not(:disabled) { background: rgba(0, 229, 255, 0.22); color: #ECFEFF; }
+  .hbtn.primary-act:hover:not(:disabled) { background: rgba(110, 168, 254, 0.22); color: #e6e8ec; }
   .hbtn.thread-link {
     display: none; border-color: rgba(56, 189, 248, 0.4); color: #7DD3FC;
   }
@@ -118,7 +121,7 @@
   .hbtn.close:hover { border-color: #FB7185; color: #FB7185; background: rgba(251, 113, 133, 0.12); }
 
   .card-body {
-    flex: 1; min-height: 0; max-height: 220px; overflow-y: auto;
+    flex: 1; min-height: 0; overflow-y: auto;
     display: flex; flex-direction: column; gap: 7px; padding-right: 3px;
     scrollbar-width: thin; scrollbar-color: #263148 #07080B;
   }
@@ -152,17 +155,17 @@
   }
   .msg.ai {
     align-self: flex-start;
-    background: rgba(15, 23, 42, 0.85);
-    border: 1px solid rgba(0, 229, 255, 0.22);
-    color: #F1F5F9;
+    background: rgba(22, 24, 28, 0.88);
+    border: 1px solid rgba(110, 168, 254, 0.22);
+    color: #e6e8ec;
   }
   .msg.me {
     align-self: flex-end;
-    background: rgba(0, 229, 255, 0.14);
-    border: 1px solid rgba(0, 229, 255, 0.42);
-    color: #ECFEFF;
+    background: rgba(110, 168, 254, 0.14);
+    border: 1px solid rgba(110, 168, 254, 0.42);
+    color: #e6e8ec;
   }
-  .msg.thinking { color: #94A3B8; font-style: italic; }
+  .msg.thinking { color: #9096a2; font-style: italic; }
 
   .opts-row {
     display: none; flex-wrap: wrap; gap: 6px;
@@ -171,31 +174,31 @@
   .opt-btn {
     all: unset; cursor: pointer;
     padding: 5px 10px; border-radius: 8px;
-    background: rgba(30, 41, 59, 0.88);
-    border: 1px solid rgba(148, 163, 184, 0.34);
-    color: #E2E8F0; font: 600 11.5px/1.2 "Inter", system-ui, sans-serif;
+    background: rgba(31, 34, 40, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #e6e8ec; font: 600 11.5px/1.2 "Inter", system-ui, sans-serif;
   }
-  .opt-btn:hover:not(:disabled) { border-color: #00E5FF; color: #FFF; background: rgba(0, 229, 255, 0.16); }
-  .opt-btn.rec { border-color: #00E5FF; background: rgba(0, 229, 255, 0.16); color: #ECFEFF; }
+  .opt-btn:hover:not(:disabled) { border-color: var(--accent-primary, #6ea8fe); color: #FFF; background: rgba(110, 168, 254, 0.16); }
+  .opt-btn.rec { border-color: var(--accent-primary, #6ea8fe); background: rgba(110, 168, 254, 0.16); color: #e6e8ec; }
   .opt-btn:disabled { opacity: 0.45; cursor: default; }
 
   .reply-row {
     display: flex; align-items: center; gap: 6px;
-    padding-top: 4px; border-top: 1px solid rgba(148, 163, 184, 0.16);
+    padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
   .reply-in {
     flex: 1; min-width: 0;
-    background: #060911; border: 1px solid rgba(148, 163, 184, 0.24);
-    border-radius: 8px; padding: 7px 10px; color: #F8FAFC;
+    background: #111214; border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px; padding: 7px 10px; color: #e6e8ec;
     font: 12.5px/1.3 "Inter", "Segoe UI", system-ui, sans-serif; outline: none;
   }
-  .reply-in:focus { border-color: #00E5FF; box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.16); }
+  .reply-in:focus { border-color: var(--accent-primary, #6ea8fe); box-shadow: 0 0 0 2px rgba(110, 168, 254, 0.16); }
   .send-btn {
     all: unset; cursor: pointer; padding: 7px 11px; border-radius: 8px;
-    background: rgba(0, 229, 255, 0.16); border: 1px solid rgba(0, 229, 255, 0.48);
-    color: #00E5FF; font: 650 11.5px/1 "Inter", system-ui, sans-serif; white-space: nowrap;
+    background: rgba(110, 168, 254, 0.16); border: 1px solid rgba(110, 168, 254, 0.48);
+    color: var(--accent-primary, #6ea8fe); font: 650 11.5px/1 "Inter", system-ui, sans-serif; white-space: nowrap;
   }
-  .send-btn:hover:not(:disabled) { background: rgba(0, 229, 255, 0.26); color: #FFF; }
+  .send-btn:hover:not(:disabled) { background: rgba(110, 168, 254, 0.26); color: #FFF; }
   .send-btn:disabled { opacity: 0.45; cursor: default; }
 
   .actions-bar {
@@ -206,6 +209,34 @@
     font: 500 10px/1 "JetBrains Mono", monospace; color: #94A3B8;
   }
   .ftr .sub { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queue-bar {
+    display: none; align-items: center; gap: 5px;
+    padding: 4px 7px; border-radius: 8px;
+    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(110, 168, 254, 0.28);
+    font: 600 10.5px/1.1 "JetBrains Mono", monospace; color: #CBD5E1;
+  }
+  .queue-bar.show { display: flex; }
+  .queue-bar .q-count { flex: 1; color: #93C5FD; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .queue-drawer {
+    display: none; flex-direction: column; gap: 4px;
+    max-height: 145px; overflow-y: auto;
+    padding: 5px; border-radius: 8px;
+    background: rgba(7, 8, 11, 0.94);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+  }
+  .queue-drawer.show { display: flex; }
+  .q-item {
+    all: unset; cursor: pointer; display: flex; align-items: center; gap: 6px;
+    padding: 5px 7px; border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(22, 24, 28, 0.85); color: #CBD5E1;
+    font: 500 11px/1.25 "Inter", system-ui, sans-serif;
+  }
+  .q-item:hover { border-color: var(--accent-primary, #6ea8fe); color: #FFF; }
+  .q-item.active { border-color: var(--accent-primary, #6ea8fe); background: rgba(110, 168, 254, 0.16); color: #FFF; }
+  .q-item .q-id { font: 700 9.5px/1 "JetBrains Mono", monospace; color: #7DD3FC; flex: none; }
+  .q-item .q-t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -226,13 +257,21 @@
     </div>
     <span class="spacer"></span>
     <div class="hdr-btns">
-      <button class="hbtn" id="readBtn" title="Read aloud via Aither Voice">🔊</button>
+      <button class="hbtn" id="readBtn" title="Read aloud via Aither Voice"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button>
       <button class="hbtn" id="histBtn" title="Recall previous fairy message">↺</button>
       <button class="hbtn" id="pinBtn" title="Pin bubble so it stays open">Pin</button>
       <button class="hbtn" id="micBtn" title="Speak your reply (AI Voice Dictate)">◉</button>
       <button class="hbtn close" id="closeBtn" title="Dismiss (Esc)">×</button>
     </div>
   </div>
+  <div class="queue-bar" id="queueBar">
+    <button class="hbtn" id="qPrevBtn" title="Previous waiting card">‹</button>
+    <span class="q-count" id="qCount">0 waiting</span>
+    <button class="hbtn" id="qNextBtn" title="Next waiting card">›</button>
+    <button class="hbtn" id="qListBtn" title="Show all waiting decision cards">All</button>
+    <button class="hbtn" id="qRefreshBtn" title="Refresh decision queue">↻</button>
+  </div>
+  <div class="queue-drawer" id="queueDrawer"></div>
   <div class="card-body" id="cardBody">
     <div class="ctx-box" id="ctxBox">
       <div class="ctx-title" id="ctxTitle"></div>
@@ -247,7 +286,7 @@
   </div>
   <div class="actions-bar">
     <button class="hbtn" id="copyBtn" title="Copy full context">Copy</button>
-    <button class="hbtn" id="chatBtn" title="Open in awcopilot Chat with context">Chat</button>
+    <button class="hbtn" id="chatBtn" title="Open in awconnect Chat with context">Chat</button>
     <button class="hbtn primary-act" id="fixBtn" title="Dispatch autonomous fix (Copilot Fusion + local/platform agents + Issue/PR/Review)">Fix with Aither</button>
     <button class="hbtn thread-link" id="threadBtn" title="Open thread in browser">Open Thread ↗</button>
     <button class="hbtn" id="snoozeBtn" title="Snooze for 15 minutes">Snooze 15m</button>
@@ -283,11 +322,88 @@
   const copyBtn = document.getElementById("copyBtn");
   const threadBtn = document.getElementById("threadBtn");
   const snoozeBtn = document.getElementById("snoozeBtn");
+  const queueBar = document.getElementById("queueBar");
+  const qCount = document.getElementById("qCount");
+  const qPrevBtn = document.getElementById("qPrevBtn");
+  const qNextBtn = document.getElementById("qNextBtn");
+  const qListBtn = document.getElementById("qListBtn");
+  const qRefreshBtn = document.getElementById("qRefreshBtn");
+  const queueDrawer = document.getElementById("queueDrawer");
+  let inboxCards = [];
+  let inboxIdx = 0;
+  let drawerOpen = false;
   const CARD_ACTION_RE = /^(?:@[A-Za-z0-9_-]+|\/[A-Za-z0-9_.:-]+)\b|\b(?:go\s+fix|fix\s+it|fix\s+this|fix\s+the|resolve(?:\s+it|\s+this)?|investigate(?:\s+it|\s+this)?|open\s+a\s+pr|make\s+a\s+pr|create\s+a\s+pr|file\s+an?\s+issue|handle\s+it|take\s+care\s+of|repair|patch(?:\s+it|\s+this)?|deploy(?:\s+it|\s+this)?|restart(?:\s+it|\s+this)?|debug(?:\s+it|\s+this)?)\b/i;
+  const APPROVE_REPLY_RE = /^(?:approve|approved|allow|allowed|yes|yep|yeah|ok|okay|confirm|confirmed|accept|accepted|lgtm|proceed|go\s+ahead)$/i;
+  const DENY_REPLY_RE = /^(?:deny|denied|reject|rejected|no|nope|block|blocked|cancel|decline|declined|stop)$/i;
   function isCardActionDirective(text) {
     const s = String(text || "").trim();
     return Boolean(s && CARD_ACTION_RE.test(s));
   }
+  function normalizeDecisionText(text) {
+    return String(text || "").trim().toLowerCase().replace(/[.!?,]+$/g, "").trim();
+  }
+  function parseDecisionReplyIntent(text) {
+    const norm = normalizeDecisionText(text);
+    if (!norm) return "";
+    if (APPROVE_REPLY_RE.test(norm)) return "approve";
+    if (DENY_REPLY_RE.test(norm)) return "deny";
+    return "";
+  }
+  function matchDecisionOption(text, options) {
+    const list = Array.isArray(options) ? options : [];
+    const norm = normalizeDecisionText(text);
+    if (!norm || !list.length) return null;
+    for (const o of list) {
+      const k = normalizeDecisionText(o?.key);
+      const l = normalizeDecisionText(o?.label);
+      if (k && norm === k) return o;
+      if (l && norm === l) return o;
+    }
+    const intent = parseDecisionReplyIntent(norm);
+    if (intent === "approve") {
+      return list.find((o) => /^(?:approve|allow|yes|confirm|accept|ok)\b/i.test(String(o?.key || "")))
+        || list.find((o) => /^(?:approve|allow|yes|confirm|accept|ok)\b/i.test(String(o?.label || "")))
+        || null;
+    }
+    if (intent === "deny") {
+      return list.find((o) => /^(?:deny|reject|no|block|cancel|decline|stop)\b/i.test(String(o?.key || "")))
+        || list.find((o) => /^(?:deny|reject|no|block|cancel|decline|stop)\b/i.test(String(o?.label || "")))
+        || null;
+    }
+    return null;
+  }
+  async function resolvePendingDecisionTarget(payload) {
+    const p = payload || {};
+    const cid = String(p.cardId || p.card_id || "").trim();
+    if (cid) {
+      return { id: cid, options: Array.isArray(p.options) ? p.options : [] };
+    }
+    if (typeof api.getInbox !== "function") return null;
+    try {
+      const inbox = await Promise.race([
+        Promise.resolve(api.getInbox()),
+        new Promise((resolve) => setTimeout(() => resolve([]), 3000)),
+      ]);
+      const cards = Array.isArray(inbox) ? inbox.filter((c) => c && c.id && String(c.status || "open").toLowerCase() === "open") : [];
+      if (!cards.length) return null;
+      const hay = `${p.title || ""} ${p.text || ""} ${p.summary || ""}`.trim();
+      const idMatch = hay.match(/\bd-[a-z0-9]{4,}\b/i);
+      if (idMatch) {
+        const byId = cards.find((c) => String(c.id).toLowerCase() === idMatch[0].toLowerCase());
+        if (byId) return { id: String(byId.id), options: Array.isArray(byId.options) ? byId.options : [] };
+      }
+      const cleanHay = hay.replace(/^aither\s+needs\s+you(?:\s+now)?\s*:\s*/i, "").trim().toLowerCase();
+      if (!cleanHay) return null;
+      for (const c of cards) {
+        const t = String(c.title || "").trim().toLowerCase();
+        if (t.length >= 10 && (cleanHay.includes(t) || t.includes(cleanHay.slice(0, 48)))) {
+          return { id: String(c.id), options: Array.isArray(c.options) ? c.options : [] };
+        }
+      }
+    } catch { /* ignore inbox lookup error */ }
+    return null;
+  }
+  let suppressNextFocusStatus = false;
 
   let stepTimer = null;
   let hideTimer = null;
@@ -388,8 +504,14 @@
     if (answered && !pinned && !busy) { if (!hideTimer) scheduleHide(1200, { afterAnswer: true }); return; }
     scheduleHide(4500);
   });
-  replyIn.addEventListener("focus", () => { engaged = true; answered = false; setPinned(true); subEl.textContent = "replying · pinned"; });
-  document.getElementById("closeBtn").addEventListener("click", () => api.run?.("bubble.close"));
+  replyIn.addEventListener("focus", () => {
+    if (suppressNextFocusStatus) { suppressNextFocusStatus = false; return; }
+    engaged = true; answered = false; setPinned(true); subEl.textContent = "replying · pinned";
+  });
+  window.initAwnixWinControls?.({ closeBtnSelector: "#closeBtn", closeCmd: "bubble.close", bindCtrlW: false });
+  if (!window.initAwnixWinControls) {
+    document.getElementById("closeBtn").addEventListener("click", () => api.run?.("bubble.close"));
+  }
   pinBtn.addEventListener("click", () => {
     setPinned(!pinned);
     if (pinned) answered = false;
@@ -405,7 +527,7 @@
     const text = String(p.text || p.summary || p.title || "").trim();
     if (!text) return;
     engaged = true; cancelHide();
-    subEl.textContent = "🔊 narrating via Chatterbox…";
+    subEl.textContent = "narrating via Chatterbox...";
     api.run?.("voice.speak", {
       text,
       voice: p.voice || "chatterbox:aither",
@@ -434,7 +556,7 @@
           prefill,
         });
         if (res === undefined || res?.ok !== false) {
-          subEl.textContent = "opened in awcopilot · reply there";
+          subEl.textContent = "opened in awconnect · reply there";
           setTimeout(() => api?.run?.("bubble.close"), 220);
           return;
         }
@@ -453,9 +575,17 @@
   snoozeBtn.addEventListener("click", async () => {
     engaged = true; cancelHide();
     const p = activePayload || {};
+    const cid = String(p.cardId || "").trim();
     try {
-      await api.run?.("bubble.snooze", { cardId: p.cardId || "", minutes: 15 });
+      await api.run?.("bubble.snooze", { cardId: cid, minutes: 15 });
     } catch { /* ignore */ }
+    if (cid) inboxCards = inboxCards.filter((x) => String(x?.id || "") !== cid);
+    if (inboxCards.length > 0) {
+      inboxIdx = Math.min(inboxIdx, inboxCards.length - 1);
+      showInboxCardAt(inboxIdx);
+      subEl.textContent = `snoozed 15m · ${inboxCards.length} remaining`;
+      return;
+    }
     subEl.textContent = "snoozed 15m";
     api.run?.("bubble.close");
   });
@@ -468,13 +598,77 @@
     subEl.textContent = `↺ history ${logPos + 1}/${bubbleLog.length} · pinned`;
   });
 
-  function appendMsg(role, text, extraCls = "") {
+  let fitRaf = 0;
+  let lastFitW = 0;
+  let lastFitH = 0;
+  function computeTargetWidth() {
+    const p = activePayload || {};
+    const tLen = String(p.title || "").length;
+    const bodyLen = String(p.text || "").length;
+    const sumLen = (p.summary && p.summary !== p.text) ? String(p.summary).length : 0;
+    const factsChars = Array.isArray(p.facts) ? p.facts.reduce((acc, f) => acc + String(f || "").length + 18, 0) : 0;
+    const total = tLen + bodyLen + sumLen + factsChars;
+    if (total > 420) return 540;
+    if (total > 220) return 500;
+    if (total > 120) return 460;
+    return 430;
+  }
+  function scheduleAutoFit({ scrollToTop = false, force = false } = {}) {
+    if (typeof requestAnimationFrame !== "function" || typeof getComputedStyle !== "function") {
+      if (scrollToTop && cardBody) cardBody.scrollTop = 0;
+      return;
+    }
+    if (fitRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(fitRaf);
+    fitRaf = requestAnimationFrame(() => {
+      fitRaf = 0;
+      const targetW = computeTargetWidth();
+      // Measure natural height of all visible children (including full cardBody content without clipping)
+      const style = getComputedStyle(bubble);
+      const padV = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const gap = parseFloat(style.rowGap || style.gap) || 8;
+      let visibleChildren = 0;
+      let contentH = padV + 4; // +4 for borders/rounding breathing room
+      for (const child of (bubble.children || [])) {
+        if (getComputedStyle(child).display === "none") continue;
+        visibleChildren += 1;
+        if (child === cardBody) {
+          contentH += Math.max(child.scrollHeight || 0, 44);
+        } else {
+          contentH += Math.ceil((child.getBoundingClientRect?.().height) || 0);
+        }
+      }
+      if (visibleChildren > 1) contentH += gap * (visibleChildren - 1);
+      const targetH = Math.ceil(Math.max(270, contentH));
+      if (force || Math.abs(targetW - lastFitW) >= 4 || Math.abs(targetH - lastFitH) >= 4) {
+        lastFitW = targetW;
+        lastFitH = targetH;
+        api.run?.("bubble.resize", { width: targetW, height: targetH });
+        // Second pass after width change settles line wrapping
+        if (typeof window !== "undefined" && Math.abs(targetW - (window.innerWidth || targetW)) >= 8) {
+          setTimeout(() => scheduleAutoFit({ scrollToTop }), 60);
+        }
+      }
+      if (scrollToTop) {
+        cardBody.scrollTop = 0;
+      }
+    });
+  }
+
+  function appendMsg(role, text, extraCls = "", { autoScroll = true } = {}) {
     const div = document.createElement("div");
     div.className = `msg ${role}` + (extraCls ? ` ${extraCls}` : "");
     div.textContent = text;
     threadEl.appendChild(div);
-    cardBody.scrollTop = cardBody.scrollHeight;
+    if (autoScroll) cardBody.scrollTop = cardBody.scrollHeight;
+    scheduleAutoFit({ scrollToTop: !autoScroll });
     return div;
+  }
+
+  function isTerminalCardConflict(res) {
+    if (!res || typeof res !== "object") return false;
+    if (res.alreadySettled === true || Number(res.status) === 409) return true;
+    const msg = `${res.error || ""} ${res.detail || ""} ${res.reason || ""}`.toLowerCase();
+    return /\b409\b|already\s+(?:answered|cancelled|canceled|resolved|expired|closed)|no\s+longer\s+open|\bnot\s+open\b/.test(msg);
   }
 
   function renderOptions(payload) {
@@ -513,6 +707,13 @@
             answered = true;
             engaged = false;
             setPinned(false);
+          } else if (isTerminalCardConflict(ok)) {
+            didAnswer = true;
+            ackDiv.textContent = `Aither: This card was already cancelled or settled elsewhere — cleared from your inbox.`;
+            subEl.textContent = `✓ Already settled · Clearing…`;
+            answered = true;
+            engaged = false;
+            setPinned(false);
           } else {
             const errTxt = (ok && typeof ok === "object" && (ok.error || ok.detail)) ? ` (${String(ok.error || ok.detail).slice(0, 80)})` : "";
             ackDiv.textContent = `Aither: Couldn't submit '${lbl}'${errTxt} — retry or reply below.`;
@@ -525,7 +726,19 @@
           optsRow.querySelectorAll("button").forEach((b) => { b.disabled = false; });
         } finally {
           busy = false;
-          if (didAnswer) scheduleHide(2400, { afterAnswer: true });
+          if (didAnswer) {
+            const doneId = String(payload.cardId || "").trim();
+            if (doneId) inboxCards = inboxCards.filter((x) => String(x?.id || "") !== doneId);
+            if (inboxCards.length > 0) {
+              setTimeout(() => {
+                inboxIdx = Math.min(inboxIdx, inboxCards.length - 1);
+                showInboxCardAt(inboxIdx);
+                subEl.textContent = `✓ answered · showing ${inboxIdx + 1}/${inboxCards.length}`;
+              }, 900);
+            } else {
+              scheduleHide(2400, { afterAnswer: true });
+            }
+          }
         }
       });
       optsRow.appendChild(btn);
@@ -583,8 +796,12 @@
     if (!instant && last && last.role === "assistant" && last.text === full) return;
     if (instant) threadEl.innerHTML = "";
     history.push({ role: "assistant", text: full });
-    const node = appendMsg("ai", instant ? full : "");
-    if (instant) return;
+    const node = appendMsg("ai", instant ? full : "", "", { autoScroll: false });
+    if (instant) {
+      cardBody.scrollTop = 0;
+      scheduleAutoFit({ scrollToTop: true, force: true });
+      return;
+    }
 
     const durationMs = Math.max(800, Number(payload.durationMs || Math.max(1200, full.split(/\s+/).length * 260)));
     const words = full.split(/\s+/);
@@ -594,10 +811,13 @@
     stepTimer = setInterval(() => {
       idx += 1;
       node.textContent = words.slice(0, idx).join(" ");
-      cardBody.scrollTop = cardBody.scrollHeight;
+      if (idx === 1 || idx % 6 === 0 || idx >= words.length) {
+        scheduleAutoFit({ scrollToTop: true });
+      }
       if (idx >= words.length) {
         clearInterval(stepTimer);
         stepTimer = null;
+        scheduleAutoFit({ scrollToTop: true, force: true });
         if (pinned) {
           subEl.textContent = "● waiting on you · pinned (× to close)";
         } else {
@@ -675,36 +895,104 @@
     if (fixBtn) fixBtn.disabled = true;
     appendMsg("me", text);
     history.push({ role: "user", text });
-    const isAction = isCardActionDirective(text);
-    const waitEl = appendMsg("ai", isAction ? "Dispatching autonomous fix (Copilot Fusion + agents)…" : "Thinking…", "thinking");
-    subEl.textContent = isAction ? "dispatching…" : "thinking…";
+    const p = activePayload || {};
+    const decisionIntent = parseDecisionReplyIntent(text);
+    const directOption = matchDecisionOption(text, p.options);
+    const wantsDecisionResolve = Boolean(
+      typeof api.answerCard === "function" && (directOption || (decisionIntent && (p.cardId || p.category === "speech" || p.category === "decision" || /\(G\d+\)|needs you/i.test(`${p.title || ""} ${p.text || ""}`))))
+    );
+    const isAction = !wantsDecisionResolve && isCardActionDirective(text);
+    const waitEl = appendMsg(
+      "ai",
+      wantsDecisionResolve ? `Submitting '${text}'…` : (isAction ? "Dispatching autonomous fix (Copilot Fusion + agents)…" : "Thinking…"),
+      "thinking",
+    );
+    subEl.textContent = wantsDecisionResolve ? "submitting decision…" : (isAction ? "dispatching…" : "thinking…");
+    let didAnswerCard = false;
     try {
+      if (wantsDecisionResolve) {
+        const targetCard = await resolvePendingDecisionTarget(p);
+        if (targetCard && targetCard.id) {
+          const matchedOpt = matchDecisionOption(text, targetCard.options) || directOption;
+          const submitKey = String(matchedOpt?.key || decisionIntent || "").trim();
+          const submitLbl = String(matchedOpt?.label || submitKey || text).trim();
+          if (submitKey) {
+            optsRow.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+            const ok = await Promise.race([
+              Promise.resolve(api.answerCard(targetCard.id, submitKey)),
+              new Promise((resolve) => setTimeout(() => resolve("__timeout__"), 15000)),
+            ]);
+            waitEl.classList.remove("thinking");
+            if (ok === "__timeout__") {
+              waitEl.textContent = `Timed out submitting '${submitLbl}' for ${targetCard.id} — retry or open awdesk Decisions.`;
+              subEl.textContent = "! Timed out · pinned";
+              optsRow.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+            } else if (ok !== false && !(ok && typeof ok === "object" && ok.ok === false)) {
+              didAnswerCard = true;
+              waitEl.textContent = `Got it — '${submitLbl}' submitted (${targetCard.id}).`;
+              history.push({ role: "assistant", text: waitEl.textContent });
+              subEl.textContent = `✓ Answered: ${submitLbl} · Closing…`;
+              answered = true;
+              engaged = false;
+              setPinned(false);
+            } else if (isTerminalCardConflict(ok)) {
+              didAnswerCard = true;
+              const doneId = String(targetCard.id || "").trim();
+              if (doneId) inboxCards = inboxCards.filter((x) => String(x?.id || "") !== doneId);
+              renderQueueUi();
+              waitEl.textContent = `Card ${targetCard.id} was already cancelled or settled elsewhere — cleared from your inbox.`;
+              history.push({ role: "assistant", text: waitEl.textContent });
+              subEl.textContent = `✓ Already settled · Clearing…`;
+              answered = true;
+              engaged = false;
+              setPinned(false);
+            } else {
+              const errTxt = (ok && typeof ok === "object" && (ok.error || ok.detail)) ? ` (${String(ok.error || ok.detail).slice(0, 100)})` : "";
+              waitEl.textContent = `Couldn't submit '${submitLbl}' for ${targetCard.id}${errTxt} — use the decision button or open app.aitherium.com/decide.`;
+              history.push({ role: "assistant", text: waitEl.textContent });
+              subEl.textContent = "! Submit failed · pinned";
+              optsRow.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+            }
+            return;
+          }
+        }
+        waitEl.textContent = "Thinking…";
+        subEl.textContent = "thinking…";
+      }
       if (isAction && typeof api.fixCard === "function") {
         await dispatchAutonomousFix(text, waitEl);
         return;
       }
-      const p = activePayload || {};
       const ctxHdr = p.title || p.cardId ? `Context [${p.source || "awdesk"} · ${p.host || "local"}${p.cardId ? " · " + p.cardId : ""}]: ${p.title || ""}\n` : "";
-      const ctx = history.slice(-6).map((m) => `${m.role === "user" ? "David" : "Aither"}: ${m.text}`).join("\n");
+      const ctx = history.slice(-6).map((m) => `${m.role === "user" ? "User" : "Aither"}: ${m.text}`).join("\n");
       const prompt = history.length > 1
-        ? `${ctxHdr}Continue this live desktop conversation directly and concisely (2-3 sentences).\n\n${ctx}\n\nRespond to David's latest message.`
+        ? `${ctxHdr}Continue this live desktop conversation directly and concisely (2-3 sentences).\n\n${ctx}\n\nRespond to the user's latest message.`
         : `${ctxHdr}${text}`;
-      const reply = await api.ask?.(prompt, true);
-      const ans = String(reply || "I didn't get a response from the local model.").trim();
+      const ansRaw = await api.ask?.(prompt, true);
+      const isObj = Boolean(ansRaw && typeof ansRaw === "object");
+      const ans = isObj
+        ? String(ansRaw.reply || ansRaw.text || ansRaw.error || "I didn't get a response from the local model.").trim()
+        : String(ansRaw || "I didn't get a response from the local model.").trim();
+      const failedAsk = (isObj && ansRaw.ok === false) || /^Local model endpoint offline|^No local Aither agent/i.test(ans);
       waitEl.classList.remove("thinking");
       waitEl.textContent = ans;
       history.push({ role: "assistant", text: ans });
-      subEl.textContent = "pinned · Enter to reply";
+      subEl.textContent = failedAsk ? "offline · pinned" : "pinned · Enter to reply";
     } catch {
       waitEl.classList.remove("thinking");
-      waitEl.textContent = "Local model unavailable — try again or open awcopilot.";
+      waitEl.textContent = "Local model unavailable — try again or open awconnect.";
       subEl.textContent = "offline · pinned";
     } finally {
       busy = false;
       sendBtn.disabled = false;
       if (fixBtn) fixBtn.disabled = false;
       cardBody.scrollTop = cardBody.scrollHeight;
-      replyIn.focus();
+      if (didAnswerCard) {
+        scheduleHide(2400, { afterAnswer: true });
+      } else {
+        suppressNextFocusStatus = true;
+        replyIn.focus();
+      }
     }
   }
 
@@ -728,6 +1016,184 @@
     subEl.textContent = `✓ ${why} · Closing…`;
     scheduleHide(1200, { afterAnswer: true });
   });
+
+  // Never render a blank empty card body if opened before a push event arrived:
+  // auto-hydrate from IPC inbox AND direct :47931/decisions fallback so pending decisions always appear.
+  function normalizeCardItem(c) {
+    if (!c || typeof c !== "object") return null;
+    if (c.status !== undefined && c.status !== null && String(c.status).trim() !== "" && String(c.status).trim().toLowerCase() !== "open") {
+      return null;
+    }
+    const id = String(c.id || c.cardId || c.card_id || "").trim();
+    const title = String(c.title || c.summary || c.description || "").trim();
+    if (!id && !title) return null;
+    const srcObj = c.source && typeof c.source === "object" ? c.source : null;
+    const src = typeof c.source === "string"
+      ? c.source
+      : String((srcObj && (srcObj.surface || srcObj.agent || srcObj.host)) || "awdesk");
+    const host = String(c.host || (srcObj && (srcObj.host || srcObj.node)) || "").trim();
+    const agent = String(c.agent || (srcObj && srcObj.agent) || "aither").trim();
+    return {
+      id,
+      title: title || "Decision Waiting",
+      summary: String(c.summary || c.description || title || "Decision waiting for your input.").trim(),
+      detail: String(c.detail || "").trim(),
+      agent,
+      source: src,
+      host,
+      priority: c.urgent ? "high" : String(c.priority || c.urgency || "normal").toLowerCase(),
+      facts: Array.isArray(c.facts) ? c.facts : [],
+      links: Array.isArray(c.links) ? c.links : [],
+      options: Array.isArray(c.options) ? c.options : [],
+    };
+  }
+
+  function renderQueueUi() {
+    const n = inboxCards.length;
+    queueBar?.classList.toggle("show", n > 0);
+    if (!n) {
+      drawerOpen = false;
+      queueDrawer?.classList.remove("show");
+      return;
+    }
+    const curId = String(activePayload?.cardId || "").trim();
+    const foundIdx = curId ? inboxCards.findIndex((c) => c.id === curId) : -1;
+    if (foundIdx >= 0) inboxIdx = foundIdx;
+    else inboxIdx = Math.max(0, Math.min(inboxIdx, n - 1));
+    if (qCount) qCount.textContent = `${inboxIdx + 1} / ${n} waiting`;
+    if (qPrevBtn) qPrevBtn.disabled = n < 2;
+    if (qNextBtn) qNextBtn.disabled = n < 2;
+    if (qListBtn) qListBtn.textContent = drawerOpen ? "Hide" : `All (${n})`;
+    if (queueDrawer) {
+      queueDrawer.classList.toggle("show", drawerOpen);
+      if (drawerOpen) {
+        queueDrawer.innerHTML = "";
+        inboxCards.forEach((c, i) => {
+          const btn = document.createElement("button");
+          btn.className = "q-item" + (i === inboxIdx ? " active" : "");
+          const idSpan = document.createElement("span");
+          idSpan.className = "q-id";
+          idSpan.textContent = c.id || `#${i + 1}`;
+          const tSpan = document.createElement("span");
+          tSpan.className = "q-t";
+          tSpan.textContent = c.title;
+          btn.appendChild(idSpan);
+          btn.appendChild(tSpan);
+          btn.addEventListener("click", () => {
+            drawerOpen = false;
+            showInboxCardAt(i);
+          });
+          queueDrawer.appendChild(btn);
+        });
+      }
+    }
+    scheduleAutoFit();
+  }
+
+  function showInboxCardAt(idx) {
+    if (!inboxCards.length) return;
+    inboxIdx = ((idx % inboxCards.length) + inboxCards.length) % inboxCards.length;
+    const c = inboxCards[inboxIdx];
+    history.length = 0;
+    answered = false;
+    renderPayload({
+      cardId: c.id,
+      title: c.title,
+      text: c.summary || c.title,
+      summary: c.summary,
+      agent: c.agent || "aither",
+      source: c.source || "awdesk",
+      host: c.host || "",
+      priority: c.priority || "normal",
+      facts: c.facts,
+      links: c.links,
+      options: c.options,
+      persistent: true,
+    }, { instant: true, record: true });
+    renderQueueUi();
+    subEl.textContent = `● card ${inboxIdx + 1}/${inboxCards.length} · waiting on you`;
+  }
+
+  async function fetchLiveInboxCards() {
+    let raw = null;
+    try {
+      if (typeof api.getInbox === "function") {
+        raw = await Promise.race([
+          Promise.resolve(api.getInbox()),
+          new Promise((resolve) => setTimeout(() => resolve(null), 2500)),
+        ]);
+      }
+    } catch { /* fall through to loopback bridge */ }
+    let list = Array.isArray(raw) ? raw : (Array.isArray(raw?.decisions) ? raw.decisions : []);
+    if (!list.length && typeof fetch === "function") {
+      try {
+        const ctl = typeof AbortController === "function" ? new AbortController() : null;
+        const tid = ctl ? setTimeout(() => ctl.abort(), 2500) : null;
+        const resp = await fetch("http://127.0.0.1:47931/decisions", {
+          headers: { Accept: "application/json" },
+          ...(ctl ? { signal: ctl.signal } : {}),
+        });
+        if (tid) clearTimeout(tid);
+        if (resp && resp.ok) {
+          const data = await resp.json();
+          if (Array.isArray(data?.decisions)) list = data.decisions;
+          else if (Array.isArray(data)) list = data;
+        }
+      } catch { /* offline */ }
+    }
+    return list.map(normalizeCardItem).filter(Boolean);
+  }
+
+  qPrevBtn?.addEventListener("click", () => { if (inboxCards.length > 1) showInboxCardAt(inboxIdx - 1); });
+  qNextBtn?.addEventListener("click", () => { if (inboxCards.length > 1) showInboxCardAt(inboxIdx + 1); });
+  qListBtn?.addEventListener("click", () => { drawerOpen = !drawerOpen; renderQueueUi(); });
+  qRefreshBtn?.addEventListener("click", () => { void hydrateFromInbox({ forceShow: !activePayload || Boolean(activePayload.isFallback) }); });
+
+  async function hydrateFromInbox({ forceShow = false } = {}) {
+    try {
+      const fresh = await fetchLiveInboxCards();
+      inboxCards = fresh;
+      renderQueueUi();
+      if (fresh.length > 0 && (forceShow || !activePayload || activePayload.isFallback)) {
+        showInboxCardAt(0);
+        return;
+      }
+    } catch { /* fall through to ready state */ }
+    if (!activePayload) {
+      renderPayload({
+        title: "Aither Action Desk",
+        text: "All clear — zero decisions waiting. Type below to ask Aither, steer an active run, or run Fix with Aither.",
+        agent: "aither",
+        source: "awdesk",
+        persistent: true,
+        isFallback: true,
+      }, { instant: true, record: false });
+    }
+  }
+  setTimeout(() => { void hydrateFromInbox({ forceShow: true }); }, 160);
+  setTimeout(() => { void hydrateFromInbox(); }, 1200);
+  setInterval(() => {
+    if (!document.hidden && !busy) void hydrateFromInbox();
+  }, 8000);
+  if (typeof document.addEventListener === "function") document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void hydrateFromInbox();
+  });
+  if (typeof window.addEventListener === "function") window.addEventListener("focus", () => {
+    void hydrateFromInbox();
+  });
+  try {
+    const voiceEs = new EventSource("http://127.0.0.1:47931/events");
+    voiceEs.addEventListener("voice", (ev) => {
+      try {
+        const d = JSON.parse(ev.data || "{}");
+        if (d.speaking === true && d.text) {
+          subEl.textContent = "speaking via Chatterbox...";
+        } else if (d.speaking === false) {
+          subEl.textContent = pinned ? "waiting on you · pinned" : "live";
+        }
+      } catch { /* ignore */ }
+    });
+  } catch { /* ignore */ }
 })();
 </script>
 </body>

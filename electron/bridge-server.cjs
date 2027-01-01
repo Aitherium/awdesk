@@ -17,7 +17,8 @@ const DEFAULT_PORT = 47931;
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_SESSION_BODY_BYTES = 1024 * 1024;
 const TRUSTED_ORIGIN =
-  /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?|codex-app:\/\/[A-Za-z0-9._~-]*)$/i;
+  /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?|codex-app:\/\/[A-Za-z0-9._~-]*)$/i;
+const COPILOT_SESSION_ALLOWED_PORTS = new Set([9446, DEFAULT_PORT]);
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const ANIMATIONS = new Set([
   "IDLE",
@@ -137,14 +138,52 @@ function normalizeEvent(value) {
 }
 
 function originAllowed(origin) {
-  return origin == null || TRUSTED_ORIGIN.test(origin);
+  if (origin == null) return true;
+  if (typeof origin !== "string" || origin.length === 0) return false;
+  const match = TRUSTED_ORIGIN.exec(origin);
+  if (!match) return false;
+  if (/^codex-app:\/\//i.test(origin)) return true;
+  const portStr = match[1];
+  if (portStr !== undefined) {
+    if (/^0/.test(portStr)) return false;
+    const portNum = Number(portStr);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+  }
+  try {
+    const parsed = new URL(origin);
+    return parsed.origin === origin;
+  } catch {
+    return false;
+  }
 }
 
 // The desk surfaces the pinned awconnect extension may also use.
-const FIRST_PARTY_SHELL_ORIGIN = /^https:\/\/(?:[a-z0-9-]+\.)?aitherium\.com$/i;
+const FIRST_PARTY_SHELL_ORIGIN = /^https:\/\/(?:(?:[a-z0-9-]+\.)?aitherium\.com|(?:www\.)?openaw\.org)$/i;
 
 function deskOriginAllowed(origin, env = process.env) {
   return originAllowed(origin) || extensionOriginAllowed(origin, env);
+}
+
+function copilotSessionOriginAllowed(origin, { env = process.env, boundPort = null } = {}) {
+  if (typeof origin !== "string" || origin.length === 0) return false;
+  if (extensionOriginAllowed(origin, env)) return true;
+  if (!originAllowed(origin)) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:") return false;
+    if (parsed.origin !== origin) return false;
+    if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") return false;
+    if (!parsed.port || /^0/.test(parsed.port)) return false;
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+    if (COPILOT_SESSION_ALLOWED_PORTS.has(portNum)) return true;
+    if (Number.isInteger(boundPort) && boundPort >= 1 && boundPort <= 65535 && portNum === boundPort) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function shellOriginAllowed(origin, env = process.env) {
@@ -168,9 +207,9 @@ function readBridgeToken({ env = process.env, home = os.homedir() } = {}) {
 }
 
 function bearerOk(request, token) {
-  if (!token) return false;
-  const header = String(request.headers.authorization || "");
-  const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
+  if (typeof token !== "string" || !token.trim()) return false;
+  const header = typeof request?.headers?.authorization === "string" ? request.headers.authorization : "";
+  const match = /^Bearer (\S+)$/i.exec(header);
   if (!match) return false;
   const given = Buffer.from(match[1], "utf8");
   const want = Buffer.from(token, "utf8");
@@ -466,15 +505,17 @@ function matchesAnyGlob(value, patterns) {
 // Fails CLOSED: no configured token means no mutation, not open mutation.
 function denyUnlessBearer(request, response, token) {
   if (bearerOk(request, token)) return false;
-  const status = token ? 401 : 503;
+  const hasToken = typeof token === "string" && token.trim().length > 0;
+  const status = hasToken ? 401 : 503;
   response.writeHead(status, {
     "content-type": "application/json",
+    "cache-control": "no-store",
     ...(status === 401 ? { "www-authenticate": 'Bearer realm="awdesk"' } : {}),
   });
   response.end(
     JSON.stringify({
       ok: false,
-      error: token
+      error: hasToken
         ? "bearer required: Authorization: Bearer <AITHER_HARNESS_TOKEN or ~/.aither/harness_token>"
         : "no bridge token configured (start the adk daemon once, or set AITHER_HARNESS_TOKEN)",
     }),
@@ -493,6 +534,8 @@ function denyUnlessBearer(request, response, token) {
 const DECISIONS_READ_ORIGINS = new Set([
   "https://aitherium.com",
   "https://www.aitherium.com",
+  "https://openaw.org",
+  "https://www.openaw.org",
 ]);
 
 function decisionsReadOriginAllowed(origin) {
@@ -755,10 +798,20 @@ function createBridgeServer({
   // numbers). Reported on GET /health so a soak/perf script measures the desk's OWN
   // accounting instead of guessing from Task Manager. Null = field absent.
   memoryProvider = null,
+  // () => "desk" | "edge" | "float" for AitherBrowser's assistant panel posture.
+  panelModeProvider = null,
   // POST /roster/capture {names?, force?} (bearer: it writes into characters/)
   // renders a full-body frame per character for the content rater;
   // GET /roster/capture reports progress. Null = route absent (404).
   rosterCaptureHandler = null,
+  // D2 Showcase & Steering routes (null = 404 for test isolation):
+  // GET|POST /models/route, GET /os/state, POST /os/control, GET /quota,
+  // GET /edge/status, POST /edge/triage, GET /swarms/telemetry, POST /swarms/dispatch.
+  modelRouteHandler = null,
+  osControlHandler = null,
+  quotaHandler = null,
+  edgeHandler = null,
+  microSwarmHandler = null,
   // undefined = resolve from env/file at start; null = none configured (mutators 503).
   bridgeToken = undefined,
   // "auto" binds Windows vEthernet (WSL) adapter(s) alongside 127.0.0.1 (never 0.0.0.0/LAN);
@@ -817,40 +870,62 @@ function createBridgeServer({
       return;
     }
 
-    if (request.method === "GET" && request.url === "/health") {
-      response.writeHead(200, { "content-type": "application/json" });
-      // `avatar` = where the avatar window IS on screen (null when hidden), so a
-      // sibling surface can keep off it. The awask card window anchors bottom-
-      // right, exactly where the avatar lives, and covered it (owner, 2026-09-18:
-      // "the avatar is gone?? -- nvm it was hidden behind the awask decision card").
-      let avatar;
-      try {
-        avatar = avatarBoundsProvider ? avatarBoundsProvider() : null;
-      } catch {
-        avatar = null;
+    if (request.url === "/health") {
+      const cors = origin && shellOriginAllowed(origin, env)
+        ? { "access-control-allow-origin": origin, "access-control-allow-private-network": "true", vary: "Origin" }
+        : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        response.end();
+        return;
       }
-      let stage;
-      try {
-        stage = stageStatusProvider ? stageStatusProvider() : null;
-      } catch {
-        stage = null;
+      if (request.method === "GET") {
+        response.writeHead(200, { ...cors, "content-type": "application/json" });
+        // `avatar` = where the avatar window IS on screen (null when hidden), so a
+        // sibling surface can keep off it. The awask card window anchors bottom-
+        // right, exactly where the avatar lives, and covered it (owner, 2026-09-18:
+        // "the avatar is gone?? -- nvm it was hidden behind the awask decision card").
+        let avatar;
+        try {
+          avatar = avatarBoundsProvider ? avatarBoundsProvider() : null;
+        } catch {
+          avatar = null;
+        }
+        let stage;
+        try {
+          stage = stageStatusProvider ? stageStatusProvider() : null;
+        } catch {
+          stage = null;
+        }
+        let memory;
+        try {
+          memory = memoryProvider ? memoryProvider() : null;
+        } catch {
+          memory = null;
+        }
+        let panelMode = null;
+        try {
+          const pm = panelModeProvider ? panelModeProvider() : null;
+          if (pm === "desk" || pm === "edge" || pm === "float") panelMode = pm;
+        } catch {
+          panelMode = null;
+        }
+        const wslHosts = activeWslServers.map((s) => s.address);
+        response.end(JSON.stringify({
+          ok: true,
+          lastState: lastStateEvent?.state ?? null,
+          avatar,
+          stage,
+          memory,
+          ...(panelMode ? { panelMode } : {}),
+          ...(wslHosts.length ? { wslHosts } : {}),
+        }));
+        return;
       }
-      let memory;
-      try {
-        memory = memoryProvider ? memoryProvider() : null;
-      } catch {
-        memory = null;
-      }
-      const wslHosts = activeWslServers.map((s) => s.address);
-      response.end(JSON.stringify({
-        ok: true,
-        lastState: lastStateEvent?.state ?? null,
-        avatar,
-        stage,
-        memory,
-        ...(wslHosts.length ? { wslHosts } : {}),
-      }));
-      return;
     }
 
     // Read-only decision queue for the web surfaces Desk hosts. Answering
@@ -990,32 +1065,44 @@ function createBridgeServer({
         response.end();
         return;
       }
+      const cors = origin
+        ? { "access-control-allow-origin": origin, vary: "Origin" }
+        : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        response.end();
+        return;
+      }
       if (desktopHandler == null) {
-        response.writeHead(404);
+        response.writeHead(404, cors);
         response.end();
         return;
       }
       const mode = request.url.slice("/desktop/".length).split("?")[0];
       const isStatus = mode === "status";
       if ((isStatus && request.method !== "GET") || (!isStatus && request.method !== "POST")) {
-        response.writeHead(405, { allow: isStatus ? "GET" : "POST" });
+        response.writeHead(405, { ...cors, allow: isStatus ? "GET" : "POST" });
         response.end();
         return;
       }
       if (!isStatus && mode !== "overlay" && mode !== "app") {
-        response.writeHead(404, { "content-type": "application/json" });
+        response.writeHead(404, { ...cors, "content-type": "application/json" });
         response.end(JSON.stringify({ ok: false, error: `unknown desktop surface "${mode}" (overlay | app)` }));
         return;
       }
       Promise.resolve()
         .then(() => desktopHandler(mode))
         .then((result) => {
-          response.writeHead(200, { "content-type": "application/json" });
+          response.writeHead(200, { ...cors, "content-type": "application/json" });
           response.end(JSON.stringify(result ?? { ok: true }));
         })
         .catch((error) => {
           if (response.headersSent) return;
-          response.writeHead(500, { "content-type": "application/json" });
+          response.writeHead(500, { ...cors, "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         });
       return;
@@ -1197,12 +1284,24 @@ function createBridgeServer({
         return;
       }
       readJsonBody(request)
-        .then((body) => cmdHandler({
-          action: typeof body?.action === "string" ? body.action.trim().slice(0, 48) : "",
-          cmd: typeof body?.cmd === "string" ? body.cmd.trim().slice(0, 48) : "",
-          url: typeof body?.url === "string" ? body.url.trim().slice(0, 2048) : "",
-          cwd: typeof body?.cwd === "string" ? body.cwd.trim().slice(0, 1024) : "",
-        }))
+        .then((body) => {
+          const { sanitizeCallerMeta } = require("./cmd-files-guard.cjs");
+          const meta = sanitizeCallerMeta({
+            origin,
+            referer: request.headers.referer,
+            userAgent: request.headers["user-agent"],
+            secFetchSite: request.headers["sec-fetch-site"],
+            secFetchMode: request.headers["sec-fetch-mode"],
+            remoteAddress: request.socket?.remoteAddress,
+            source: body?.source,
+          });
+          return cmdHandler({
+            action: typeof body?.action === "string" ? body.action.trim().slice(0, 48) : "",
+            cmd: typeof body?.cmd === "string" ? body.cmd.trim().slice(0, 48) : "",
+            url: typeof body?.url === "string" ? body.url.trim().slice(0, 2048) : "",
+            cwd: typeof body?.cwd === "string" ? body.cwd.trim().slice(0, 1024) : "",
+          }, meta);
+        })
         .then((result) => {
           const ok = !result || result.ok !== false;
           response.writeHead(ok ? 200 : 400, { ...cors, "content-type": "application/json" });
@@ -1355,14 +1454,26 @@ function createBridgeServer({
         response.end();
         return;
       }
+      const cors = origin
+        ? { "access-control-allow-origin": origin, vary: "Origin" }
+        : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization, x-a2a-peer, x-a2a-grant",
+        });
+        response.end();
+        return;
+      }
       if (commandsHandler == null) {
-        response.writeHead(404);
+        response.writeHead(404, cors);
         response.end();
         return;
       }
       const isRun = request.url === "/commands/run";
       if (request.method !== (isRun ? "POST" : "GET")) {
-        response.writeHead(405, { allow: isRun ? "POST" : "GET" });
+        response.writeHead(405, { ...cors, allow: isRun ? "POST" : "GET" });
         response.end();
         return;
       }
@@ -1371,12 +1482,12 @@ function createBridgeServer({
           .then(() => ({ ok: true, commands: commandsHandler.list() }))
           .then((result) => {
             if (response.headersSent) return;
-            response.writeHead(200, { "content-type": "application/json" });
+            response.writeHead(200, { ...cors, "content-type": "application/json" });
             response.end(JSON.stringify(result ?? { ok: true }));
           })
           .catch((error) => {
             if (response.headersSent) return;
-            response.writeHead(500, { "content-type": "application/json" });
+            response.writeHead(500, { ...cors, "content-type": "application/json" });
             response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
           });
         return;
@@ -1393,13 +1504,13 @@ function createBridgeServer({
         } catch (error) {
           if (response.headersSent) return;
           if (error?.code === "BODY_TOO_LARGE") {
-            response.writeHead(413, { "content-type": "application/json" });
+            response.writeHead(413, { ...cors, "content-type": "application/json" });
             response.end(JSON.stringify({ ok: false, error: "Request body too large" }));
           } else if (error?.code === "INVALID_JSON") {
-            response.writeHead(400, { "content-type": "application/json" });
+            response.writeHead(400, { ...cors, "content-type": "application/json" });
             response.end(JSON.stringify({ ok: false, error: "Invalid JSON" }));
           } else {
-            response.writeHead(500, { "content-type": "application/json" });
+            response.writeHead(500, { ...cors, "content-type": "application/json" });
             response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
           }
           return;
@@ -1419,7 +1530,7 @@ function createBridgeServer({
 
           const denied = (requiresCard, error) => {
             if (response.headersSent) return;
-            response.writeHead(403, { "content-type": "application/json" });
+            response.writeHead(403, { ...cors, "content-type": "application/json" });
             response.end(JSON.stringify({
               ok: false,
               allowed: false,
@@ -1468,17 +1579,21 @@ function createBridgeServer({
         }
 
         try {
+          const rawArg = body?.arg !== undefined ? body.arg : body?.args;
+          const cmdArg = rawArg == null
+            ? undefined
+            : (typeof rawArg === "object" ? rawArg : String(rawArg));
           const result = await commandsHandler.run(
             String(body?.id || ""),
-            body?.arg == null ? undefined : String(body.arg),
+            cmdArg,
           );
           if (response.headersSent) return;
           const refused = result && result.ok === false;
-          response.writeHead(refused ? 404 : 200, { "content-type": "application/json" });
+          response.writeHead(refused ? 404 : 200, { ...cors, "content-type": "application/json" });
           response.end(JSON.stringify(result ?? { ok: true }));
         } catch (error) {
           if (response.headersSent) return;
-          response.writeHead(500, { "content-type": "application/json" });
+          response.writeHead(500, { ...cors, "content-type": "application/json" });
           response.end(JSON.stringify({ ok: false, error: error?.message || String(error) }));
         }
       })();
@@ -1907,14 +2022,21 @@ function createBridgeServer({
       }
     }
 
-    if (request.url && (request.url.startsWith("/copilot/") || request.url === "/api/copilot-session")) {
-      if (origin && !deskOriginAllowed(origin) && !/^http:\/\/127\.0\.0\.1:(9446|47931)$/.test(origin)) {
-        response.writeHead(403);
-        response.end();
-        return;
-      }
-      if (request.url === "/api/copilot-session") {
+    const copilotPath = String(request.url || "").split("?")[0];
+    if (copilotPath && (copilotPath.startsWith("/copilot/") || copilotPath === "/api/copilot-session")) {
+      const hasOrigin = Object.prototype.hasOwnProperty.call(request.headers, "origin");
+      if (copilotPath === "/api/copilot-session") {
+        if (hasOrigin) {
+          const primaryAddr = server.address();
+          const boundPort = primaryAddr && typeof primaryAddr === "object" ? primaryAddr.port : null;
+          if (!copilotSessionOriginAllowed(origin, { env, boundPort })) {
+            response.writeHead(403);
+            response.end();
+            return;
+          }
+        }
         if (request.method !== "GET") { response.writeHead(405, { allow: "GET" }); response.end(); return; }
+        if (denyUnlessBearer(request, response, token)) return;
         Promise.resolve()
           .then(() => (typeof copilotSessionProvider === "function" ? copilotSessionProvider() : { authenticated: false, token: "" }))
           .then((sess) => {
@@ -1925,6 +2047,11 @@ function createBridgeServer({
             response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
             response.end(JSON.stringify({ authenticated: false, token: "" }));
           });
+        return;
+      }
+      if (hasOrigin && !deskOriginAllowed(origin, env)) {
+        response.writeHead(403);
+        response.end();
         return;
       }
       if (request.method !== "GET" && request.method !== "HEAD") {
@@ -2233,15 +2360,29 @@ function createBridgeServer({
     }
 
     if (request.url === "/business/status" || request.url.startsWith("/business/")) {
-      if (!deskOriginAllowed(origin)) {
+      if (!shellOriginAllowed(origin, env)) {
         response.writeHead(403);
+        response.end();
+        return;
+      }
+      const bizCors = origin && shellOriginAllowed(origin, env)
+        ? {
+            "access-control-allow-origin": origin,
+            "access-control-allow-private-network": "true",
+            "access-control-allow-methods": "GET, POST, OPTIONS",
+            "access-control-allow-headers": "content-type, authorization",
+            vary: "Origin",
+          }
+        : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, bizCors);
         response.end();
         return;
       }
       const url = new URL(request.url, "http://127.0.0.1");
       const replyBiz = (status, body) => {
         if (response.headersSent) return;
-        response.writeHead(status, { "content-type": "application/json" });
+        response.writeHead(status, { ...bizCors, "content-type": "application/json" });
         response.end(JSON.stringify(body));
       };
       if (request.method === "GET" && url.pathname === "/business/status") {
@@ -2303,10 +2444,10 @@ function createBridgeServer({
               return replyBiz(200, await relayMessenger.setAimPresence(b, rOpts));
             }
             if (url.pathname === "/business/relay/messages") {
-              return replyBiz(200, await relayMessenger.sendChannelMessage(b.channel || "#general", b.content || "", rOpts));
+              return replyBiz(200, await relayMessenger.sendChannelMessage(b.channel || "#general", b.content || b.text || "", rOpts));
             }
             if (url.pathname === "/business/relay/dms") {
-              return replyBiz(200, await relayMessenger.sendDm(b.partner || b.to_nick || "", b.content || "", rOpts));
+              return replyBiz(200, await relayMessenger.sendDm(b.partner || b.to_nick || "", b.content || b.text || "", rOpts));
             }
             if (url.pathname === "/business/relay/forums/threads") {
               return replyBiz(200, await relayMessenger.createForumThread(b, rOpts));
@@ -2315,7 +2456,7 @@ function createBridgeServer({
             if (replyMatch) {
               return replyBiz(
                 200,
-                await relayMessenger.replyForumThread(decodeURIComponent(replyMatch[1]), b.content || "", rOpts),
+                await relayMessenger.replyForumThread(decodeURIComponent(replyMatch[1]), b.content || b.text || "", rOpts),
               );
             }
             if (url.pathname === "/business/relay/aitherchat") {
@@ -2415,6 +2556,122 @@ function createBridgeServer({
         .then((body) => swarmHandler({ ...(body && typeof body === "object" ? body : {}), action: String((body && body.action) || url.pathname.split("/")[2] || "") }))
         .then(done, fail);
       return;
+    }
+
+    if (
+      request.url === "/models/route" || request.url.startsWith("/models/route?")
+      || request.url === "/os/state" || request.url.startsWith("/os/state?")
+      || request.url === "/os/control" || request.url.startsWith("/os/control?")
+      || request.url === "/quota" || request.url.startsWith("/quota?")
+      || request.url === "/edge/status" || request.url.startsWith("/edge/status?")
+      || request.url === "/edge/triage" || request.url.startsWith("/edge/triage?")
+      || request.url === "/swarms/telemetry" || request.url.startsWith("/swarms/telemetry?")
+      || request.url === "/swarms/dispatch" || request.url.startsWith("/swarms/dispatch?")
+    ) {
+      if (!deskOriginAllowed(origin)) {
+        response.writeHead(403);
+        response.end();
+        return;
+      }
+      const url = new URL(request.url, "http://127.0.0.1");
+      const cors = origin ? { "access-control-allow-origin": origin, vary: "Origin" } : {};
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+        });
+        response.end();
+        return;
+      }
+      const replyJson = (status, body) => {
+        if (response.headersSent) return;
+        response.writeHead(status, { ...cors, "content-type": "application/json" });
+        response.end(JSON.stringify(body ?? { ok: true }));
+      };
+      const replyErr = (error) => {
+        const status = error?.code === "BODY_TOO_LARGE" ? 413 : error?.code === "INVALID_JSON" ? 400 : 500;
+        replyJson(status, { ok: false, error: error?.message || String(error) });
+      };
+
+      if (url.pathname === "/models/route") {
+        if (modelRouteHandler == null) { response.writeHead(404, cors); response.end(); return; }
+        if (request.method === "GET") {
+          Promise.resolve(modelRouteHandler("get", {
+            taskClass: url.searchParams.get("task_class") || undefined,
+            osTier: url.searchParams.get("os_tier") || undefined,
+          })).then((r) => replyJson(200, r), replyErr);
+          return;
+        }
+        if (request.method !== "POST") { response.writeHead(405, { ...cors, allow: "GET, POST" }); response.end(); return; }
+        if (denyUnlessBearer(request, response, token)) return;
+        readJsonBody(request)
+          .then((body) => modelRouteHandler("set", body && typeof body === "object" ? body : {}))
+          .then((r) => replyJson(r && r.ok === false ? 400 : 200, r), replyErr);
+        return;
+      }
+
+      if (url.pathname === "/os/state") {
+        if (osControlHandler == null) { response.writeHead(404, cors); response.end(); return; }
+        if (request.method !== "GET") { response.writeHead(405, { ...cors, allow: "GET" }); response.end(); return; }
+        Promise.resolve(osControlHandler("state", {
+          domain: url.searchParams.get("domain") || undefined,
+        })).then((r) => replyJson(200, r), replyErr);
+        return;
+      }
+
+      if (url.pathname === "/os/control") {
+        if (osControlHandler == null) { response.writeHead(404, cors); response.end(); return; }
+        if (request.method !== "POST") { response.writeHead(405, { ...cors, allow: "POST" }); response.end(); return; }
+        if (denyUnlessBearer(request, response, token)) return;
+        readJsonBody(request)
+          .then((body) => osControlHandler("control", body && typeof body === "object" ? body : {}))
+          .then((r) => replyJson(r && r.ok === false ? 400 : 200, r), replyErr);
+        return;
+      }
+
+      if (url.pathname === "/quota") {
+        if (quotaHandler == null) { response.writeHead(404, cors); response.end(); return; }
+        if (request.method !== "GET") { response.writeHead(405, { ...cors, allow: "GET" }); response.end(); return; }
+        const hours = Number(url.searchParams.get("hours") || 24) || 24;
+        const fresh = url.searchParams.get("fresh") === "1";
+        Promise.resolve(quotaHandler({ hours, fresh })).then((r) => replyJson(200, r), replyErr);
+        return;
+      }
+
+      if (url.pathname === "/edge/status") {
+        if (edgeHandler == null) { response.writeHead(404, cors); response.end(); return; }
+        if (request.method !== "GET") { response.writeHead(405, { ...cors, allow: "GET" }); response.end(); return; }
+        Promise.resolve(edgeHandler("status", {})).then((r) => replyJson(200, r), replyErr);
+        return;
+      }
+
+      if (url.pathname === "/edge/triage") {
+        if (edgeHandler == null) { response.writeHead(404, cors); response.end(); return; }
+        if (request.method !== "POST") { response.writeHead(405, { ...cors, allow: "POST" }); response.end(); return; }
+        if (denyUnlessBearer(request, response, token)) return;
+        readJsonBody(request)
+          .then((body) => edgeHandler("triage", body && typeof body === "object" ? body : {}))
+          .then((r) => replyJson(200, r), replyErr);
+        return;
+      }
+
+      if (url.pathname === "/swarms/telemetry") {
+        if (microSwarmHandler == null) { response.writeHead(404, cors); response.end(); return; }
+        if (request.method !== "GET") { response.writeHead(405, { ...cors, allow: "GET" }); response.end(); return; }
+        Promise.resolve(microSwarmHandler("telemetry", {})).then((r) => replyJson(200, r), replyErr);
+        return;
+      }
+
+      if (url.pathname === "/swarms/dispatch") {
+        if (microSwarmHandler == null) { response.writeHead(404, cors); response.end(); return; }
+        if (request.method !== "POST") { response.writeHead(405, { ...cors, allow: "POST" }); response.end(); return; }
+        if (denyUnlessBearer(request, response, token)) return;
+        readJsonBody(request)
+          .then((body) => microSwarmHandler("dispatch", body && typeof body === "object" ? body : {}))
+          .then((r) => replyJson(r && r.ok === false && r.status === "invalid_request" ? 400 : 200, r), replyErr);
+        return;
+      }
     }
 
     if (request.url === "/speak") {
@@ -2824,6 +3081,7 @@ module.exports = {
   resolveDeskGatePath,
   matchesAnyGlob,
   remoteAllowedForInterface,
+  copilotSessionOriginAllowed,
   decisionsReadOriginAllowed,
   deskOriginAllowed,
   extensionOriginAllowed,

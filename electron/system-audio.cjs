@@ -36,7 +36,7 @@
 const os = require("node:os");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, execFile } = require("node:child_process");
 
 /** One request's ceiling. The FIRST request also pays Add-Type's compile. */
 const REQUEST_TIMEOUT_MS = 9000;
@@ -608,9 +608,350 @@ function readyWithin(g, timeoutMs) {
   });
 }
 
+// ------------------------------------------------- cross-OS Linux / macOS backends
+
+function execCmd(bin, args, { timeoutMs = 2500, execFileImpl = execFile } = {}) {
+  return new Promise((resolve) => {
+    try {
+      execFileImpl(bin, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+        if (error) {
+          const msg = String(stderr || error.message || error).trim().split(/\r?\n/)[0].slice(0, 180);
+          return resolve({ ok: false, stdout: String(stdout || ""), error: msg || `${bin} failed` });
+        }
+        resolve({ ok: true, stdout: String(stdout || ""), error: "" });
+      });
+    } catch (error) {
+      resolve({ ok: false, stdout: "", error: String((error && error.message) || error).slice(0, 180) });
+    }
+  });
+}
+
+/** Parse `wpctl get-volume @DEFAULT_AUDIO_...` output into { volume: 0..100, muted }. */
+function parseWpctlVolume(raw) {
+  const txt = String(raw || "");
+  const m = txt.match(/Volume:\s*([0-9]+(?:\.[0-9]+)?)/i);
+  if (!m) return null;
+  return {
+    volume: clampPercent(Number(m[1]) * 100),
+    muted: /\[MUTED\]/i.test(txt),
+  };
+}
+
+/** Parse `pw-dump` JSON into { render:[{id,name,default}], capture:[{id,name,default}] }. */
+function parsePwDumpDevices(raw) {
+  let items;
+  try {
+    items = JSON.parse(String(raw || "[]"));
+  } catch {
+    return { render: [], capture: [] };
+  }
+  if (!Array.isArray(items)) return { render: [], capture: [] };
+  let defSink = "";
+  let defSource = "";
+  let cfgSink = "";
+  let cfgSource = "";
+  for (const obj of items) {
+    if (!obj || typeof obj !== "object" || obj.type !== "PipeWire:Interface:Metadata") continue;
+    const props = obj.props || {};
+    if (props["metadata.name"] && String(props["metadata.name"]) !== "default") continue;
+    for (const entry of (Array.isArray(obj.metadata) ? obj.metadata : [])) {
+      if (!entry || typeof entry !== "object") continue;
+      let val = entry.value;
+      if (typeof val === "string") {
+        try { val = JSON.parse(val); } catch { val = { name: val }; }
+      }
+      const name = val && typeof val === "object" ? String(val.name || "") : "";
+      if (!name) continue;
+      if (entry.key === "default.audio.sink") defSink = name;
+      else if (entry.key === "default.audio.source") defSource = name;
+      else if (entry.key === "default.configured.audio.sink") cfgSink = name;
+      else if (entry.key === "default.configured.audio.source") cfgSource = name;
+    }
+  }
+  const targetSink = defSink || cfgSink;
+  const targetSource = defSource || cfgSource;
+  const render = [];
+  const capture = [];
+  for (const obj of items) {
+    if (!obj || typeof obj !== "object" || obj.type !== "PipeWire:Interface:Node") continue;
+    const props = (obj.info && obj.info.props) || {};
+    const mc = String(props["media.class"] || "");
+    const id = String(obj.id || "");
+    const nodeName = String(props["node.name"] || "");
+    const name = String(props["node.description"] || props["node.nick"] || nodeName || `Node ${id}`);
+    if (mc === "Audio/Sink") {
+      render.push({ id, name, default: Boolean(targetSink && nodeName === targetSink) });
+    } else if (mc === "Audio/Source") {
+      capture.push({ id, name, default: Boolean(targetSource && nodeName === targetSource) });
+    }
+  }
+  return { render, capture };
+}
+
+/** Parse macOS `osascript -e "get volume settings"` into { render, capture }. */
+function parseMacVolumeSettings(raw) {
+  const txt = String(raw || "");
+  const outM = txt.match(/output volume:(\d+)/i);
+  const inM = txt.match(/input volume:(\d+)/i);
+  const mutM = txt.match(/output muted:(true|false)/i);
+  if (!outM && !inM) return null;
+  const inVol = inM ? clampPercent(Number(inM[1])) : 0;
+  return {
+    render: outM ? { id: "default-output", name: "System Output", volume: clampPercent(Number(outM[1])), muted: Boolean(mutM && mutM[1].toLowerCase() === "true") } : null,
+    capture: inM ? { id: "default-input", name: "System Input", volume: inVol, muted: inVol === 0 } : null,
+  };
+}
+
+async function linuxListDevices({ execFileImpl = execFile } = {}) {
+  const r = await execCmd("pw-dump", [], { timeoutMs: 2500, execFileImpl });
+  if (!r.ok) return { ok: false, render: [], capture: [], error: r.error || "pw-dump unavailable" };
+  const parsed = parsePwDumpDevices(r.stdout);
+  return normalizeList({ ok: true, render: parsed.render, capture: parsed.capture });
+}
+
+async function linuxGetState({ execFileImpl = execFile } = {}) {
+  const [sinkR, srcR, listR] = await Promise.all([
+    execCmd("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"], { timeoutMs: 1800, execFileImpl }),
+    execCmd("wpctl", ["get-volume", "@DEFAULT_AUDIO_SOURCE@"], { timeoutMs: 1800, execFileImpl }),
+    linuxListDevices({ execFileImpl }).catch(() => ({ ok: false, render: [], capture: [] })),
+  ]);
+  if (!sinkR.ok && !srcR.ok) {
+    return { ok: false, render: null, capture: null, error: sinkR.error || srcR.error || "wpctl unavailable" };
+  }
+  const defRender = (listR.render || []).find((d) => d.default) || (listR.render || [])[0] || null;
+  const defCapture = (listR.capture || []).find((d) => d.default) || (listR.capture || [])[0] || null;
+  const sv = sinkR.ok ? parseWpctlVolume(sinkR.stdout) : null;
+  const mv = srcR.ok ? parseWpctlVolume(srcR.stdout) : null;
+  return normalizeState({
+    ok: true,
+    render: sv ? { id: (defRender && defRender.id) || "@DEFAULT_AUDIO_SINK@", name: (defRender && defRender.name) || "Speakers", volume: sv.volume, muted: sv.muted } : null,
+    capture: mv ? { id: (defCapture && defCapture.id) || "@DEFAULT_AUDIO_SOURCE@", name: (defCapture && defCapture.name) || "Microphone", volume: mv.volume, muted: mv.muted } : null,
+  });
+}
+
+async function linuxAudioAction(op, flow, value, { execFileImpl = execFile } = {}) {
+  const f = flowFor(flow);
+  const target = f === "capture" ? "@DEFAULT_AUDIO_SOURCE@" : "@DEFAULT_AUDIO_SINK@";
+  let args;
+  if (op === "set-volume") {
+    args = ["set-volume", target, `${clampPercent(value)}%`];
+  } else if (op === "adjust-volume") {
+    const delta = Math.round(Number(value) || 0);
+    const mag = Math.max(1, Math.min(100, Math.abs(delta) || VOLUME_STEP));
+    args = ["set-volume", "-l", "1.0", target, `${mag}%${delta >= 0 ? "+" : "-"}`];
+  } else if (op === "set-mute") {
+    args = ["set-mute", target, value ? "1" : "0"];
+  } else if (op === "toggle-mute") {
+    args = ["set-mute", target, "toggle"];
+  } else if (op === "set-default") {
+    const cleanId = String(value || "").trim();
+    if (!/^\d+$/.test(cleanId)) {
+      return { ok: false, render: null, capture: null, error: "invalid PipeWire node id" };
+    }
+    args = ["set-default", cleanId];
+  } else {
+    return { ok: false, render: null, capture: null, error: `unsupported audio action: ${op}` };
+  }
+  const res = await execCmd("wpctl", args, { timeoutMs: 2500, execFileImpl });
+  if (!res.ok) return { ok: false, render: null, capture: null, error: res.error || "wpctl failed" };
+  return linuxGetState({ execFileImpl });
+}
+
+async function macGetState({ execFileImpl = execFile } = {}) {
+  const r = await execCmd("osascript", ["-e", "get volume settings"], { timeoutMs: 2500, execFileImpl });
+  if (!r.ok) return { ok: false, render: null, capture: null, error: r.error || "osascript unavailable" };
+  const parsed = parseMacVolumeSettings(r.stdout);
+  if (!parsed) return { ok: false, render: null, capture: null, error: "could not parse macOS volume settings" };
+  return normalizeState({ ok: true, render: parsed.render, capture: parsed.capture });
+}
+
+async function macAudioAction(op, flow, value, { execFileImpl = execFile } = {}) {
+  const f = flowFor(flow);
+  const cur = await macGetState({ execFileImpl });
+  if (!cur.ok) return cur;
+  let script = "";
+  if (f === "render") {
+    if (op === "set-volume") script = `set volume output volume ${clampPercent(value)}`;
+    else if (op === "adjust-volume") {
+      const base = (cur.render && cur.render.volume) || 0;
+      script = `set volume output volume ${clampPercent(base + (Number(value) || 0))}`;
+    } else if (op === "set-mute") script = `set volume output muted ${value ? "true" : "false"}`;
+    else if (op === "toggle-mute") script = `set volume output muted ${cur.render && cur.render.muted ? "false" : "true"}`;
+  } else {
+    if (op === "set-volume") script = `set volume input volume ${clampPercent(value)}`;
+    else if (op === "adjust-volume") {
+      const base = (cur.capture && cur.capture.volume) || 0;
+      script = `set volume input volume ${clampPercent(base + (Number(value) || 0))}`;
+    } else if (op === "set-mute") script = `set volume input volume ${value ? 0 : 75}`;
+    else if (op === "toggle-mute") script = `set volume input volume ${cur.capture && cur.capture.muted ? 75 : 0}`;
+  }
+  if (!script) {
+    return { ok: false, render: cur.render, capture: cur.capture, error: "switching default macOS audio device requires SwitchAudioSource or System Settings" };
+  }
+  const r = await execCmd("osascript", ["-e", script], { timeoutMs: 2500, execFileImpl });
+  if (!r.ok) return { ok: false, render: null, capture: null, error: r.error || "osascript audio change failed" };
+  return macGetState({ execFileImpl });
+}
+
+function runAudioExec(execFn, bin, args, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    try {
+      execFn(bin, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout) => {
+        resolve(err ? "" : String(stdout || "").trim());
+      });
+    } catch {
+      resolve("");
+    }
+  });
+}
+
+function parseWpctlNodeVolume(raw, fallbackName = "Default") {
+  const s = String(raw || "").trim();
+  const m = s.match(/Volume:\s*([0-9.]+)/i);
+  if (!m) return null;
+  const vol = clampPercent(Math.round(parseFloat(m[1]) * 100));
+  const muted = /\[MUTED\]/i.test(s);
+  return { id: fallbackName, name: fallbackName, volume: vol, muted };
+}
+
+function createCrossOsAudioAdapter({ platform = process.platform, execFn = execFile } = {}) {
+  async function linuxState() {
+    const [sinkRaw, srcRaw] = await Promise.all([
+      runAudioExec(execFn, "wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"]),
+      runAudioExec(execFn, "wpctl", ["get-volume", "@DEFAULT_AUDIO_SOURCE@"]),
+    ]);
+    const render = parseWpctlNodeVolume(sinkRaw, "Speakers (PipeWire)");
+    const capture = parseWpctlNodeVolume(srcRaw, "Microphone (PipeWire)");
+    if (!render && !capture) {
+      return { ok: false, error: "PipeWire wpctl audio endpoint unavailable" };
+    }
+    return { ok: true, render, capture };
+  }
+
+  async function linuxList() {
+    const raw = await runAudioExec(execFn, "pactl", ["-f", "json", "list", "sinks"]);
+    const srcRaw = await runAudioExec(execFn, "pactl", ["-f", "json", "list", "sources"]);
+    const defSink = await runAudioExec(execFn, "pactl", ["get-default-sink"]);
+    const defSrc = await runAudioExec(execFn, "pactl", ["get-default-source"]);
+    const parseList = (txt, defName) => {
+      try {
+        const arr = JSON.parse(txt || "[]");
+        if (!Array.isArray(arr)) return [];
+        return arr.map((row) => ({
+          id: String(row.name || row.index || ""),
+          name: String(row.description || row.name || "Audio Device"),
+          default: Boolean(defName && row.name === defName),
+        })).filter((r) => r.id);
+      } catch {
+        return [];
+      }
+    };
+    const render = parseList(raw, defSink);
+    const capture = parseList(srcRaw, defSrc);
+    if (!render.length && !capture.length) {
+      const st = await linuxState();
+      if (!st.ok) return { ok: false, render: [], capture: [], error: st.error };
+      return {
+        ok: true,
+        render: st.render ? [{ id: "@DEFAULT_AUDIO_SINK@", name: st.render.name, default: true }] : [],
+        capture: st.capture ? [{ id: "@DEFAULT_AUDIO_SOURCE@", name: st.capture.name, default: true }] : [],
+      };
+    }
+    return { ok: true, render, capture };
+  }
+
+  async function darwinState() {
+    const out = await runAudioExec(execFn, "osascript", ["-e", "get volume settings"]);
+    if (!out) return { ok: false, error: "macOS CoreAudio osascript unavailable" };
+    const outVol = out.match(/output volume:(\d+)/i);
+    const inVol = out.match(/input volume:(\d+)/i);
+    const muted = /output muted:true/i.test(out);
+    return {
+      ok: true,
+      render: { id: "default-output", name: "Speakers (CoreAudio)", volume: clampPercent(outVol ? outVol[1] : 50), muted },
+      capture: inVol ? { id: "default-input", name: "Microphone (CoreAudio)", volume: clampPercent(inVol[1]), muted: false } : null,
+    };
+  }
+
+  async function handle(line) {
+    const parts = String(line || "").trim().split(/\s+/);
+    const cmd = parts[0] || "";
+    const flow = flowFor(parts[1]);
+    if (platform === "linux") {
+      const target = flow === "capture" ? "@DEFAULT_AUDIO_SOURCE@" : "@DEFAULT_AUDIO_SINK@";
+      if (cmd === "ping") return { ok: true };
+      if (cmd === "state") return linuxState();
+      if (cmd === "list") return linuxList();
+      if (cmd === "peak") return { ok: true, peak: 0 };
+      if (cmd === "set-volume") {
+        const arg = String(parts[2] || "50");
+        const wpArg = /^[+-]\d+$/.test(arg)
+          ? (arg.startsWith("+") ? `${arg.slice(1)}%+` : `${arg.slice(1)}%-`)
+          : `${clampPercent(arg)}%`;
+        await runAudioExec(execFn, "wpctl", ["set-volume", target, wpArg, "-l", "1.0"]);
+        return linuxState();
+      }
+      if (cmd === "set-mute") {
+        await runAudioExec(execFn, "wpctl", ["set-mute", target, parts[2] === "1" ? "1" : "0"]);
+        return linuxState();
+      }
+      if (cmd === "toggle-mute") {
+        await runAudioExec(execFn, "wpctl", ["set-mute", target, "toggle"]);
+        return linuxState();
+      }
+      if (cmd === "set-default") {
+        const devId = parts.slice(2).join(" ");
+        if (devId) await runAudioExec(execFn, "pactl", [flow === "capture" ? "set-default-source" : "set-default-sink", devId]);
+        return linuxState();
+      }
+      return { ok: false, error: `unsupported audio command: ${cmd}` };
+    }
+    if (platform === "darwin") {
+      if (cmd === "ping") return { ok: true };
+      if (cmd === "state") return darwinState();
+      if (cmd === "list") {
+        return {
+          ok: true,
+          render: [{ id: "default-output", name: "System Output (CoreAudio)", default: true }],
+          capture: [{ id: "default-input", name: "System Input (CoreAudio)", default: true }],
+        };
+      }
+      if (cmd === "peak") return { ok: true, peak: 0 };
+      if (cmd === "set-volume") {
+        const arg = String(parts[2] || "50");
+        const cur = await darwinState();
+        const curVol = flow === "capture" ? (cur.capture?.volume ?? 50) : (cur.render?.volume ?? 50);
+        const nextVol = /^[+-]\d+$/.test(arg) ? clampPercent(curVol + Number(arg)) : clampPercent(arg);
+        const prop = flow === "capture" ? "input volume" : "output volume";
+        await runAudioExec(execFn, "osascript", ["-e", `set volume ${prop} ${nextVol}`]);
+        return darwinState();
+      }
+      if (cmd === "set-mute" && flow === "render") {
+        await runAudioExec(execFn, "osascript", ["-e", `set volume output muted ${parts[2] === "1" ? "true" : "false"}`]);
+        return darwinState();
+      }
+      if (cmd === "toggle-mute" && flow === "render") {
+        await runAudioExec(execFn, "osascript", ["-e", "set volume output muted (not (output muted of (get volume settings)))"]);
+        return darwinState();
+      }
+      return darwinState();
+    }
+    return { ok: false, error: `system audio unavailable on ${platform}` };
+  }
+
+  return { handle };
+}
+
 /** Warm the helper ahead of the first hotkey press (main calls this after boot). */
 function warm({ timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  if (process.platform !== "win32") return Promise.resolve({ ok: false, error: "system audio control is Windows-only" });
+  if (process.platform === "linux") {
+    return execCmd("wpctl", ["--version"], { timeoutMs: Math.min(timeoutMs, 2000) })
+      .then((r) => ({ ok: r.ok, error: r.ok ? "" : (r.error || "wpctl unavailable") }));
+  }
+  if (process.platform === "darwin") {
+    return Promise.resolve({ ok: true, error: "" });
+  }
+  if (process.platform !== "win32") return Promise.resolve({ ok: false, error: `system audio control is unsupported on ${process.platform}` });
   const g = startHelper();
   if (!g) return Promise.resolve({ ok: false, error: "the Windows audio helper could not be written to temp" });
   return readyWithin(g, timeoutMs).then((ready) => {
@@ -686,10 +1027,22 @@ function request(line, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
 // ------------------------------------------------------------------ public API
 
 async function getState() {
+  if (process.platform === "linux") return linuxGetState();
+  if (process.platform === "darwin") return macGetState();
   return normalizeState(await request("state"));
 }
 
 async function listDevices() {
+  if (process.platform === "linux") return linuxListDevices();
+  if (process.platform === "darwin") {
+    const st = await macGetState();
+    if (!st.ok) return { ok: false, render: [], capture: [], error: st.error };
+    return normalizeList({
+      ok: true,
+      render: st.render ? [{ id: st.render.id, name: st.render.name, default: true }] : [],
+      capture: st.capture ? [{ id: st.capture.id, name: st.capture.name, default: true }] : [],
+    });
+  }
   return normalizeList(await request("list"));
 }
 
@@ -710,25 +1063,35 @@ async function getPeak(kind = "render", { timeoutMs = 1500 } = {}) {
 
 /** Set the master volume for `flow`; `percent` is absolute 0..100. */
 async function setVolume(flow, percent) {
+  if (process.platform === "linux") return linuxAudioAction("set-volume", flow, percent);
+  if (process.platform === "darwin") return macAudioAction("set-volume", flow, percent);
   return normalizeState(await request(`set-volume ${flowFor(flow)} ${clampPercent(percent)}`));
 }
 
 /** Step the master volume by `delta` percent (negative = quieter). */
 async function adjustVolume(flow, delta, step = VOLUME_STEP) {
+  if (process.platform === "linux") return linuxAudioAction("adjust-volume", flow, Number(delta) || step);
+  if (process.platform === "darwin") return macAudioAction("adjust-volume", flow, Number(delta) || step);
   const signed = Number(delta) >= 0 ? `+${Math.abs(Number(delta) || step)}` : `-${Math.abs(Number(delta) || step)}`;
   return normalizeState(await request(`set-volume ${flowFor(flow)} ${signed}`));
 }
 
 async function setMuted(flow, muted) {
+  if (process.platform === "linux") return linuxAudioAction("set-mute", flow, Boolean(muted));
+  if (process.platform === "darwin") return macAudioAction("set-mute", flow, Boolean(muted));
   return normalizeState(await request(`set-mute ${flowFor(flow)} ${muted ? 1 : 0}`));
 }
 
-/** Flip mute in Windows (read + write in one round trip, so two presses cannot race). */
+/** Flip mute in Windows/Linux/macOS (read + write in one round trip, so two presses cannot race). */
 async function toggleMute(flow) {
+  if (process.platform === "linux") return linuxAudioAction("toggle-mute", flow, null);
+  if (process.platform === "darwin") return macAudioAction("toggle-mute", flow, null);
   return normalizeState(await request(`toggle-mute ${flowFor(flow)}`));
 }
 
 async function setDefaultDevice(flow, deviceId) {
+  if (process.platform === "linux") return linuxAudioAction("set-default", flow, deviceId);
+  if (process.platform === "darwin") return macAudioAction("set-default", flow, deviceId);
   return normalizeState(await request(`set-default ${flowFor(flow)} ${String(deviceId || "")}`));
 }
 
@@ -736,7 +1099,10 @@ module.exports = {
   VOLUME_STEP, REQUEST_TIMEOUT_MS,
   // pure
   clampPercent, normalizeEndpoint, normalizeState, normalizeList, parseReply, flowFor, osdModel,
-  buildHelperScript, scriptFile,
+  parseWpctlVolume, parsePwDumpDevices, parseMacVolumeSettings,
+  buildHelperScript, scriptFile, createCrossOsAudioAdapter,
+  // cross-OS test seams
+  linuxGetState, linuxListDevices, linuxAudioAction, macGetState, macAudioAction,
   // helper lifecycle + commands
   warm, stopHelper, getState, listDevices, getPeak, setVolume, adjustVolume, setMuted, toggleMute, setDefaultDevice,
   // test seam

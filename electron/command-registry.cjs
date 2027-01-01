@@ -354,6 +354,35 @@ const COMMANDS = Object.freeze([
     surfaces: ["tray", "avatar-menu", "palette"],
     label: (ctx = {}) => (ctx.avatarDocked ? "Float the avatar on the desktop" : "Dock the avatar in the browser"),
   }),
+  Object.freeze({
+    id: "avatar.drawer.toggle", group: "avatar", icon: "layers",
+    surfaces: ["tray", "avatar-menu", "palette"],
+    label: (ctx = {}) => (ctx.avatarDrawerDocked ? "Detach Aither from Left Drawer" : "Attach Aither to Left Drawer"),
+  }),
+  Object.freeze({
+    id: "avatar.drawer.attach", group: "avatar", icon: "layers",
+    surfaces: ["palette"],
+    whySingle: "Explicit attach verb for left-drawer UI, awdesk CLI, and command palette; tray and avatar menu carry the stateful avatar.drawer.toggle row.",
+    label: () => "Attach Aither to Left Drawer",
+  }),
+  Object.freeze({
+    id: "avatar.drawer.detach", group: "avatar", icon: "layers",
+    surfaces: ["palette"],
+    whySingle: "Explicit detach verb (with optional cursor drop coordinates) for left-drawer drag-out, awdesk CLI, and command palette; tray and avatar menu carry avatar.drawer.toggle.",
+    label: () => "Detach Aither from Left Drawer",
+  }),
+  Object.freeze({
+    id: "avatar.zoom", group: "avatar", icon: "maximize",
+    surfaces: ["palette"],
+    whySingle: "Parameterized zoom factor verb for 2-finger pinch/scroll, awdesk CLI, and command palette; menus carry the discrete window-size presets.",
+    label: () => "Zoom Aither avatar",
+  }),
+  Object.freeze({
+    id: "avatar.bounds.sync", group: "avatar", icon: "maximize",
+    surfaces: ["palette"],
+    whySingle: "Compositor geometry synchronization verb invoked after direct Hyprland 2-finger pinch zoom; not a manual menu row.",
+    label: () => "Sync avatar window bounds",
+  }),
   // 🚩 The commands this registry was born for. They are on the tray as well as
   // the avatar's own menu because that menu needs a right-click that lands on a
   // BODY: with the avatar hidden, tiny or off-screen there was no path at all.
@@ -1710,11 +1739,13 @@ const COMMANDS = Object.freeze([
   Object.freeze({
     id: "explorer.open", label: "Windows Explorer (local files)", group: "go", icon: "folder",
     surfaces: ["palette"],
+    when: (ctx = {}) => ctx.platform === "win32",
     whySingle: "Explicit local Windows Explorer escape hatch; files.open and app.strata target Aither Strata (:9445).",
   }),
   Object.freeze({
     id: "terminal.pwsh", label: "PowerShell 7 terminal", group: "go", icon: "terminal",
     surfaces: ["palette"],
+    when: (ctx = {}) => ctx.platform === "win32",
     whySingle: "Opened from the TopBar or Ctrl+K palette when a native Windows PowerShell window is wanted instead of awsh.",
   }),
   Object.freeze({
@@ -1786,6 +1817,26 @@ const COMMANDS = Object.freeze([
     id: "app.strata", label: "Aither Strata Storage", group: "app",
     surfaces: ["palette"],
     whySingle: "Opens Aither Strata (:9445) in a native Obsidian window; shares backend with files.open and strata.open.",
+  }),
+  Object.freeze({
+    id: "app.nexus", label: "AitherNexus Memory & Brain", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens AitherNexus (:8225) in a native Obsidian window from the Launcher, Rolodex, or awcopilot.",
+  }),
+  Object.freeze({
+    id: "app.lockbox", label: "Secrets & Lockbox Vault", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens the native Secrets & Lockbox directory window from the Launcher, Rolodex, or awcopilot.",
+  }),
+  Object.freeze({
+    id: "app.secrets", label: "Aither Secrets Directory", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Alias for app.lockbox opening the native Secrets directory window.",
+  }),
+  Object.freeze({
+    id: "app.relay", label: "AitherRelay Messenger", group: "app",
+    surfaces: ["palette"],
+    whySingle: "Opens AitherRelay Messenger tab in the awcopilot right rail.",
   }),
   Object.freeze({
     id: "app.mediaforge", label: "Iris Media Studio", group: "app",
@@ -2072,13 +2123,36 @@ function buildMenu(surface, run, { ctx = {}, submenus = {} } = {}) {
  * resolved label and icon. A page or a jump list cannot run a closure, so it
  * gets data and sends the id back.
  */
+// Consumer / platform-only Aitherium tasks that must NEVER leak onto a customer
+// tenant's Windows taskbar jump list (e.g., Darkmatter Link, Family, Sprite,
+// Academy, Avatar, Image Studio on a customer work machine).
+const CUSTOMER_HIDDEN_JUMPLIST = Object.freeze(new Set([
+  "darkmatter.open",
+  "osapp.family",
+  "osapp.learn",
+  "osapp.sprite",
+  "osapp.academy",
+  "osapp.spaces",
+  "osapp.avatar",
+  "osapp.control",
+  "osapp.image-studio",
+  "osapp.cinema",
+  "osapp.moe",
+  "strata.open",
+  "browser.open",
+  "desktop.overlay.toggle",
+]));
+
 function rowsFor(surface, ctx = {}) {
   // One taskbar owner (customer report 2026-10-20: "the side bar with the alert thing
   // really does just block my input ... this can almost be removed, I really enjoy the
   // bottom deskbar"). While the desktop overlay is on screen its dock carries the same
   // doors, so the floating bead rail is empty and draws nothing.
   if (surface === "beads" && ctx.overlayVisible) return [];
-  const wanted = commandsFor(surface).filter((command) => appliesTo(command, ctx) && !command.dynamic);
+  let wanted = commandsFor(surface).filter((command) => appliesTo(command, ctx) && !command.dynamic);
+  if (surface === "jumplist" && ctx.isCustomerTenant) {
+    wanted = wanted.filter((command) => !CUSTOMER_HIDDEN_JUMPLIST.has(command.id));
+  }
   return groupOrder(surface, wanted)
     .flatMap((group) => wanted.filter((command) => command.group === group))
     .map((command) => ({ id: command.id, label: labelOf(command, ctx), icon: command.icon || null, group: command.group }));

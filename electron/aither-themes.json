@@ -10,13 +10,13 @@
       "name": "Family",
       "category": "dark",
       "accent": "#b0daff",
-      "bodyBg": "#050507"
+      "bodyBg": "#07080b"
     },
     {
       "id": "midnight-ocean",
       "name": "Midnight Ocean",
       "category": "cool",
-      "accent": "#2dd4bf",
+      "accent": "#38bdf8",
       "bodyBg": "#020a12"
     },
     {

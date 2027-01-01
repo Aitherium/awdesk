@@ -113,6 +113,14 @@ function getSoloModelUrl(): string | null {
   return raw ? decodeURIComponent(raw) : null;
 }
 
+/** Main avatar window's resolved active character VRM URL passed by main.cjs
+ *  (`?model=file://...`) so packaged read-only app.asar builds render directly
+ *  from DESK_ROSTER_DIR without needing dist/assets/model.vrm inside the archive. */
+function getResidentModelUrl(): string | null {
+  const raw = new URLSearchParams(window.location.search).get('model');
+  return raw ? decodeURIComponent(raw) : null;
+}
+
 export function App() {
   // `?deck=1` loads the Desk panel instead of the avatar scene — the "full
   // UI/UX" that opens on right-click (owner redesign 2026-08-25). Same bundle,
@@ -163,6 +171,7 @@ export function App() {
 /** The avatar window: the scene, the beads, and the voice/animation state. */
 function AvatarSceneApp() {
   const [soloModelUrl] = useState(getSoloModelUrl);
+  const [residentModelUrl, setResidentModelUrl] = useState<string | null>(getResidentModelUrl);
   const [voice, setVoice] = useState<VoiceState>(INITIAL_STATE);
   const [voiceAnimation, setVoiceAnimation] = useState<AnimationType>('IDLE');
   const [bodyOverride, setBodyOverride] =
@@ -188,6 +197,7 @@ function AvatarSceneApp() {
   // <img> dying between main's probes.
   const [avatarSource, setAvatarSource] = useState<AvatarSource>(VRM_SOURCE);
   const [vamStreamError, setVamStreamError] = useState<string | null>(null);
+  const [drawerDropHint, setDrawerDropHint] = useState(false);
   const bubbleTimers = useRef(new Map<string, number>());
   const bubbleSeq = useRef(0);
   // Clicks pass through everything this window does not draw (hooks/clickThrough.ts).
@@ -199,6 +209,47 @@ function AvatarSceneApp() {
       for (const id of timers.values()) window.clearTimeout(id);
       timers.clear();
     };
+  }, []);
+
+  // Pressing Escape smoothly dismisses active speech bubbles without interrupting
+  // pointer pass-through on the caption itself.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setBubbles((current) => {
+        const keys = Object.keys(current);
+        if (keys.length === 0) return current;
+        const reduced =
+          document.documentElement.dataset.reduceMotion === 'true'
+          || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+        for (const k of keys) {
+          const prev = bubbleTimers.current.get(k);
+          if (prev !== undefined) window.clearTimeout(prev);
+          bubbleTimers.current.delete(k);
+        }
+        if (reduced) return {};
+        const fading: Record<string, SpeechBubble> = {};
+        for (const k of keys) {
+          fading[k] = { ...current[k], dismissing: true };
+          const seq = current[k].seq;
+          bubbleTimers.current.set(
+            k,
+            window.setTimeout(() => {
+              bubbleTimers.current.delete(k);
+              setBubbles((latest) => {
+                if (latest[k]?.seq !== seq) return latest;
+                const next = { ...latest };
+                delete next[k];
+                return next;
+              });
+            }, 170),
+          );
+        }
+        return fading;
+      });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // Push-to-talk, driven by main (tray item, palette, global hotkey). Built once
@@ -320,6 +371,10 @@ function AvatarSceneApp() {
           delete next[id];
           return next;
         });
+      } else if (event.type === 'resident-model' && typeof event.modelUrl === 'string' && event.modelUrl) {
+        setResidentModelUrl(event.modelUrl);
+      } else if (event.type === 'drawer-drop-hint') {
+        setDrawerDropHint(Boolean(event.active));
       } else if (event.type === 'spawn-avatar') {
         // Idempotent by slotId: main replays every tracked slot on each
         // snapshot pull (that is how slots survive the window reload a
@@ -572,6 +627,17 @@ function AvatarSceneApp() {
           to stay a real interactive surface. This is a dedicated, separate
           drag handle instead: a thin strip along the top edge only. */}
       <div className="drag-handle" />
+      {drawerDropHint ? (
+        <div
+          data-testid="drawer-drop-hint"
+          data-click-through="true"
+          className="drawer-drop-hint"
+          role="status"
+          aria-live="polite"
+        >
+          ↙ Release to attach to Left Drawer
+        </div>
+      ) : null}
       <VamAvatarView
         view={bodyView}
         streamUrl={avatarSource.streamUrl}
@@ -587,7 +653,7 @@ function AvatarSceneApp() {
         extraSlots={extraSlots}
         slotVoices={slotVoices}
         bubbles={bubbles}
-        modelUrl={soloModelUrl ?? undefined}
+        modelUrl={soloModelUrl ?? residentModelUrl ?? undefined}
         hideResident={bodyView.showVam || Boolean(hiddenSlots.slot0)}
         hiddenSlots={hiddenSlots}
       />

@@ -95,6 +95,28 @@ const presentState = require("./present-policy.cjs").applyPresentPolicy(app, {
   execFile: require("node:child_process").execFile,
   posture: deskPostureState,
 });
+const bgHibernation = require("./background-hibernation.cjs");
+{
+  const ozone = bgHibernation.resolveLinuxOzonePolicy({
+    platform: process.platform,
+    argv: process.argv,
+    env: process.env,
+    needsClickThrough: true,
+  });
+  for (const [sw, val] of ozone.switches) {
+    if (val === undefined) app.commandLine.appendSwitch(sw);
+    else app.commandLine.appendSwitch(sw, val);
+  }
+  const bgSwitches = bgHibernation.backgroundCommandLineSwitches({
+    startInBackground: process.argv.includes("--background"),
+    argv: process.argv,
+    env: process.env,
+  });
+  for (const [sw, val] of bgSwitches) {
+    if (val === undefined) app.commandLine.appendSwitch(sw);
+    else app.commandLine.appendSwitch(sw, val);
+  }
+}
 if (!deskPostureState.throttle) {
   app.commandLine.appendSwitch("disable-renderer-backgrounding");
   app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
@@ -109,32 +131,41 @@ if (deskPostureState.customer) {
   app.commandLine.appendSwitch("disable-gpu-process-for-dx12-info-collection");
 }
 
-// Main-process event-loop lag, measured not guessed: a 50 ms ticker records how
-// late each tick fires. A block here (sync fs, execFileSync, a big JSON.parse)
-// stalls IPC and frame delivery for every window. Reported on /health as
-// `mainLag` {maxMs, over100, windowS}; the window resets every 10 s.
+// Main-process event-loop lag, measured not guessed: adaptive ticker (250 ms while a
+// window is visible, 2000 ms while hibernated in --background) keeps idle wakeups ~40x
+// lower while still reporting `mainLag` {maxMs, over100, windowS} on /health.
 const mainLag = { maxMs: 0, over100: 0, windowS: 10, worst: [] };
+let mainLagTimer = null;
+let mainLagStopped = false;
 {
-  let expected = Date.now() + 50;
   let windowStart = Date.now();
   let cur = { maxMs: 0, over100: 0 };
-  setInterval(() => {
-    const now = Date.now();
-    const late = now - expected;
-    expected = now + 50;
-    if (late > cur.maxMs) cur.maxMs = late;
-    if (late > 100) {
-      cur.over100 += 1;
-      mainLag.worst.push({ at: new Date(now).toISOString().slice(11, 19), ms: late });
-      if (mainLag.worst.length > 8) mainLag.worst.shift();
-    }
-    if (now - windowStart >= mainLag.windowS * 1000) {
-      mainLag.maxMs = cur.maxMs;
-      mainLag.over100 = cur.over100;
-      cur = { maxMs: 0, over100: 0 };
-      windowStart = now;
-    }
-  }, 50).unref();
+  const scheduleLagTick = () => {
+    if (mainLagStopped) return;
+    const stepMs = bgHibernation.hasVisibleWindow(BrowserWindow) ? 250 : 2000;
+    const expected = Date.now() + stepMs;
+    mainLagTimer = setTimeout(() => {
+      mainLagTimer = null;
+      if (mainLagStopped) return;
+      const now = Date.now();
+      const late = Math.max(0, now - expected);
+      if (late > cur.maxMs) cur.maxMs = late;
+      if (late > 100) {
+        cur.over100 += 1;
+        mainLag.worst.push({ at: new Date(now).toISOString().slice(11, 19), ms: late });
+        if (mainLag.worst.length > 8) mainLag.worst.shift();
+      }
+      if (now - windowStart >= mainLag.windowS * 1000) {
+        mainLag.maxMs = cur.maxMs;
+        mainLag.over100 = cur.over100;
+        cur = { maxMs: 0, over100: 0 };
+        windowStart = now;
+      }
+      scheduleLagTick();
+    }, stepMs);
+    mainLagTimer.unref?.();
+  };
+  scheduleLagTick();
 }
 
 // Kid desk (kid-desk.cjs): a guardian turns it on for a child's PC through MACHINE policy
@@ -293,9 +324,39 @@ async function dispatchCardWork(card, directive, { emit = () => {} } = {}) {
   }
 }
 
+const sharedModelRouter = require("./model-router.cjs").createModelRouter();
+const sharedEdgeSwarmClient = require("./edge-swarm-client.cjs").createEdgeSwarmClient({
+  getRoutingMode: () => sharedModelRouter.getSnapshot().routing_mode,
+});
+let sharedQuotaClient = null;
+function getUnifiedQuotaClient() {
+  if (!sharedQuotaClient) {
+    sharedQuotaClient = require("./spend-client.cjs").createUnifiedQuotaClient({
+      spendClient: spendClient(),
+      modelRouter: sharedModelRouter,
+    });
+  }
+  return sharedQuotaClient;
+}
+let sharedOsControlBridge = null;
+function getOsControlBridge() {
+  if (!sharedOsControlBridge) {
+    sharedOsControlBridge = require("./os-control-bridge.cjs").createOsControlBridge({
+      modelRouter: sharedModelRouter,
+      shellBridge: encasingShell,
+      audioControl: audio,
+    });
+  }
+  return sharedOsControlBridge;
+}
+
 const encasingShell = require("./encasing-shell.cjs").createEncasingShell({
   electron: require("electron"),
   rootDir: path.join(__dirname, ".."),
+  modelRouter: sharedModelRouter,
+  osControlBridge: () => getOsControlBridge(),
+  quotaClient: () => getUnifiedQuotaClient(),
+  edgeSwarmClient: sharedEdgeSwarmClient,
   runCommand: (id) => runCommand(id, undefined, { surface: "shortcut" }),
   getNeedsYou: () => (Array.isArray(openDecisions) && openDecisions.length ? openDecisions : (Array.isArray(needsYou) ? needsYou : [])),
   answerCard: (id, key) => answerDeckCard(id, key, null),
@@ -454,13 +515,21 @@ const intentBarMemory = require("./intent-bar.cjs").createBarMemory();
 let intentBarInstance = null;
 function intentBar() {
   if (!intentBarInstance) {
-    const llm = require("./assist-llm.cjs").createAssistLlm({ gateway: require("./gateway-mcp.cjs") });
+    const localChatFn = (messages) => require("./local-ai.cjs").createLocalAi().chat(messages);
+    const llm = require("./assist-llm.cjs").createAssistLlm({
+      gateway: require("./gateway-mcp.cjs"),
+      router: sharedModelRouter,
+      enableMultiEndpointFallback: true,
+      localChat: localChatFn,
+    });
     intentBarInstance = require("./intent-bar.cjs").createIntentBar({
       registry: commandRegistry,
       ctx: () => commandContext(),
       memory: intentBarMemory,
       chat: (opts) => llm.chat(opts),
-      localChat: (messages) => require("./local-ai.cjs").createLocalAi().chat(messages),
+      localChat: localChatFn,
+      router: sharedModelRouter,
+      osControlBridge: getOsControlBridge(),
       runTool: (id, args, { surface }) => runBarTool(id, args, surface),
     });
   }
@@ -752,7 +821,15 @@ const vamAvatar = require("./vam-avatar.cjs");
 const { resolveAddress } = require("./room-address.cjs");
 const {
   configureHyprlandWindow,
+  getHyprlandAvatarClient,
+  getHyprlandCursorPos,
+  getHyprlandLeftRailRect,
+  getHyprlandMonitors,
   getHyprlandWindowPlacement,
+  isHyprlandSession,
+  logicalMonitorRect,
+  moveHyprlandWindow,
+  setHyprlandWindowBounds,
 } = require("./hyprland-window.cjs");
 const { createAudioListener } = require("./audio-listener.cjs");
 const { isAllowedRendererNavigation } = require("./navigation-policy.cjs");
@@ -762,6 +839,8 @@ const { lendProcessSpawner, startKvLend } = require("./kv-lend-electron.cjs");
 const { createDeviceConnect } = require("./device-connect.cjs");
 const { createNearbyDevices } = require("./nearby-devices.cjs");
 const { createLocalStackWindow } = require("./local-stack-window.cjs");
+const { resolveLocalInstallTarget } = require("./local-stack.cjs");
+const { resolveSetupTarget } = require("./awnix-provision.cjs");
 const { DeskUpdater, installKind, safeReleaseUrl, updateTrayItems } = require("./desk-update.cjs");
 // Tenant mode (desk-tenant.cjs): the workspace host this Desk opens, from argv/env/the
 // config file, or adopted from the signed-in account (desk-tenant-auto.cjs). Read per
@@ -784,10 +863,13 @@ let sessionEnding = false;
 app.on("browser-window-created", (_event, win) => {
   win.on("query-session-end", () => { sessionEnding = true; });
   win.on("session-end", () => { sessionEnding = true; });
+  // Enforce true background throttling on every hidden/minimized BrowserWindow so
+  // off-screen renderers never burn CPU or WebGL frames while running in --background.
+  bgHibernation.attachWindowHibernation(win, { allowUnthrottledVisible: false });
   // Global zero-white-box shield: no frameless/transparent overlay window may ever sit on
   // screen as an opaque white Chromium "Aw, Snap!" brick after a renderer crash.
   win.webContents.on("render-process-gone", (_e, details) => {
-    if (isQuitting || !details || details.reason === "clean-exit") return;
+    if (!bgHibernation.shouldRecoverGoneProcess({ isQuitting, details })) return;
     if (win === avatarWindow) return; // avatarWindow runs its own destroy+recreate recovery
     if (win.isDestroyed()) return;
     let url = "";
@@ -814,7 +896,7 @@ app.on("browser-window-created", (_event, win) => {
 });
 
 app.on("child-process-gone", (_event, details) => {
-  if (isQuitting || !details) return;
+  if (!bgHibernation.shouldRecoverGoneProcess({ isQuitting, details })) return;
   console.warn(`[desk] child-process-gone: type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`);
   if (details.type !== "GPU") return;
   const crashAt = Date.now();
@@ -1078,15 +1160,366 @@ function saveSize(width, height) {
 /** Resize the overlay in place (top-left corner stays put), clamped to the
  *  display's work area so a saved size from a bigger monitor can't put the
  *  window partly off-screen on a smaller one. */
+let avatarLiveHyprBounds = null;
+let avatarBodyBoxes = [];
+let avatarDrawerTransition = false;
+let avatarZoomSaveTimer = null;
+let linuxInteractiveTimer = null;
+let linuxInteractiveLast = null;
+let linuxInteractiveBusy = false;
+let avatarDragActive = false;
+
+function readAvatarDockObj() {
+  try {
+    const parsed = JSON.parse(readAvatarDockFile());
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const AVATAR_DRAWER_SCHEMA = 2;
+
+function isAvatarDrawerDocked() {
+  const obj = readAvatarDockObj();
+  if (Number(obj.drawerSchema || 0) >= AVATAR_DRAWER_SCHEMA && typeof obj.drawerDocked === "boolean") {
+    return obj.drawerDocked;
+  }
+  // Default (schema 2): Aither starts ONLY attached inside the left-hand side drawer
+  // on Linux (and whenever the encasing shell left rail is active), never duplicated
+  // as a second floating body on the desktop until the owner explicitly detaches her.
+  return process.platform === "linux" || Boolean(encasingShell && typeof encasingShell.isActive === "function" && encasingShell.isActive());
+}
+
+function ensureAvatarDrawerDefault() {
+  try {
+    const obj = readAvatarDockObj();
+    if (Number(obj.drawerSchema || 0) >= AVATAR_DRAWER_SCHEMA && typeof obj.drawerDocked === "boolean") return;
+    const defaultDocked = process.platform === "linux"
+      || Boolean(encasingShell && typeof encasingShell.isActive === "function" && encasingShell.isActive());
+    writeAvatarDockText(JSON.stringify({
+      ...obj,
+      drawerSchema: AVATAR_DRAWER_SCHEMA,
+      drawerDocked: defaultDocked,
+      updated_at: Date.now() / 1000,
+    }));
+  } catch { /* best-effort */ }
+}
+
+function writeAvatarDrawerState(drawerDocked, extra = {}) {
+  const cur = readAvatarDockObj();
+  writeAvatarDockText(JSON.stringify({
+    ...cur,
+    ...extra,
+    drawerSchema: AVATAR_DRAWER_SCHEMA,
+    drawerDocked: Boolean(drawerDocked),
+    updated_at: Date.now() / 1000,
+  }));
+}
+
+function notifyLinuxLeftRail(cmd = "expand") {
+  if (process.platform !== "linux") return;
+  try {
+    const rtDir = process.env.XDG_RUNTIME_DIR || (typeof process.getuid === "function" ? `/run/user/${process.getuid()}` : "");
+    const pidFile = rtDir ? path.join(rtDir, "awnix-shell-left.pid") : "";
+    const cmdFile = path.join(require("node:os").homedir(), ".local", "state", "awnix", "left-rail-cmd");
+    if (cmd) {
+      fs.mkdirSync(path.dirname(cmdFile), { recursive: true });
+      fs.writeFileSync(cmdFile, `${String(cmd).trim()}\n`, "utf-8");
+    }
+    if (pidFile && fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf-8").trim());
+      if (Number.isInteger(pid) && pid > 1) {
+        try { process.kill(pid, "SIGUSR2"); } catch { /* rail may not be running */ }
+      }
+    }
+  } catch { /* best-effort */ }
+}
+
+function triggerDisplayFollow() {
+  try {
+    const s = orbWindow.displayModeState();
+    if (s && (s.mode === "both" || s.mode === "swarm")) orbWindow.setDisplayModeState(s);
+  } catch { /* orb not up */ }
+}
+
+function scheduleDebouncedSaveSize(width, height) {
+  if (avatarZoomSaveTimer) clearTimeout(avatarZoomSaveTimer);
+  avatarZoomSaveTimer = setTimeout(() => {
+    avatarZoomSaveTimer = null;
+    saveSize(Math.round(width), Math.round(height));
+    triggerDisplayFollow();
+  }, 180);
+  if (avatarZoomSaveTimer.unref) avatarZoomSaveTimer.unref();
+}
+
+function stopLinuxAvatarInteractiveWatcher() {
+  if (linuxInteractiveTimer) {
+    clearInterval(linuxInteractiveTimer);
+    linuxInteractiveTimer = null;
+  }
+  linuxInteractiveLast = null;
+  linuxInteractiveBusy = false;
+}
+
+function startLinuxAvatarInteractiveWatcher() {
+  if (process.platform !== "linux") return;
+  if (!avatarWindow || avatarWindow.isDestroyed()) return;
+  if (!isHyprlandSession()) {
+    // Plain X11 without Hyprland socket: Electron's { forward: true } is unsupported on Linux X11,
+    // so keep the avatar interactive rather than permanently deafening clicks/drags/wheel.
+    try { avatarWindow.setIgnoreMouseEvents(false); } catch { /* ignore */ }
+    return;
+  }
+  if (linuxInteractiveTimer) return;
+  const { isCursorOverAvatarWindow } = require("./window-size.cjs");
+  let lastBoundsRefresh = 0;
+  linuxInteractiveTimer = setInterval(async () => {
+    if (linuxInteractiveBusy) return;
+    if (!avatarWindow || avatarWindow.isDestroyed() || !avatarWindow.isVisible() || (avatarDock && avatarDock.isDocked())) {
+      return;
+    }
+    linuxInteractiveBusy = true;
+    try {
+      if (avatarDragActive || process.env.AITHER_DESK_CLICK_THROUGH === "0" || require("./toolkit.cjs").interactMode()) {
+        if (linuxInteractiveLast !== true) {
+          linuxInteractiveLast = true;
+          avatarInteractiveState = { interactive: true, at: Date.now() };
+          avatarWindow.setIgnoreMouseEvents(false);
+        }
+        return;
+      }
+      const now = Date.now();
+      if (!avatarLiveHyprBounds || now - lastBoundsRefresh > 1200) {
+        const live = await getHyprlandAvatarClient(process.pid);
+        if (live) avatarLiveHyprBounds = live;
+        lastBoundsRefresh = now;
+      }
+      const cur = await getHyprlandCursorPos();
+      if (!cur || !avatarLiveHyprBounds) {
+        if (linuxInteractiveLast !== true) {
+          linuxInteractiveLast = true;
+          avatarWindow.setIgnoreMouseEvents(false);
+        }
+        return;
+      }
+      const want = isCursorOverAvatarWindow(cur, avatarLiveHyprBounds, avatarBodyBoxes, { pad: 28 });
+      if (want !== linuxInteractiveLast) {
+        linuxInteractiveLast = want;
+        avatarInteractiveState = { interactive: want, at: Date.now() };
+        avatarWindow.setIgnoreMouseEvents(!want);
+      }
+    } catch { /* keep last state */ } finally {
+      linuxInteractiveBusy = false;
+    }
+  }, 50);
+  if (linuxInteractiveTimer.unref) linuxInteractiveTimer.unref();
+}
+
+async function resolveHyprWorkArea(pointOrBounds) {
+  const monitors = await getHyprlandMonitors();
+  if (!monitors.length) return null;
+  const rects = monitors.map((m) => ({ raw: m, rect: logicalMonitorRect(m) }));
+  let picked = rects[0];
+  if (pointOrBounds && Number.isFinite(Number(pointOrBounds.x)) && Number.isFinite(Number(pointOrBounds.y))) {
+    const px = Number(pointOrBounds.x) + (Number(pointOrBounds.width) || 0) / 2;
+    const py = Number(pointOrBounds.y) + (Number(pointOrBounds.height) || 0) / 2;
+    const hit = rects.find(({ rect: r }) => px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height);
+    if (hit) picked = hit;
+  }
+  const r = picked.rect;
+  return { x: r.workLeft, y: r.workTop, width: r.workWidth, height: r.workHeight };
+}
+
+async function applyAvatarZoomLive({ deltaY = 0, pinch = false, factor = null, reset = false } = {}) {
+  if (!avatarWindow || avatarWindow.isDestroyed()) return { ok: false, error: "avatar window unavailable" };
+  if (avatarDock && avatarDock.isDocked()) return { ok: false, error: "avatar is docked in browser" };
+  const { applyAvatarZoom, defaultSize, zoomFactorFromWheel, ZOOM_MIN_W, ZOOM_MIN_H } = require("./window-size.cjs");
+  try { avatarWindow.setMinimumSize(ZOOM_MIN_W, ZOOM_MIN_H); } catch { /* ignore */ }
+
+  if (isHyprlandSession()) {
+    const live = avatarLiveHyprBounds || (await getHyprlandAvatarClient(process.pid));
+    if (!live || !live.address) return { ok: false, error: "hyprland avatar window not found" };
+    avatarLiveHyprBounds = live;
+    const area = (await resolveHyprWorkArea(live)) || { x: 0, y: 0, width: 1920, height: 1200 };
+    let next;
+    if (reset) {
+      const def = defaultSize(area);
+      const cx = live.x + live.width / 2;
+      const cy = live.y + live.height / 2;
+      next = {
+        x: Math.max(area.x, Math.min(area.x + area.width - def.width, Math.round(cx - def.width / 2))),
+        y: Math.max(area.y, Math.min(area.y + area.height - def.height, Math.round(cy - def.height / 2))),
+        width: def.width,
+        height: def.height,
+      };
+    } else {
+      const f = Number.isFinite(Number(factor)) && Number(factor) > 0
+        ? Number(factor)
+        : zoomFactorFromWheel(deltaY, { pinch: Boolean(pinch) });
+      next = applyAvatarZoom(live, f, area);
+    }
+    avatarLiveHyprBounds = { ...live, ...next };
+    hyprlandLastPosition = { x: next.x, y: next.y };
+    await setHyprlandWindowBounds(live.address, next.x, next.y, next.width, next.height);
+    scheduleDebouncedSaveSize(next.width, next.height);
+    return { ok: true, bounds: next };
+  }
+
+  const bounds = avatarWindow.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+  let next;
+  if (reset) {
+    const def = defaultSize(area);
+    next = applyAvatarZoom(bounds, def.height / Math.max(1, bounds.height), area);
+  } else {
+    const f = Number.isFinite(Number(factor)) && Number(factor) > 0
+      ? Number(factor)
+      : zoomFactorFromWheel(deltaY, { pinch: Boolean(pinch) });
+    next = applyAvatarZoom(bounds, f, area);
+  }
+  avatarWindow.setBounds(next, false);
+  scheduleDebouncedSaveSize(next.width, next.height);
+  return { ok: true, bounds: next };
+}
+
+function syncAvatarBoundsFromCompositor(arg) {
+  if (!arg || typeof arg !== "object") return { ok: false, error: "missing bounds" };
+  const x = Math.round(Number(arg.x));
+  const y = Math.round(Number(arg.y));
+  const width = Math.round(Number(arg.width));
+  const height = Math.round(Number(arg.height));
+  if (![x, y, width, height].every(Number.isFinite) || width < 80 || height < 80) {
+    return { ok: false, error: "invalid bounds" };
+  }
+  avatarLiveHyprBounds = {
+    ...(avatarLiveHyprBounds || {}),
+    x,
+    y,
+    width,
+    height,
+  };
+  hyprlandLastPosition = { x, y };
+  saveSize(width, height);
+  triggerDisplayFollow();
+  return { ok: true, bounds: { x, y, width, height } };
+}
+
+async function attachAvatarToDrawer() {
+  const curMode = displaySettingsNow().mode;
+  const preDrawerMode = curMode && curMode !== "fairy" ? curMode : (readAvatarDockObj().preDrawerMode || "avatar");
+  if (isHyprlandSession()) {
+    const live = await getHyprlandAvatarClient(process.pid);
+    if (live) {
+      avatarLiveHyprBounds = live;
+      hyprlandLastPosition = { x: live.x, y: live.y };
+    }
+  }
+  writeAvatarDrawerState(true, { preDrawerMode });
+  avatarDrawerTransition = true;
+  try {
+    stopLinuxAvatarInteractiveWatcher();
+    if (avatarWindow && !avatarWindow.isDestroyed()) {
+      try { avatarWindow.webContents.send("desk:event", { type: "drawer-drop-hint", active: false }); } catch { /* ignore */ }
+      if (avatarWindow.isVisible()) avatarWindow.hide();
+    }
+    try { getSwarmHost().showSwarm(false); } catch { /* optional */ }
+    try {
+      if (typeof orbWindow.hideAllForDrawer === "function") orbWindow.hideAllForDrawer();
+      else orbWindow.standDownForAvatar();
+    } catch { /* optional */ }
+    notifyLinuxLeftRail("expand");
+  } finally {
+    avatarDrawerTransition = false;
+  }
+  if (tray) refreshTrayMenu();
+  pushDeskState();
+  return { ok: true, drawerDocked: true };
+}
+
+async function detachAvatarFromDrawer(arg = null) {
+  const savedDock = readAvatarDockObj();
+  const restoreMode = savedDock.preDrawerMode && savedDock.preDrawerMode !== "fairy"
+    ? savedDock.preDrawerMode
+    : (displaySettingsNow().mode === "fairy" ? "avatar" : displaySettingsNow().mode);
+  writeAvatarDrawerState(false);
+  setAvatarHiddenByOwner(false);
+
+  const dropX = arg && Number.isFinite(Number(arg.x)) ? Math.round(Number(arg.x)) : null;
+  const dropY = arg && Number.isFinite(Number(arg.y)) ? Math.round(Number(arg.y)) : null;
+  const savedSz = avatarLiveHyprBounds
+    ? { width: avatarLiveHyprBounds.width, height: avatarLiveHyprBounds.height }
+    : loadSavedSize();
+
+  if (dropX != null && dropY != null) {
+    if (isHyprlandSession()) {
+      const area = (await resolveHyprWorkArea({ x: dropX, y: dropY })) || { x: 0, y: 0, width: 1920, height: 1200 };
+      const rail = await getHyprlandLeftRailRect();
+      const minX = rail && rail.expanded ? Math.max(area.x, rail.x + rail.width + 16) : area.x + 12;
+      const nx = Math.max(minX, Math.min(area.x + area.width - savedSz.width, Math.round(dropX - savedSz.width / 2)));
+      const ny = Math.max(area.y, Math.min(area.y + area.height - savedSz.height, Math.round(dropY - savedSz.height / 2)));
+      hyprlandLastPosition = { x: nx, y: ny };
+    } else if (avatarWindow && !avatarWindow.isDestroyed()) {
+      const b = avatarWindow.getBounds();
+      const area = screen.getDisplayNearestPoint({ x: dropX, y: dropY }).workArea;
+      const nx = Math.max(area.x, Math.min(area.x + area.width - b.width, Math.round(dropX - b.width / 2)));
+      const ny = Math.max(area.y, Math.min(area.y + area.height - b.height, Math.round(dropY - b.height / 2)));
+      avatarWindow.setBounds({ x: nx, y: ny, width: b.width, height: b.height }, false);
+    }
+  }
+
+  if (restoreMode === "both" || restoreMode === "swarm") {
+    try { orbWindow.returnFromAvatar(); } catch { /* optional */ }
+    await applyDisplayMode(restoreMode);
+  } else {
+    showBodyDirect();
+    if (tray) refreshTrayMenu();
+    pushDeskState();
+  }
+  if (isHyprlandSession()) {
+    setTimeout(async () => {
+      const live = await getHyprlandAvatarClient(process.pid);
+      if (live && live.address) {
+        const area = (await resolveHyprWorkArea(hyprlandLastPosition || live)) || { x: 0, y: 32, width: 1920, height: 1112 };
+        const w = Math.max(160, savedSz.width || live.width);
+        const h = Math.max(240, savedSz.height || live.height);
+        const tx = hyprlandLastPosition
+          ? hyprlandLastPosition.x
+          : Math.max(area.x, area.x + area.width - w - 24);
+        const ty = hyprlandLastPosition
+          ? hyprlandLastPosition.y
+          : Math.max(area.y, area.y + area.height - h - 24);
+        hyprlandLastPosition = { x: tx, y: ty };
+        await setHyprlandWindowBounds(live.address, tx, ty, w, h);
+        avatarLiveHyprBounds = { ...live, x: tx, y: ty, width: w, height: h };
+        startLinuxAvatarInteractiveWatcher();
+        triggerDisplayFollow();
+      }
+    }, 180).unref?.();
+  }
+  return { ok: true, drawerDocked: false, position: hyprlandLastPosition };
+}
+
+async function toggleAvatarDrawer(arg = null) {
+  return isAvatarDrawerDocked() ? detachAvatarFromDrawer(arg) : attachAvatarToDrawer();
+}
+
 function setWindowSize(width, height) {
   if (!avatarWindow || avatarWindow.isDestroyed()) return;
   // Docked, the browser rail owns the avatar's bounds (avatar-dock.cjs).
   if (avatarDock && avatarDock.isDocked()) return;
+  const { ZOOM_MIN_W, ZOOM_MIN_H } = require("./window-size.cjs");
   const bounds = avatarWindow.getBounds();
   const area = screen.getDisplayMatching(bounds).workAreaSize;
-  const w = Math.max(320, Math.min(Math.round(width), area.width));
-  const h = Math.max(480, Math.min(Math.round(height), area.height));
-  avatarWindow.setBounds({ x: bounds.x, y: bounds.y, width: w, height: h });
+  const w = Math.max(ZOOM_MIN_W, Math.min(Math.round(width), area.width));
+  const h = Math.max(ZOOM_MIN_H, Math.min(Math.round(height), area.height));
+  try { avatarWindow.setMinimumSize(ZOOM_MIN_W, ZOOM_MIN_H); } catch { /* ignore */ }
+  if (isHyprlandSession() && avatarLiveHyprBounds && avatarLiveHyprBounds.address) {
+    avatarLiveHyprBounds = { ...avatarLiveHyprBounds, width: w, height: h };
+    void setHyprlandWindowBounds(avatarLiveHyprBounds.address, avatarLiveHyprBounds.x, avatarLiveHyprBounds.y, w, h);
+  } else {
+    avatarWindow.setBounds({ x: bounds.x, y: bounds.y, width: w, height: h });
+  }
   saveSize(w, h);
 }
 
@@ -1333,15 +1766,23 @@ function scheduleHyprlandWindowConfiguration({
     hyprlandConfigurationTimer = null;
     if (!avatarWindow || avatarWindow.isDestroyed()) return;
     hyprlandConfiguring = true;
+    const savedHyprSize = avatarLiveHyprBounds
+      ? { width: avatarLiveHyprBounds.width, height: avatarLiveHyprBounds.height }
+      : loadSavedSize();
     hyprlandConfigured = await configureHyprlandWindow({
       pid: process.pid,
-      width: WINDOW_WIDTH,
-      height: WINDOW_HEIGHT,
+      width: savedHyprSize.width || WINDOW_WIDTH,
+      height: savedHyprSize.height || WINDOW_HEIGHT,
       onDebug: debugLog,
       position,
       reposition,
     });
     hyprlandConfiguring = false;
+    if (hyprlandConfigured) {
+      const live = await getHyprlandAvatarClient(process.pid);
+      if (live) avatarLiveHyprBounds = live;
+      startLinuxAvatarInteractiveWatcher();
+    }
     if (!hyprlandConfigured && attempt + 1 < delays.length) {
       scheduleHyprlandWindowConfiguration({
         attempt: attempt + 1,
@@ -1373,19 +1814,29 @@ function ensureAvatarOnScreen(win) {
       const oy = Math.min(b.y + b.height, w.y + w.height) - Math.max(b.y, w.y);
       return ox >= minVisible && oy >= minVisible;
     });
-    if (!onAny || b.width < 200 || b.height < 260) {
+    const { ZOOM_MIN_W, ZOOM_MIN_H } = require("./window-size.cjs");
+    if (!onAny || b.width < ZOOM_MIN_W || b.height < ZOOM_MIN_H) {
       const saved = loadSavedSize();
-      win.setMinimumSize(320, 480);
-      win.setSize(Math.max(320, saved.width), Math.max(480, saved.height), false);
+      win.setMinimumSize(ZOOM_MIN_W, ZOOM_MIN_H);
+      win.setSize(Math.max(ZOOM_MIN_W, saved.width), Math.max(ZOOM_MIN_H, saved.height), false);
       positionWindow(win);
     }
   } catch { /* screen unavailable in tests */ }
 }
 
+function isAvatarDisabledByEnv(env = process.env) {
+  const disableOrb = ["1", "true", "yes", "on"].includes(String((env && env.AWDESK_DISABLE_ORB) || "").trim().toLowerCase());
+  const disableAvatar = ["1", "true", "yes", "on"].includes(String((env && env.AWDESK_DISABLE_AVATAR) || "").trim().toLowerCase());
+  return disableOrb || disableAvatar;
+}
+
 function showOverlay({ focus = false } = {}) {
-  // Excised for customer / GargBot installs (awnix0 parity, 2026-12-03): the legacy
+  // Excised for customer tenant installs (awnix parity, 2026-12-03): the legacy
   // floating avatar menu window must never open or come back on customer desks.
-  if (deskPostureState.customer || process.argv.includes("--gargbot")) return;
+  if (deskPostureState.customer || process.argv.includes("--tenant-shell")) return;
+  // Unconditional headless bridge mode on native awnix Linux (Screenshot #7):
+  // even explicit focus:true calls must never create/show the X11 Desk avatar window.
+  if (isAvatarDisabledByEnv()) return;
   const window = createWindow();
   // Fairy mode (owner 2026-11-06: "awdesk keeps spawning these avatars when I am
   // intending to switch to FAIRIES"). ~20 AUTOMATIC callers -- the room stage, the
@@ -1399,13 +1850,20 @@ function showOverlay({ focus = false } = {}) {
   // starts back up"). The hide is saved to desk-companion.json; only an explicit owner
   // action (focus:true) shows it again, and that clears the saved hide.
   if (!focus && avatarHiddenByOwner()) return;
+  // Attached in the left-hand side drawer: stay tucked there until detached or explicitly focused.
+  if (!focus && typeof isAvatarDrawerDocked === "function" && isAvatarDrawerDocked()) return;
   // Never flash-open an avatar window that refreshTrayMenu() -> enforceActiveCharacterRating()
   // will immediately hide 25 lines later (prevents a 6x/s openwindow/closewindow storm on Wayland).
   if (!focus && typeof getActiveCharacter === "function" && typeof isHidden === "function") {
     const activeChar = getActiveCharacter();
     if (activeChar && isHidden(activeChar)) return;
   }
-  if (focus) setAvatarHiddenByOwner(false);
+  if (focus) {
+    setAvatarHiddenByOwner(false);
+    if (typeof isAvatarDrawerDocked === "function" && isAvatarDrawerDocked() && typeof writeAvatarDrawerState === "function") {
+      writeAvatarDrawerState(false);
+    }
+  }
   if (!avatarRendererReady) {
     avatarPendingShow = true;
     if (focus) avatarPendingFocus = true;
@@ -1443,7 +1901,8 @@ function showOverlay({ focus = false } = {}) {
  *  modes `both`/`swarm` (owner 2026-11-20) are the declared exception: the body and
  *  the ONE fairy cluster stand together, so showOverlay's stand-down must not run. */
 function showBodyDirect() {
-  if (deskPostureState.customer || process.argv.includes("--gargbot")) return;
+  if (deskPostureState.customer || process.argv.includes("--tenant-shell")) return;
+  if (isAvatarDisabledByEnv()) return;
   const win = createWindow();
   if (!avatarRendererReady) {
     avatarPendingShow = true;
@@ -1580,15 +2039,47 @@ function rendererUrl() {
   );
 }
 
+/** Resolve the resident VRM character's file:// URL directly from ROSTER_DIR so
+ *  packaged read-only app.asar builds (which ship zero bundled VRM assets) render
+ *  the active character cleanly instead of 404ing on ./assets/model.vrm. */
+function residentAvatarModelUrl() {
+  const active = getActiveCharacter();
+  const candidates = [
+    active,
+    defaultAitherCharacter(),
+    ...(listCharacters() || []),
+  ].filter(Boolean);
+  for (const name of candidates) {
+    if (typeof isHidden === "function" && isHidden(name)) continue;
+    const url = characterModelUrl(name);
+    if (url) return url;
+  }
+  return null;
+}
+
+function avatarRendererUrl() {
+  const base = rendererUrl();
+  const modelUrl = residentAvatarModelUrl();
+  if (!modelUrl) return base;
+  try {
+    const parsed = new URL(base);
+    parsed.searchParams.set("model", modelUrl);
+    return parsed.href;
+  } catch {
+    return base;
+  }
+}
+
 function createWindow() {
   if (avatarWindow && !avatarWindow.isDestroyed()) return avatarWindow;
 
   const savedSize = loadSavedSize();
+  const { ZOOM_MIN_W, ZOOM_MIN_H } = require("./window-size.cjs");
   avatarWindow = new BrowserWindow({
     width: savedSize.width,
     height: savedSize.height,
-    minWidth: 320,
-    minHeight: 480,
+    minWidth: ZOOM_MIN_W,
+    minHeight: ZOOM_MIN_H,
     show: false,
     frame: false,
     transparent: true,
@@ -1604,10 +2095,14 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // Never throttle the overlay's animation loop on the owner's box (see the switches
-      // at the top); a customer desk lets Chromium throttle it while it is hidden.
-      backgroundThrottling: deskPostureState.throttle,
+      // Start throttled while hidden (`show: false`); attachWindowHibernation lifts
+      // throttling when visible if posture allows, and re-enables it immediately on hide.
+      backgroundThrottling: true,
     },
+  });
+
+  bgHibernation.attachWindowHibernation(avatarWindow, {
+    allowUnthrottledVisible: !deskPostureState.throttle,
   });
 
   avatarWindow.setAlwaysOnTop(true, "floating");
@@ -1653,7 +2148,8 @@ function createWindow() {
   // Grown from the fairy and then hidden some other way (tray, close, hotkey): the
   // fairy comes back, so the desk is never left with neither.
   avatarWindow.on("hide", () => {
-    if (avatarGrowing || avatarRecovering) return;
+    stopLinuxAvatarInteractiveWatcher();
+    if (avatarGrowing || avatarRecovering || avatarDrawerTransition || isAvatarDrawerDocked()) return;
     try {
       if (orbWindow.expanded()) {
         void orbWindow.collapseToFairy({ fromAvatar: true });
@@ -1662,6 +2158,7 @@ function createWindow() {
     } catch { /* cosmetic */ }
   });
   avatarWindow.on("closed", () => {
+    stopLinuxAvatarInteractiveWatcher();
     clearTimeout(hyprlandConfigurationTimer);
     hyprlandConfigurationTimer = null;
     hyprlandConfigured = false;
@@ -1689,6 +2186,10 @@ function createWindow() {
     const win = avatarWindow;
     if (!win || win.isDestroyed()) return;
     avatarRendererReady = true;
+    const liveModelUrl = residentAvatarModelUrl();
+    if (liveModelUrl) {
+      try { win.webContents.send("desk:event", { type: "resident-model", modelUrl: liveModelUrl }); } catch { /* ignore */ }
+    }
     dockedCssKey = null;
     if (avatarDock) void applyDockedCss();
     if (avatarLastBounds) {
@@ -1724,7 +2225,7 @@ function createWindow() {
   avatarWindow.webContents.on("render-process-gone", (_event, details) => {
     debugLog("RENDERER PROCESS GONE", details.reason, details.exitCode);
     if (!avatarWindow || avatarWindow.isDestroyed()) return;
-    if (details.reason === "clean-exit" || isQuitting) {
+    if (!bgHibernation.shouldRecoverGoneProcess({ isQuitting, details })) {
       avatarRendererReady = false;
       try { avatarWindow.hide(); } catch { /* ignore */ }
       return;
@@ -1744,25 +2245,22 @@ function createWindow() {
       debugLog(`[renderer console] ${event.sourceId}:${event.lineNumber} — ${event.message}`);
     }
   });
-  // Right-click the avatar opens the DESK PANEL (the bead deck), not a native
-  // menu — owner redesign 2026-08-25: "move away from nested menus... on right
-  // click a full ui/ux opens up". Right-DRAG still pans the camera; the menu
-  // only pops on release. The renderer's camera controls preventDefault() the
-  // contextmenu event, so the preload relays it over IPC — keep the native
-  // handler too as a fallback. All the old submenus (decisions, talk, models,
-  // Aitheros Online, avatar slots, size) are now deck sections, one click deep
-  // instead of three.
-  avatarWindow.webContents.on("context-menu", () => {
-    try { orbWindow.orbMenu({ at: screen.getCursorScreenPoint() }); } catch { createDeckWindow(); }
-  });
+  // Right-click the avatar opens the unified Alt+Space radial (quick-menu.cjs via
+  // orbWindow.openRing) on the Fairy/Avatar page — NEVER the retired overlapping
+  // orb-radial-menu.cjs pill wheel (owner 2026-12-29).
+  const openAvatarRing = () => {
+    try {
+      const at = screen.getCursorScreenPoint();
+      void orbWindow.openRing({ at, hold: false, fly: false, page: 1 });
+    } catch {
+      try { quickMenu.openRadial({ at: screen.getCursorScreenPoint(), page: 1 }); } catch { createDeckWindow(); }
+    }
+  };
+  avatarWindow.webContents.on("context-menu", openAvatarRing);
   ipcMain.removeAllListeners("desk:context-menu");
-  ipcMain.on("desk:context-menu", () => {
-    try { orbWindow.orbMenu({ at: screen.getCursorScreenPoint() }); } catch { createDeckWindow(); }
-  });
+  ipcMain.on("desk:context-menu", openAvatarRing);
   ipcMain.removeAllListeners("desk:avatar-radial-menu");
-  ipcMain.on("desk:avatar-radial-menu", () => {
-    try { orbWindow.orbMenu({ at: screen.getCursorScreenPoint() }); } catch { popupAvatarMenu("slot0"); }
-  });
+  ipcMain.on("desk:avatar-radial-menu", openAvatarRing);
 
   // Measured: middle-mouse-drag moves the window, Shift+middle-drag resizes it
   // (preload.cjs sends these). Both start and move sample Electron's own DIP
@@ -1771,6 +2269,18 @@ function createWindow() {
   // Windows fractional DPI (150%/160% on a 4K panel), `setPosition()` grows a
   // frameless resizable BrowserWindow on every mousemove, blowing the avatar up.
   let dragOrigin = null;
+  let hyprDragTimer = null;
+  let hyprDragBusy = false;
+  let hyprDragState = null;
+  const clearHyprDrag = () => {
+    if (hyprDragTimer) {
+      clearInterval(hyprDragTimer);
+      hyprDragTimer = null;
+    }
+    hyprDragBusy = false;
+    hyprDragState = null;
+    avatarDragActive = false;
+  };
   ipcMain.removeAllListeners("desk:drag-start");
   ipcMain.removeAllListeners("desk:drag-move");
   ipcMain.removeAllListeners("desk:drag-end");
@@ -1781,14 +2291,86 @@ function createWindow() {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return;
     if (win === avatarWindow && avatarDock && avatarDock.isDocked()) return;
+    clearHyprDrag();
     const bounds = win.getBounds();
     const cursor = screen.getCursorScreenPoint();
     const mode = payload && payload.mode === "resize" ? "resize" : "move";
-    dragOrigin = { cursor, bounds, mode, win, lastBounds: bounds };
+    dragOrigin = { cursor, bounds, mode, win, lastBounds: bounds, drawerDropActive: false };
+
+    if (win === avatarWindow && isHyprlandSession()) {
+      avatarDragActive = true;
+      try { win.setIgnoreMouseEvents(false); } catch { /* ignore */ }
+      void (async () => {
+        const [live, hCursor, railRect, monitors] = await Promise.all([
+          getHyprlandAvatarClient(process.pid),
+          getHyprlandCursorPos(),
+          getHyprlandLeftRailRect(),
+          getHyprlandMonitors(),
+        ]);
+        if (!dragOrigin || dragOrigin.win !== win || !live || !hCursor) return;
+        const monAreas = (monitors || []).map((m) => {
+          const r = logicalMonitorRect(m);
+          return { x: r.workLeft, y: r.workTop, width: r.workWidth, height: r.workHeight };
+        });
+        hyprDragState = {
+          address: live.address,
+          origin: {
+            cursor: hCursor,
+            bounds: { x: live.x, y: live.y, width: live.width, height: live.height },
+            mode,
+          },
+          areas: monAreas.length ? monAreas : [{ x: 0, y: 0, width: 1920, height: 1200 }],
+          railRect,
+          lastBounds: { x: live.x, y: live.y, width: live.width, height: live.height },
+          lastCursor: hCursor,
+          drawerDropActive: false,
+          nudgedRail: false,
+        };
+        const { applyWindowDrag, isInLeftDrawerDropZone, ZOOM_MIN_W, ZOOM_MIN_H } = require("./window-size.cjs");
+        hyprDragTimer = setInterval(async () => {
+          if (!hyprDragState || hyprDragBusy || !dragOrigin || dragOrigin.win !== win || win.isDestroyed()) return;
+          hyprDragBusy = true;
+          try {
+            const cur = await getHyprlandCursorPos();
+            if (!cur || !hyprDragState) return;
+            hyprDragState.lastCursor = cur;
+            const next = applyWindowDrag(hyprDragState.origin, cur, hyprDragState.areas, { minW: ZOOM_MIN_W, minH: ZOOM_MIN_H });
+            const prev = hyprDragState.lastBounds;
+            if (!prev || next.x !== prev.x || next.y !== prev.y || next.width !== prev.width || next.height !== prev.height) {
+              hyprDragState.lastBounds = next;
+              avatarLiveHyprBounds = { address: hyprDragState.address, ...next };
+              hyprlandLastPosition = { x: next.x, y: next.y };
+              if (mode === "resize") {
+                await setHyprlandWindowBounds(hyprDragState.address, next.x, next.y, next.width, next.height);
+              } else {
+                await moveHyprlandWindow(hyprDragState.address, next.x, next.y);
+              }
+            }
+            if (mode === "move") {
+              const inZone = isInLeftDrawerDropZone(cur, hyprDragState.railRect, hyprDragState.areas[0]);
+              if (inZone !== hyprDragState.drawerDropActive) {
+                hyprDragState.drawerDropActive = inZone;
+                try { win.webContents.send("desk:event", { type: "drawer-drop-hint", active: inZone }); } catch { /* ignore */ }
+                if (inZone && !hyprDragState.nudgedRail) {
+                  hyprDragState.nudgedRail = true;
+                  notifyLinuxLeftRail("expand");
+                  const refreshedRail = await getHyprlandLeftRailRect();
+                  if (refreshedRail && hyprDragState) hyprDragState.railRect = refreshedRail;
+                }
+              }
+            }
+          } finally {
+            hyprDragBusy = false;
+          }
+        }, 16);
+        if (hyprDragTimer.unref) hyprDragTimer.unref();
+      })();
+    }
   });
   ipcMain.on("desk:drag-move", () => {
     if (!dragOrigin || dragOrigin.win.isDestroyed()) return;
-    const { applyWindowDrag } = require("./window-size.cjs");
+    if (dragOrigin.win === avatarWindow && isHyprlandSession()) return;
+    const { applyWindowDrag, isInLeftDrawerDropZone } = require("./window-size.cjs");
     const cursor = screen.getCursorScreenPoint();
     const areas = dragOrigin.mode === "resize"
       ? [screen.getDisplayMatching(dragOrigin.bounds).workArea]
@@ -1796,24 +2378,61 @@ function createWindow() {
     const next = applyWindowDrag(dragOrigin, cursor, areas);
     dragOrigin.lastBounds = next;
     dragOrigin.win.setBounds(next, false);
+    if (dragOrigin.win === avatarWindow && dragOrigin.mode === "move") {
+      const inZone = isInLeftDrawerDropZone(cursor, null, areas[0]);
+      if (inZone !== dragOrigin.drawerDropActive) {
+        dragOrigin.drawerDropActive = inZone;
+        try { dragOrigin.win.webContents.send("desk:event", { type: "drawer-drop-hint", active: inZone }); } catch { /* ignore */ }
+      }
+    }
   });
   ipcMain.on("desk:drag-end", () => {
-    if (
-      dragOrigin &&
-      dragOrigin.mode === "resize" &&
-      dragOrigin.win === avatarWindow &&
-      !dragOrigin.win.isDestroyed() &&
-      dragOrigin.lastBounds
-    ) {
-      saveSize(dragOrigin.lastBounds.width, dragOrigin.lastBounds.height);
-    }
+    const endedDrag = dragOrigin;
+    const endedHypr = hyprDragState;
+    clearHyprDrag();
     dragOrigin = null;
+    if (endedDrag && endedDrag.win === avatarWindow && !endedDrag.win.isDestroyed()) {
+      try { endedDrag.win.webContents.send("desk:event", { type: "drawer-drop-hint", active: false }); } catch { /* ignore */ }
+    }
+    const finalBounds = (endedHypr && endedHypr.lastBounds) || (endedDrag && endedDrag.lastBounds);
+    if (endedDrag && endedDrag.win === avatarWindow && !endedDrag.win.isDestroyed() && finalBounds) {
+      if (endedDrag.mode === "resize") {
+        saveSize(finalBounds.width, finalBounds.height);
+      }
+      if (endedHypr) {
+        hyprlandLastPosition = { x: finalBounds.x, y: finalBounds.y };
+        avatarLiveHyprBounds = { address: endedHypr.address, ...finalBounds };
+      }
+      const shouldAttach = Boolean(
+        endedDrag.mode === "move" && ((endedHypr && endedHypr.drawerDropActive) || endedDrag.drawerDropActive),
+      );
+      if (shouldAttach) {
+        void attachAvatarToDrawer();
+      } else {
+        triggerDisplayFollow();
+      }
+    }
+  });
+
+  ipcMain.removeAllListeners("desk:avatar-zoom");
+  ipcMain.on("desk:avatar-zoom", (event, payload) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win !== avatarWindow || win.isDestroyed()) return;
+    void applyAvatarZoomLive(payload && typeof payload === "object" ? payload : {});
+  });
+  ipcMain.removeAllListeners("desk:avatar-boxes");
+  ipcMain.on("desk:avatar-boxes", (event, boxes) => {
+    if (!avatarWindow || avatarWindow.isDestroyed() || event.sender !== avatarWindow.webContents) return;
+    if (Array.isArray(boxes)) avatarBodyBoxes = boxes;
   });
 
   // Click-through (src/hooks/clickThrough.ts, customer report 2026-10-20): the transparent avatar
   // window caught every click in its 600x950 rect, painted or not. The renderer says
   // whether something is drawn under the cursor; forward:true keeps mouse moves flowing
   // while ignored so it can say "interactive" again. Sender-scoped like the drag above.
+  // NOTE (Linux X11): Electron ignores { forward: true } on Linux X11, so calling
+  // setIgnoreMouseEvents(true) permanently deafens the avatar window. On Linux the
+  // Hyprland cursorpos watcher above owns avatarWindow click-through instead.
   ipcMain.removeAllListeners("desk:avatar-pick");
   ipcMain.on("desk:avatar-pick", (_event, pick) => {
     avatarPickState = { hover: (pick && pick.hover) || null, selected: (pick && pick.selected) || null, at: Date.now() };
@@ -1822,6 +2441,10 @@ function createWindow() {
   ipcMain.on("desk:set-interactive", (event, interactive) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return;
+    if (process.platform === "linux" && win === avatarWindow) {
+      startLinuxAvatarInteractiveWatcher();
+      return;
+    }
     if (process.env.AITHER_DESK_CLICK_THROUGH === "0") return win.setIgnoreMouseEvents(false);
     // Interact mode (toolkit.cjs): the desk holds the mouse until Esc / Ctrl+Alt+Y.
     if (require("./toolkit.cjs").interactMode()) return win.setIgnoreMouseEvents(false);
@@ -1865,7 +2488,7 @@ function createWindow() {
   // loadURL throws "Error processing argument at index 0, conversion failure"
   // (a rename collision, caught 2026-08-25), which aborts the whenReady chain:
   // blank avatar, never shown, deck never created.
-  void avatarWindow.loadURL(rendererUrl());
+  void avatarWindow.loadURL(avatarRendererUrl());
   return avatarWindow;
 }
 
@@ -2126,7 +2749,28 @@ function surfaceDecisionCardForSpeech(text, origin) {
   }
 }
 
-function sendBubble(slotId, text, { muted = false, durationMs = 0 } = {}) {
+function buildSpeechBubbleMeta(body, agent, muted, card) {
+  const linkedCard = (card && card.id) ? card : findMatchingOpenDecisionForSpeech(body);
+  const meta = {
+    agent,
+    source: muted ? "voice-muted" : "voice",
+    category: "speech",
+    persistent: Boolean(linkedCard && linkedCard.id),
+    autoSpeak: false,
+    sounds: false,
+  };
+  if (linkedCard && linkedCard.id) {
+    meta.cardId = String(linkedCard.id);
+    if (linkedCard.title) meta.title = String(linkedCard.title);
+    if (linkedCard.summary) meta.summary = String(linkedCard.summary);
+    if (Array.isArray(linkedCard.facts) && linkedCard.facts.length) meta.facts = linkedCard.facts;
+    if (Array.isArray(linkedCard.options) && linkedCard.options.length) meta.options = linkedCard.options;
+    meta.priority = String(linkedCard.urgency || "high").toLowerCase();
+  }
+  return meta;
+}
+
+function sendBubble(slotId, text, { muted = false, durationMs = 0, card = null } = {}) {
   const body = String(text == null ? "" : text).trim();
   if (!body) return 0;
   const targetSlot = slotId || "slot0";
@@ -2136,17 +2780,10 @@ function sendBubble(slotId, text, { muted = false, durationMs = 0 } = {}) {
     : Math.max(5000, Math.min(18000, Math.round(body.length * 65 + 2800)));
 
   // Route spoken lines through the unified Aither Fairy Card (encasing-shell-bubble.html,
-  // 1:1 parity with awnix0) instead of a disembodied SpeechBubbleView box floating in mid-air.
+  // 1:1 parity with awnix) instead of a disembodied SpeechBubbleView box floating in mid-air.
   if (encasingShell && typeof encasingShell.showBubble === "function") {
     try {
-      encasingShell.showBubble(body, ttl, {
-        agent,
-        source: muted ? "voice-muted" : "voice",
-        category: "speech",
-        persistent: false,
-        autoSpeak: false,
-        sounds: false,
-      });
+      encasingShell.showBubble(body, ttl, buildSpeechBubbleMeta(body, agent, muted, card));
       if (targetSlot === "slot0" && orbWindow.orbVisible && orbWindow.orbVisible()) {
         try { orbWindow.setSpeaker(agent, body); } catch { /* cosmetic */ }
       }
@@ -2840,6 +3477,7 @@ function openAwnixNativeDecisions(cardId = null, { nowMode = false } = {}) {
       detached: true,
       stdio: "ignore",
     });
+    child.on?.("error", () => {});
     child.unref?.();
     return true;
   } catch {
@@ -2941,6 +3579,7 @@ function readCompanionFile() {
   }
 }
 function avatarHiddenByOwner() {
+  if (isAvatarDisabledByEnv()) return true;
   return readCompanionFile().avatarHidden === true;
 }
 function setAvatarHiddenByOwner(hidden) {
@@ -3009,7 +3648,7 @@ async function setCompanionMode(mode) {
 // "I can see, talk to and interact with EVERY agent I run, as a fairy swarm and as full
 // avatars." One live roster (agent-roster-live.cjs reads the awdiscord bots, Genesis, the
 // harness sessions and the remote endpoints), one cluster (the orb's own swarm window), one
-// stage (this file's avatar window, a slot per grown agent) and GargBot's 2D goblin.
+// stage (this file's avatar window, a slot per grown agent) and the companion 2D goblin.
 /** The body under the pointer / the selected one, as the avatar window's pixel pick reports it. */
 let avatarPickState = { hover: null, selected: null, at: 0 };
 /** The last click-through verdict the avatar window sent (true = it takes clicks right now). */
@@ -3024,7 +3663,7 @@ function getGoblin() {
   if (goblinInstance) return goblinInstance;
   goblinInstance = require("./goblin-window.cjs").createGoblin({
     electron: { BrowserWindow, screen },
-    onDismissRequest: () => { void getSwarmHost().setAgentForm("gargbot", "fairy"); },
+    onDismissRequest: () => { void getSwarmHost().setAgentForm("goblin", "fairy"); },
     onChange: (state) => {
       try { getSwarmHost().goblinChanged(state); } catch { /* the swarm is cosmetic */ }
       if (tray) refreshTrayMenu();
@@ -3036,7 +3675,7 @@ function getGoblin() {
     // Only the goblin's own window may send it back (review of #96).
     const win = getGoblin().window && getGoblin().window();
     if (!win || win.isDestroyed() || event.sender !== win.webContents) return; // fails closed (review of #96)
-    void getSwarmHost().setAgentForm("gargbot", "fairy");
+    void getSwarmHost().setAgentForm("goblin", "fairy");
   });
   return goblinInstance;
 }
@@ -3285,7 +3924,7 @@ async function swarmApi(req = {}) {
     }
     case "visemes":      return host.visemes(req.agent, req.weights === undefined ? null : req.weights, req.ttlMs);
     case "goblin":
-      return host.setAgentForm("gargbot", req.on === false ? "fairy" : "avatar");
+      return host.setAgentForm("goblin", req.on === false ? "fairy" : "avatar");
     case "perceive":
       return host.perceive(req.agent, req.view);
     case "act": {
@@ -3309,7 +3948,7 @@ async function swarmApi(req = {}) {
     case "look":
       return host.lookAt(req.agent, req.point === undefined ? undefined : req.point);
     case "register":
-      // GargBot's web overlay (or any page in the desk) names the goblin / agents it shows: they join
+      // The companion web overlay (or any page in the desk) names the goblin / agents it shows: they join
       // THIS roster, deduped by agent identity (one cluster). agents: [] forgets the source.
       return host.registerOverlay(req.source, req.agents);
     case "view":
@@ -3413,7 +4052,7 @@ function swarmTrayRows() {
       { label: "Fairy layout", submenu: swarmLayoutTrayRows(run) },
       { type: "separator" },
       { label: "Stage: join every grown agent", click: () => {
-        const bodies = state.bodies.map((b) => b.agent).filter((a) => a !== "gargbot");
+        const bodies = state.bodies.map((b) => b.agent).filter((a) => a !== "goblin");
         for (let i = 1; i < bodies.length; i += 1) swarmApi({ action: "stage", op: "join", agent: bodies[i], target: bodies[0] }).catch(() => {});
       } },
       { label: "Stage: split them apart", click: () => { for (const b of state.bodies) swarmApi({ action: "stage", op: "leave", agent: b.agent }).catch(() => {}); } },
@@ -3674,9 +4313,12 @@ function feedFairyCards() {
 
 function syncNeedsYouChip() {
   feedFairyCards();
+  // When the Encasing Shell Top Bar is active, its built-in red inbox badge owns attention
+  // counts — never float the duplicate red "Needs you" banner over the Top Bar or windows.
+  const shellOwnsBadge = Boolean(encasingShell && typeof encasingShell.isActive === "function" && encasingShell.isActive());
   // The fairy cluster carries needs-you cards in either companion mode (2026-11-16);
   // the separate needs-you chip is only for a desk whose cluster is off.
-  if (companionMode() === "fairy" || (() => { try { return orbWindow.carriesCards(); } catch { return false; } })()) {
+  if (shellOwnsBadge || companionMode() === "fairy" || (() => { try { return orbWindow.carriesCards(); } catch { return false; } })()) {
     try {
       const first = needsYou[0];
       orbWindow.setAttention(needsYou.length, first && (first.title || first.why || null));
@@ -3775,7 +4417,7 @@ function announceP0(card) {
   if (!plan.speak) {
     // Silent desk: the words are the whole announcement. `muted` paces the caption by
     // reading speed because there is no audio to time against (sendBubble's own rule).
-    try { sendBubble("slot0", needsYouLib.p0Line(card), { muted: true }); } catch { /* cosmetic */ }
+    try { sendBubble("slot0", needsYouLib.p0Line(card), { muted: true, card }); } catch { /* cosmetic */ }
   }
   if (plan.toast) raiseP0Toast(card);
   if (plan.speak) {
@@ -3851,24 +4493,10 @@ function storeSecretViaAdk(secretName, value) {
 }
 
 function resolveAitherSecretScript() {
-  const override = String(process.env.AWDESK_AITHER_SECRET_SCRIPT || "").trim();
+  const override = String(
+    process.env.AWDESK_AITHER_SECRET_SCRIPT || process.env.AITHER_SECRET_TOOL || "",
+  ).trim();
   if (override && fs.existsSync(override)) return override;
-  const rel = ["AitherOS", "dev", "tools", "aither_secret.py"];
-  let dir = __dirname;
-  for (let i = 0; dir && i < 6; i += 1) {
-    const cand = path.join(dir, ...rel);
-    try { if (fs.existsSync(cand)) return cand; } catch { /* ignore */ }
-    const up = path.dirname(dir);
-    if (up === dir) break;
-    dir = up;
-  }
-  const fallbacks = [
-    "C:\\AitherOS-Fresh\\AitherOS\\dev\\tools\\aither_secret.py",
-    "/var/mnt/c/AitherOS-Fresh/AitherOS/dev/tools/aither_secret.py",
-  ];
-  for (const fb of fallbacks) {
-    try { if (fs.existsSync(fb)) return fb; } catch { /* ignore */ }
-  }
   return "";
 }
 
@@ -3879,7 +4507,7 @@ function storeSecretViaPlatformVault(secretName, value) {
     }
     const script = resolveAitherSecretScript();
     if (!script) {
-      return resolve({ ok: false, error: "aither_secret.py not found" });
+      return resolve({ ok: false, error: "platform secret vault helper not configured (set AITHER_SECRET_TOOL)" });
     }
     const { spawn } = require("node:child_process");
     let python = "python";
@@ -3906,13 +4534,13 @@ function storeSecretViaPlatformVault(secretName, value) {
     child.stdin.on("error", () => { /* reported via close/error */ });
     child.on("error", (err) => {
       clearTimeout(timer);
-      resolve({ ok: false, error: err && err.message ? err.message : "aither_secret.py spawn failed" });
+      resolve({ ok: false, error: err && err.message ? err.message : "secret vault helper spawn failed" });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 0) return resolve({ ok: true, target: "aither-secrets" });
       const raw = (errText || out).split(value).join("[redacted]").trim().slice(0, 180);
-      resolve({ ok: false, error: raw || `aither_secret.py exited ${code}` });
+      resolve({ ok: false, error: raw || `secret vault helper exited ${code}` });
     });
     try {
       child.stdin.write(String(value));
@@ -4772,10 +5400,14 @@ async function handleVoiceHeard(text, provenance) {
   }
   if (!browserWindow.hasVoiceFocus()) {
     try {
-      const voiceSessionRouter = require("./voice-session-router.cjs").createVoiceSessionRouter();
+      const voiceSessionRouter = require("./voice-session-router.cjs").createVoiceSessionRouter({
+        osControlBridge: getOsControlBridge(),
+        intentBar: intentBar(),
+        allowIntentFallback: true,
+      });
       let hostCtx = {};
       try {
-        const sampled = require("./host-context.cjs").sampleHostContext();
+        const sampled = await require("./host-context.cjs").sampleHostContext();
         if (sampled && sampled.ok) {
           hostCtx = { active_window: sampled.title || "", active_app: sampled.app || "" };
         }
@@ -4783,6 +5415,7 @@ async function handleVoiceHeard(text, provenance) {
       const routedSession = await voiceSessionRouter.routeUtterance(said, {
         surface: "awdesk",
         capture: explicitGesture ? "push-to-talk" : (openMicOn ? "open-mic" : "push-to-talk"),
+        speakerVerified: Boolean(provenance && typeof provenance === "object" && provenance.speakerVerified),
         context: hostCtx,
       });
       if (routedSession.handled) {
@@ -4889,7 +5522,7 @@ const voiceAsk = require("./voice-ask.cjs").createVoiceAsk({
 });
 
 // Track which decision card voiceAsk is currently waiting on so if the owner
-// answers that card on another device (Windows PC <-> awnix0), the remote Desk
+// answers that card on another device (Windows PC <-> awnix), the remote Desk
 // immediately cancels the 90s voice wait and dismisses the whisper card instead
 // of timing out with "I did not get that (no answer within 90s)".
 let voiceAskCardId = null;
@@ -5624,6 +6257,7 @@ function commandContext() {
     // Visual neurons (neurons-model.cjs): does the registry row read checked?
     neurons: (() => { try { return orbWindow.neuronsOn(); } catch { return false; } })(),
     avatarDocked: Boolean(avatarDock && avatarDock.isDocked()),
+    avatarDrawerDocked: isAvatarDrawerDocked(),
     kvLend: Boolean(kvLendRuntime && kvLendRuntime.lend.settings().enabled),
     copilotKey: intentBarMemory.copilotKey(),
     deadAccels: [...deadAccels],
@@ -5817,7 +6451,12 @@ function refreshJumpList() {
   // In a dev run the executable is electron.exe and the app is its first argument.
   const prefix = app.isPackaged ? "" : `"${app.getAppPath()}" `;
   try {
-    app.setUserTasks(commandRegistry.rowsFor("jumplist", { deadAccels: [...deadAccels], liveAccels: { ...liveAccels } }).map((row) => ({
+    const isCustomerTenant = Boolean(deskPostureState.customer || (deskTenant.currentTenant() && !deskTenant.currentTenant().ownerSwitch));
+    app.setUserTasks(commandRegistry.rowsFor("jumplist", {
+      deadAccels: [...deadAccels],
+      liveAccels: { ...liveAccels },
+      isCustomerTenant,
+    }).map((row) => ({
       program: process.execPath,
       // Quit launches `--quit`, which also ends a Desk whose main thread is not answering
       // (quit-others.cjs); every other row is a command the running Desk performs.
@@ -5887,44 +6526,12 @@ function trayTemplateNow() {
   // The agent swarm's own submenu (agent-swarm-host.cjs): grow / shrink, stages, the goblin.
   try { trayTemplate.push(...swarmTrayRows()); } catch { /* the swarm is cosmetic */ }
   trayTemplate.unshift(...needsYouLib.trayRows(needsYou, (id) => openInbox(id)), ...companionRows, ...houseTrayRows());
-  // Collapse the 40+ flat rows into a clean 7-row tray doorbell:
-  // Radial Constellation + Switchable Encasing OS Shell + Freeze Snip + Voice + Inbox + All Tools submenu + Quit.
+  // True calm doorbell tray menu (owner 2026-12-29): zero "All Tools & Settings"
+  // nested submenu wall, zero 39-row Agent Swarm cascade, zero TOOL_UNAVAILABLE /
+  // HTTP 401 status dumps, and zero stale "awcopilot" labels. Everything deeper
+  // lives in the Alt+Space radial or Mission Control / Settings UI.
   const waitingCount = Array.isArray(needsYou) ? needsYou.length : 0;
   const quitRow = trayTemplate.find((r) => typeof r.label === "string" && r.label.startsWith("Quit "));
-  const rawRest = trayTemplate.filter((r) => {
-    if (r === quitRow) return false;
-    const lbl = String(r.label || "");
-    if (process.platform !== "win32" && /windows sandbox/i.test(lbl)) return false;
-    return true;
-  });
-  // Group the 35+ flat rows into 4 clean submenus by natural home so the tray menu is never a wall of items.
-  const companionGroup = [];
-  const voiceGroup = [];
-  const decisionsGroup = [];
-  const systemGroup = [];
-  const otherGroup = [];
-  for (const row of rawRest) {
-    if (row.type === "separator") continue;
-    const lbl = String(row.label || "").toLowerCase();
-    if (/companion|avatar|spirit|orb|stage|character|sprite|safe mode|show aither/.test(lbl)) {
-      companionGroup.push(row);
-    } else if (/speak|microphone|voice|sound|mute/.test(lbl)) {
-      voiceGroup.push(row);
-    } else if (/inbox|quiet|card|now\s+[—-]/.test(lbl)) {
-      decisionsGroup.push(row);
-    } else if (/house|posture|local ai|awsh|system|mission|fleet|canvas|spaces|aitheros|desktop|settings|search|windows sandbox/.test(lbl)) {
-      systemGroup.push(row);
-    } else {
-      otherGroup.push(row);
-    }
-  }
-  const restRows = [
-    ...(companionGroup.length ? [{ label: "Companion && Avatar", submenu: companionGroup }] : []),
-    ...(voiceGroup.length ? [{ label: "Voice && Audio", submenu: voiceGroup }] : []),
-    ...(decisionsGroup.length ? [{ label: "Decisions && Quiet", submenu: decisionsGroup }] : []),
-    ...(systemGroup.length ? [{ label: "System && Fleet", submenu: systemGroup }] : []),
-    ...(otherGroup.length ? [{ type: "separator" }, ...otherGroup] : []),
-  ];
   const { isLinuxZenLayout, findLinuxBinary } = require("./encasing-shell.cjs");
   const { spawn } = require("node:child_process");
   const linuxLayoutRow = (() => {
@@ -5945,6 +6552,7 @@ function trayTemplateNow() {
         const bin = findLinuxBinary("aither-desktop") || "aither-desktop";
         try {
           const child = spawn(bin, ["toggle-layout"], { detached: true, stdio: "ignore" });
+          child.on("error", (err) => debugLog("aither-desktop toggle-layout error", err && err.message));
           child.unref();
           setTimeout(() => refreshTrayMenu(), 1200);
         } catch (err) {
@@ -5963,6 +6571,7 @@ function trayTemplateNow() {
         click: () => {
           try {
             const child = spawn(ccBin, [], { detached: true, stdio: "ignore" });
+            child.on("error", (err) => debugLog("awnix-control-center error", err && err.message));
             child.unref();
           } catch (err) {
             debugLog("awnix-control-center failed", err && err.message);
@@ -5977,6 +6586,7 @@ function trayTemplateNow() {
         click: () => {
           try {
             const child = spawn(tsBin, [], { detached: true, stdio: "ignore" });
+            child.on("error", (err) => debugLog("awnix-theme-studio error", err && err.message));
             child.unref();
           } catch (err) {
             debugLog("awnix-theme-studio failed", err && err.message);
@@ -5997,11 +6607,33 @@ function trayTemplateNow() {
       click: () => void encasingShell.toggleZen().then(() => refreshTrayMenu()),
     };
   })();
-  const compact = [
-    {
-      label: "✦ Radial Constellation (Ctrl+Alt+R)",
-      click: () => void encasingShell.toggleRadial(),
-    },
+  const osTierMenuRow = (() => {
+    const st = typeof encasingShell.getState === "function" ? encasingShell.getState() : null;
+    const curTier = String((st && st.uiShell) || "aitheros").toLowerCase();
+    const tiers = [
+      { id: "hearth", label: "✿ HomeOS (Hearth)" },
+      { id: "aitheros", label: "◈ AitherOS (Workstation)" },
+      { id: "uprizeos", label: "▲ UprizeOS (Enterprise)" },
+      { id: "fairies", label: "✦ FAIRIES (HPC)" },
+    ];
+    return {
+      label: "◈ OS Shell Tier",
+      submenu: tiers.map((t) => ({
+        label: t.label,
+        type: "radio",
+        checked: curTier === t.id,
+        click: () => {
+          try {
+            if (typeof encasingShell.setUiShell === "function") encasingShell.setUiShell(t.id);
+          } catch (err) {
+            debugLog("setUiShell failed", err && err.message);
+          }
+          refreshTrayMenu();
+        },
+      })),
+    };
+  })();
+  const layoutSubmenu = [
     ...(layoutModeRow ? [layoutModeRow] : []),
     ...linuxQuickRows,
     {
@@ -6015,6 +6647,7 @@ function trayTemplateNow() {
       click: () => void encasingShell.toggleRight("connect"),
     },
     ...(process.platform === "win32" ? [
+      { type: "separator" },
       {
         label: encasingShell.getState().autoHideLeft
           ? "📌 Left Rail: Auto-Hide ON (click to Pin)"
@@ -6023,27 +6656,42 @@ function trayTemplateNow() {
       },
       {
         label: encasingShell.getState().autoHideRight
-          ? "📌 awcopilot Sidecar: Auto-Hide ON (click to Pin)"
-          : "📌 awcopilot Sidecar: Pinned (click for Auto-Hide)",
+          ? "📌 awconnect Sidecar: Auto-Hide ON (click to Pin)"
+          : "📌 awconnect Sidecar: Pinned (click for Auto-Hide)",
         click: () => void encasingShell.toggleAutoHideRight().then(() => refreshTrayMenu()),
       },
-    ] : []),
-    ...(process.platform === "win32" ? [{
-      label: `✋ Mouse Mode: ${(desktopRightHook?.handMode?.() || "browse").toUpperCase()} (M4+M5 cycles)`,
-      click: () => {
-        const h = ensureDesktopRightHook();
-        h.cycleHandMode();
-        refreshTrayMenu();
+      {
+        label: `✋ Mouse Mode: ${(desktopRightHook?.handMode?.() || "browse").toUpperCase()} (M4+M5 cycles)`,
+        click: () => {
+          const h = ensureDesktopRightHook();
+          h.cycleHandMode();
+          refreshTrayMenu();
+        },
       },
-    }] : []),
+    ] : []),
+  ];
+  const compact = [
+    {
+      label: "✦ Quick Radial (Alt+Space)",
+      click: () => void orbWindow.openRing({ hold: false }),
+    },
+    osTierMenuRow,
+    {
+      label: "◫ Shell && Layout",
+      submenu: layoutSubmenu,
+    },
     { type: "separator" },
+    {
+      label: "◉ Talk to Aither",
+      click: () => runCommand("voice.talk", undefined, { surface: "tray" }),
+    },
     {
       label: "✂ Freeze-Frame Snip",
       click: () => runCommand("snip.region", undefined, { surface: "tray" }),
     },
     {
-      label: "◉ Talk to Aither (Voice)",
-      click: () => runCommand("voice.talk", undefined, { surface: "tray" }),
+      label: "◈ Open AitherBrowser",
+      click: () => runCommand("browser.open", undefined, { surface: "tray" }),
     },
     {
       label: waitingCount > 0 ? `Inbox — ${waitingCount} waiting` : "Inbox && Decisions",
@@ -6051,8 +6699,8 @@ function trayTemplateNow() {
     },
     { type: "separator" },
     {
-      label: "All Tools && Settings",
-      submenu: restRows,
+      label: "⚙ Mission Control && Settings",
+      click: () => runCommand("console.open", undefined, { surface: "tray" }),
     },
     quitRow || { label: `Quit ${PRODUCT_NAME}`, click: () => app.quit() },
   ];
@@ -6315,8 +6963,19 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     case "app.studio":
     case "app.swarm":
     case "app.aither-beadspace":
-    case "app.aether-beadspace":
     case "app.aitherone":
+    case "app.shop":
+    case "a2ui.prompt":
+    case "app.hearth":
+    case "homeos.open":
+    case "homeos.show":
+    case "homeos.hide":
+    case "uprizeos.open":
+    case "uprizeos.show":
+    case "uprizeos.hide":
+    case "shell.copilot":
+    case "app.nexus":
+    case "app.relay":
     case "app.mediaforge":
     case "app.iris":
     case "app.eusyra":
@@ -6340,9 +6999,17 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     case "shell.user-hub":
     case "terminal.pwsh":
       return void (encasingShell && typeof encasingShell.dispatchAction === "function" && encasingShell.dispatchAction(id, arg));
+    case "secrets.open":
+    case "app.secrets":
+    case "app.lockbox":
+      return void createSecretsWindow();
     case "device.connect": return void (deviceConnect && deviceConnect.open());
     case "device.nearby": return void (nearbyDevices && nearbyDevices.open());
-    case "local.install": return void (localStack && localStack.open());
+    case "local.install":
+      if (resolveLocalInstallTarget(process.platform) === "setup.open") {
+        return void runCommand("setup.open", arg, { surface, slotId });
+      }
+      return void (localStack && localStack.open());
     case "kvlend.toggle": {
       if (!kvLendRuntime) return;
       const on = !kvLendRuntime.lend.settings().enabled;
@@ -6387,6 +7054,38 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
         : { ok: false, error: `1 option "${text}" is not on ${spec.id} — nothing was answered` };
     }
     case "avatar.toggle": return void toggleOverlay();
+    case "avatar.drawer.attach": return attachAvatarToDrawer();
+    case "avatar.drawer.detach": {
+      let parsed = arg && typeof arg === "object" ? arg : null;
+      if (!parsed && typeof arg === "string" && arg.trim().startsWith("{")) {
+        try { parsed = JSON.parse(arg); } catch { parsed = null; }
+      }
+      return detachAvatarFromDrawer(parsed);
+    }
+    case "avatar.drawer.toggle": {
+      let parsed = arg && typeof arg === "object" ? arg : null;
+      if (!parsed && typeof arg === "string" && arg.trim().startsWith("{")) {
+        try { parsed = JSON.parse(arg); } catch { parsed = null; }
+      }
+      return toggleAvatarDrawer(parsed);
+    }
+    case "avatar.zoom": {
+      let parsed = arg && typeof arg === "object" ? arg : {};
+      if (typeof arg === "string" && arg.trim()) {
+        const s = arg.trim();
+        if (s === "reset") parsed = { reset: true };
+        else if (s.startsWith("{")) { try { parsed = JSON.parse(s); } catch { parsed = {}; } }
+        else if (Number.isFinite(Number(s)) && Number(s) > 0) parsed = { factor: Number(s) };
+      }
+      return applyAvatarZoomLive(parsed);
+    }
+    case "avatar.bounds.sync": {
+      let parsed = arg && typeof arg === "object" ? arg : null;
+      if (!parsed && typeof arg === "string" && arg.trim().startsWith("{")) {
+        try { parsed = JSON.parse(arg); } catch { parsed = null; }
+      }
+      return syncAvatarBoundsFromCompositor(parsed);
+    }
     case "companion.fairy": return void setCompanionMode("fairy");
     case "companion.avatar": return void setCompanionMode("avatar");
     case "display.mode.avatar": return void applyDisplayMode("avatar");
@@ -6538,7 +7237,10 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     // AitherOS Online. `desktop.shell.*` is data on the record (default branch).
     case "desktop.overlay.toggle": return void toggleLivingDesktop();
     case "desktop.app.open": return void showDesktopApp();
-    case "hearth.open": return void showDesktopApp({ app: "hearth" });
+    case "hearth.open":
+      return void (encasingShell && typeof encasingShell.openHomeOsShell === "function"
+        ? encasingShell.openHomeOsShell()
+        : showDesktopApp({ app: "hearth" }));
     case "desktop.overlay.ghost": return void setGhostMode(!desktopStatus().overlay.ghost);
     case "desktop.overlay.solid": return void setSolidBackground(desktopStatus().overlay.transparent);
     case "desktop.overlay.reload": return void reloadLivingDesktop();
@@ -6564,7 +7266,15 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
     case "avatar.from-fairy": return void orbWindow.expandToAvatar();
     case "aither.body.female": return void setAitherBody("female");
     case "aither.body.male": return void setAitherBody("male");
-    case "setup.open": return void setupWindow().createSetupWindow({ openAwsh: () => openConsole() });
+    case "setup.open": {
+      if (resolveSetupTarget({ platform: process.platform }) === "local-stack") {
+        const enrolled = Boolean(kvLendRuntime && kvLendRuntime.identity && kvLendRuntime.identity.enrolled());
+        if (!enrolled && deviceConnect) deviceConnect.open();
+        if (localStack) localStack.open();
+        return;
+      }
+      return void setupWindow().createSetupWindow({ openAwsh: () => openConsole() });
+    }
     case "about": return void showAboutDesk();
     case "aeon.state": return runAeonStateCommand({ surface });
     case "awconnect.setup": return runAwconnectSetupCommand({ surface });
@@ -6572,6 +7282,7 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
       isQuitting = true;
       return void app.quit();
     case "desk.restart": return void restartDesk();
+    case "capture.open":
     case "snip.region": return void capture.startSnip({ mode: "region" });
     case "snip.screen": return void capture.startSnip({ mode: "screen" });
     case "clipboard.sync.toggle": return void capture.toggleClipboardSync();
@@ -6792,9 +7503,15 @@ function runCommand(id, arg, { surface = "menu", slotId = null } = {}) {
         || id === "open.url"
         || id === "avatar.both"
       )) {
-        return encasingShell.dispatchAction(id, arg);
+        const res = encasingShell.dispatchAction(id, arg);
+        if (res && res.unhandled) {
+          console.warn(`[desk] command ${id} has no handler`);
+          return res;
+        }
+        return res;
       }
       console.warn(`[desk] command ${id} has no handler`);
+      return { ok: false, unhandled: true, cmd: id };
     }
   }
 }
@@ -7341,9 +8058,11 @@ setExtraHosts(() => browserWindow.deskHostContents());
 // One thread: whoever moved it (an OS page, the overlay over a web tab, the connect panel's
 // first persisted answer), every desk-hosted OS page follows.
 browserWindow.getDeskThread().onChange((threadId) => pushHostThread(threadId));
-setInterval(() => {
+const deskStateTimer = setInterval(() => {
+  if (isQuitting || !bgHibernation.hasVisibleWindow(BrowserWindow)) return;
   pushDeskState();
 }, 5000);
+deskStateTimer.unref?.();
 // The browser side panel's Agents tab (connect-panel.html): the same session
 // directory, open cards and room feed the desk already holds, and the same answer
 // path as the Inbox. agents-panel.cjs shapes it; awconnect-next renders that shape.
@@ -7646,8 +8365,15 @@ async function ensureAitherBrowserListed() {
 let clusterDaemonRows = [];
 let clusterDaemonAt = 0;
 let clusterSessionsBusy = false;
+let clusterIdleSkip = 0;
 async function refreshClusterSessions() {
-  if (clusterSessionsBusy) return;
+  if (clusterSessionsBusy || isQuitting) return;
+  if (!bgHibernation.hasVisibleWindow(BrowserWindow)) {
+    clusterIdleSkip = (clusterIdleSkip + 1) % 5; // 6s active -> 30s while hibernated
+    if (clusterIdleSkip !== 0) return;
+  } else {
+    clusterIdleSkip = 0;
+  }
   clusterSessionsBusy = true;
   try {
     const checked = sessionContext.liveSessionsChecked();
@@ -8881,6 +9607,8 @@ function phoneLinkActions() {
       });
       return { ok: true, count: synced.apps.length };
     },
+    // Core 6 desktop suite bridge (AitherOne, Strata, Nexus, Lockbox metadata-only, Relay, ArtCraft)
+    ...require("./phone-suite-handlers.cjs").createSuiteHandlers(),
   };
 }
 
@@ -8917,11 +9645,28 @@ function startPhoneLink() {
         }
       }
     } catch { /* ignore */ }
-    // Mirror Phone Fairy cards to live sibling AitherMesh harness nodes (excluding self)
-    const knownMeshPeers = ["100.64.0.3", "100.64.0.2"];
-    return knownMeshPeers
-      .filter((ip) => !selfIps.has(ip))
-      .map((ip) => `http://${ip}:8362`);
+    // Mirror Phone Fairy cards to live sibling AitherMesh harness nodes configured via env or ~/.aither/mesh.json (excluding self)
+    const knownMeshPeers = [];
+    const envPeers = String(process.env.AITHER_MESH_PEERS || "").trim();
+    if (/^(off|none|0|false)$/i.test(envPeers)) {
+      return [];
+    }
+    if (envPeers) {
+      for (const p of envPeers.split(",").map((s) => s.trim()).filter(Boolean)) knownMeshPeers.push(p);
+    } else {
+      try {
+        const meshCfg = JSON.parse(fs.readFileSync(path.join(require("node:os").homedir(), ".aither", "mesh.json"), "utf8"));
+        const cfgPeers = [
+          ...(Array.isArray(meshCfg?.primary_peers) ? meshCfg.primary_peers : []),
+          ...(Array.isArray(meshCfg?.peers) ? meshCfg.peers.map((p) => (typeof p === "string" ? p : (p?.url || p?.host || p?.ip || ""))) : []),
+          ...(Array.isArray(meshCfg?.nodes) ? meshCfg.nodes.map((n) => (typeof n === "string" ? n : (n?.url || n?.host || n?.ip || ""))) : []),
+        ].filter(Boolean);
+        for (const p of cfgPeers) knownMeshPeers.push(String(p).trim());
+      } catch { /* no mesh.json configured */ }
+    }
+    return [...new Set(knownMeshPeers)]
+      .filter((host) => host && !selfIps.has(host))
+      .map((host) => (/^https?:\/\//i.test(host) ? host : `http://${host}:8362`));
   };
 
   phoneNotifications = createPhoneNotifications({
@@ -9256,8 +10001,8 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       createFleetWindow();
       return;
     }
-    if (argv.includes("--gargbot")) {
-      encasingShell.openGargbot();
+    if (argv.includes("--tenant-shell")) {
+      encasingShell.openTenantShell();
       return;
     }
     if (argv.includes("--hotbar")) {
@@ -9344,7 +10089,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     deadAccels.clear();
     for (const k of Object.keys(liveAccels)) delete liveAccels[k];
     for (const { id, accel, electron: key, fallback } of commandRegistry.shortcuts(loadHotkeyOverrides())) {
-      // On Windows, native DeskMouseHook owns Alt+Space -> Radial (awnix0 parity) when enabled,
+      // On Windows, native DeskMouseHook owns Alt+Space -> Radial (awnix parity) when enabled,
       // so skip Electron's globalShortcut for Alt+Space to avoid stealing it from the hook.
       if (process.platform === "win32" && String(key || "").toLowerCase() === "alt+space") {
         const b = ensureDesktopRightHook().getInputBindings();
@@ -9353,7 +10098,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       // A desk hotkey while Ctrl+Alt is held is a CHORD, not hold-to-draw (ink-hold.cjs).
       const onPress = () => {
         try { require("./ink-window.cjs").noteHotkey(); } catch { /* ink not loaded */ }
-        if (id === "avatar.toggle" && encasingShell && (encasingShell.isActive?.() || deskPostureState.customer || process.argv.includes("--gargbot"))) {
+        if (id === "avatar.toggle" && encasingShell && (encasingShell.isActive?.() || deskPostureState.customer || process.argv.includes("--tenant-shell"))) {
           void encasingShell.toggleZen().then(() => refreshTrayMenu());
           return;
         }
@@ -9424,7 +10169,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       if (!hooked.ok) console.warn(`[desk] desktop ring hook: ${hooked.error}`);
     }
     // Room Ear Arbitration (UDP :47942): coordinates active mic/voice ownership across
-    // DESKTOP-EG38V5F, awnix0, and awnix-laptop so only one machine in the room answers.
+    // desktop workstation and laptop peers so only one machine in the room answers.
     try {
       const roomEar = require("./room-ear.cjs").createRoomEar({
         getIdleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return 0; } },
@@ -9472,14 +10217,65 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // Desk bounds its own weight and never needs Task Manager (resource-watchdog.cjs):
     // reclaim under memory pressure, restart past a hard budget, and a utility process
     // ends a main process that has stopped answering (Garg 2026-10-16).
+    let resourceWatchdogHandle = null;
+    let hangWatchdogHandle = null;
+    let safetyPoll = null;
+    let edgeSyncTimer = null;
+    let clusterSessionsTimer = null;
+    let needsYouTimer = null;
+    let endedSweepTimer = null;
+    let askSweepTimer = null;
+    const stopBackgroundWatchdogs = () => {
+      isQuitting = true;
+      mainLagStopped = true;
+      if (mainLagTimer) { clearTimeout(mainLagTimer); mainLagTimer = null; }
+      if (deskStateTimer) clearInterval(deskStateTimer);
+      if (edgeRevealTimer) { clearInterval(edgeRevealTimer); edgeRevealTimer = null; }
+      if (edgeSyncTimer) { clearInterval(edgeSyncTimer); edgeSyncTimer = null; }
+      if (clusterSessionsTimer) { clearInterval(clusterSessionsTimer); clusterSessionsTimer = null; }
+      if (roomFeedTimer) { clearInterval(roomFeedTimer); roomFeedTimer = null; }
+      if (needsYouTimer) { clearInterval(needsYouTimer); needsYouTimer = null; }
+      if (endedSweepTimer) { clearInterval(endedSweepTimer); endedSweepTimer = null; }
+      if (askSweepTimer) { clearInterval(askSweepTimer); askSweepTimer = null; }
+      if (safetyPoll) { clearInterval(safetyPoll); safetyPoll = null; }
+      if (pcAudioWatch) { clearInterval(pcAudioWatch); pcAudioWatch = null; }
+      try { resourceWatchdogHandle?.stop(); } catch { /* ignore */ }
+      resourceWatchdogHandle = null;
+      try { hangWatchdogHandle?.stop(); } catch { /* ignore */ }
+      hangWatchdogHandle = null;
+      try { avatarDock?.dispose?.(); } catch { /* ignore */ }
+    };
+    const signalShutdownHandle = bgHibernation.installGracefulSignalShutdown({
+      app,
+      onBeforeShutdown: () => stopBackgroundWatchdogs(),
+      log: (line) => console.log(`[desk] ${line}`),
+    });
+    app.once("before-quit", () => {
+      signalShutdownHandle.dispose();
+      stopBackgroundWatchdogs();
+    });
+
+    // Clean up stale app.asar.bak / app.asar.pre-* artifacts in user-writable overlay dirs.
+    if (app.isPackaged && process.resourcesPath) {
+      setTimeout(() => {
+        if (isQuitting) return;
+        const parentDir = path.dirname(path.dirname(process.resourcesPath));
+        bgHibernation.pruneStaleAsarBackups(
+          [process.resourcesPath, path.join(parentDir, "previous", "resources")],
+          { log: (line) => console.log(`[desk] ${line}`) },
+        );
+      }, 10_000).unref?.();
+    }
+
     if (!smokeIsRequested) {
       const { session: electronSession, utilityProcess } = require("electron");
-      require("./resource-watchdog.cjs").startResourceWatchdog({
+      resourceWatchdogHandle = require("./resource-watchdog.cjs").startResourceWatchdog({
         app,
         posture: deskPostureState,
         // Deliberate bulk work (the avatar library seed, in its own utility process) is
         // not a leak: while it runs the guard reclaims but never restarts the desk.
         hold: () => (avatarSeedActive ? "avatar library seed" : false),
+        onBeforeExit: () => stopBackgroundWatchdogs(),
         reclaim: ({ pressure }) => {
           try { browserWindow.discardHiddenTabs({ pressure }); } catch { /* no browser */ }
           // Under pressure every page session gives up its cache, the agent's own too
@@ -9499,7 +10295,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           try { if (Notification.isSupported()) new Notification({ title: PRODUCT_NAME, body }).show(); } catch { /* no toast */ }
         },
       });
-      require("./resource-watchdog.cjs").startHangWatchdog({ utilityProcess });
+      hangWatchdogHandle = require("./resource-watchdog.cjs").startHangWatchdog({ utilityProcess });
     }
     if (smokeIsRequested) {
       runSmokeTest();
@@ -9512,7 +10308,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // answering closes mature once its last answer is too old.
     rederiveRatingsAtStart();
     refreshSafetyPosture();
-    const safetyPoll = setInterval(refreshSafetyPosture, SAFETY_POLL_MS);
+    safetyPoll = setInterval(refreshSafetyPosture, SAFETY_POLL_MS);
     if (typeof safetyPoll.unref === "function") safetyPoll.unref();
     if (kidDeskMode().enabled) {
       startKidDesk();
@@ -10378,6 +11174,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     orbWindow.onCompanionsChange(() => { if (tray) refreshTrayMenu(); });
     orbWindow.startOrb({
       hideByDefault: app.isPackaged,
+      deferWindow: startInBackground,
       speak: (text, { slotId = null, origin = "desk:spirit", agent = null } = {}) =>
         speakAloud(text, undefined, undefined, slotId || "slot0", origin, agent ? { agent } : null),
       // The cards live in the fairy (owner 2026-11-08, fairy-attention.cjs): it answers
@@ -10429,6 +11226,8 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         // Aither (female) / Aither (male) on the fairy's menu (aither-body.cjs).
         aitherBodies: () => aitherBody.rows(aitherBodyFacts()),
         pickAitherBody: (id) => setAitherBody(id),
+        avatarDrawerDocked: () => isAvatarDrawerDocked(),
+        avatarDrawerToggle: () => toggleAvatarDrawer(),
         focusSession: async (id) => {
           const r = await deckSessionAct({ id, action: "focus" });
           if (r && !r.ok && /ended/i.test(String(r.note || ""))) return deckSessionAct({ id, action: "resume" });
@@ -10536,8 +11335,16 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // the screen. The renderer is told the resolved mode at once; a body mode then
     // raises the window, and applyDisplayMode reports back what the screen really got.
     {
+      ensureAvatarDrawerDefault();
       const boot = displaySettingsNow();
-      if (boot.mode === "fairy") orbWindow.setDisplayModeState(boot);
+      if (isAvatarDrawerDocked()) {
+        orbWindow.setDisplayModeState(boot);
+        try { getSwarmHost().showSwarm(false); } catch { /* optional */ }
+        try {
+      if (typeof orbWindow.hideAllForDrawer === "function") orbWindow.hideAllForDrawer();
+      else orbWindow.standDownForAvatar();
+    } catch { /* optional */ }
+      } else if (boot.mode === "fairy") orbWindow.setDisplayModeState(boot);
       else {
         // applyDisplayMode reports what the screen really got and sets the renderer's
         // state itself; a failure leaves the fairy up rather than a blank desk.
@@ -11025,6 +11832,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           awavatar: {
             ok: true,
             docked: Boolean(avatarDock && avatarDock.isDocked()),
+            drawerDocked: isAvatarDrawerDocked(),
             wantsDock: Boolean(avatarDock && avatarDock.wantsDock()),
             hiddenByOs: browserWindow.isAvatarHiddenByOs(),
           },
@@ -11213,6 +12021,47 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       // off the request body (see speakAloud's own doc).
       speakHandler: ({ text, voice, speed, slot }) => speakAloud(text, voice, speed, slot, "bridge:/speak"),
       swarmHandler: (req) => swarmApi(req),
+      modelRouteHandler: (op, opts) => {
+        if (op === "set") {
+          const snap = sharedModelRouter.setPreference(opts || {});
+          return { ok: true, ...snap, route: sharedModelRouter.selectRoute({}) };
+        }
+        const snap = sharedModelRouter.getSnapshot();
+        return { ok: true, ...snap, route: sharedModelRouter.selectRoute(opts || {}) };
+      },
+      osControlHandler: async (op, opts = {}) => {
+        const bridgeOsc = getOsControlBridge();
+        if (op === "state") {
+          const snap = bridgeOsc.getStateSnapshot() || {};
+          const sh = encasingShell.getState();
+          const th = encasingShell.getTheme();
+          return {
+            ok: true,
+            schema: "aither.os_control.v1",
+            os_tier: sh.uiShell === "hearth" ? "homeos" : sh.uiShell,
+            layout_mode: sh.layoutMode,
+            theme: th?.preset || th?.id || "aither",
+            model_route: sharedModelRouter.getSnapshot(),
+            latest_receipt: bridgeOsc.latestReceipt(),
+            ...snap,
+          };
+        }
+        if (opts && typeof opts.utterance === "string" && opts.utterance.trim()) {
+          return bridgeOsc.execute(opts.utterance, {
+            capture: "push-to-talk",
+            confirmed: true,
+            speakerVerified: true,
+          });
+        }
+        return bridgeOsc.executeIntent(opts || {}, {
+          capture: "push-to-talk",
+          confirmed: true,
+          speakerVerified: true,
+        });
+      },
+      quotaHandler: (opts) => getUnifiedQuotaClient().getStatus(opts || {}),
+      edgeHandler: (op, opts) => (op === "triage" ? sharedEdgeSwarmClient.runEdgeTriage(opts || {}) : sharedEdgeSwarmClient.getEdgeStatus()),
+      microSwarmHandler: (op, opts) => (op === "dispatch" ? sharedEdgeSwarmClient.dispatchSwarm(opts || {}) : sharedEdgeSwarmClient.getSwarmTelemetry()),
       // The registry over loopback: what `awsh /desk` and `adk desk` list and run.
       // The browser overlay (AitherConnect) -> the same engine as the desk pop-up.
       assistHandler: (req) => assistMain().bridge(req),
@@ -11259,47 +12108,40 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         return { ok: true, opened: true, url: verdict.url };
       },
       terminalHandler: (opts) => require("./terminal-window.cjs").openTerminalWindow(opts || {}),
-      cmdHandler: (req) => {
-        const act = String((req && (req.action || req.cmd)) || "").trim().toLowerCase();
-        const cwd = String((req && req.cwd) || "").trim();
-        const rawUrl = String((req && req.url) || "").trim();
-        if (act === "terminal" || act === "shell") {
-          return require("./terminal-window.cjs").openTerminalWindow({ harness: "terminal", cwd });
-        }
-        if (act === "awsh") {
-          return require("./terminal-window.cjs").openTerminalWindow({ harness: "awsh", cwd });
-        }
-        if (act === "browser") {
-          browserWindow.createBrowserWindow({ askAgent: browserAskAgent });
-          return { ok: true, action: "browser" };
-        }
-        if (act === "open-url" && rawUrl) {
-          const verdict = browserPolicy.sanitizeUrl(rawUrl);
-          if (!verdict.ok) return { ok: false, error: verdict.reason };
-          browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: verdict.url });
-          return { ok: true, action: "open-url", url: verdict.url };
-        }
-        if (act === "files") {
-          const os = require("node:os");
-          if (process.platform === "linux") {
-            const { spawn } = require("node:child_process");
-            const strata = path.join(os.homedir(), ".local", "bin", "awnix-strata-files");
-            try {
-              const child = spawn(fs.existsSync(strata) ? strata : "xdg-open", fs.existsSync(strata) ? [] : [cwd || os.homedir()], { detached: true, stdio: "ignore" });
-              child.unref();
-              return { ok: true, action: "files" };
-            } catch (err) {
-              return { ok: false, error: String((err && err.message) || err) };
-            }
+      cmdHandler: (() => {
+        const handleFilesCmd = require("./cmd-files-guard.cjs").createFilesCmdHandler({
+          openPathFn: (target) => { void shell.openPath(target); },
+          logger: (msg, rec) => { console.warn("[desk]", msg, JSON.stringify(rec)); },
+        });
+        return (req, meta) => {
+          const act = String((req && (req.action || req.cmd)) || "").trim().toLowerCase();
+          const cwd = String((req && req.cwd) || "").trim();
+          const rawUrl = String((req && req.url) || "").trim();
+          if (act === "terminal" || act === "shell") {
+            return require("./terminal-window.cjs").openTerminalWindow({ harness: "terminal", cwd });
           }
-          void shell.openPath(cwd || os.homedir());
-          return { ok: true, action: "files" };
-        }
-        if (act === "settings" || act === "console" || act === "user-hub") {
-          return { ok: openConsole(act === "settings" ? "settings" : "inbox") !== false, action: act };
-        }
-        return { ok: false, error: `unsupported action: ${act || "(empty)"}` };
-      },
+          if (act === "awsh") {
+            return require("./terminal-window.cjs").openTerminalWindow({ harness: "awsh", cwd });
+          }
+          if (act === "browser") {
+            browserWindow.createBrowserWindow({ askAgent: browserAskAgent });
+            return { ok: true, action: "browser" };
+          }
+          if (act === "open-url" && rawUrl) {
+            const verdict = browserPolicy.sanitizeUrl(rawUrl);
+            if (!verdict.ok) return { ok: false, error: verdict.reason };
+            browserWindow.createBrowserWindow({ askAgent: browserAskAgent, url: verdict.url });
+            return { ok: true, action: "open-url", url: verdict.url };
+          }
+          if (act === "files") {
+            return handleFilesCmd(req, meta);
+          }
+          if (act === "settings" || act === "console" || act === "user-hub") {
+            return { ok: openConsole(act === "settings" ? "settings" : "inbox") !== false, action: act };
+          }
+          return { ok: false, error: `unsupported action: ${act || "(empty)"}` };
+        };
+      })(),
       // card: the credential card a remote "Open secure prompt" tap named (phone, /decide,
       // awconnect via the harness daemon). Without it the Inbox opened on whatever card it
       // showed last and the masked field the owner asked for was not in front (2026-11-01).
@@ -11314,6 +12156,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
         present: { mode: presentState.present, gpu: presentState.gpu },
         // The RENDERER's frame rate (S1): what the stage actually drew, not what main saw.
         render: { fps: renderStats.fps, p95GapMs: renderStats.p95GapMs, at: renderStats.at || null },
+        drawerDocked: isAvatarDrawerDocked(),
         // Global shortcut health: loud visibility if Windows/another app refused any core hotkey.
         shortcuts: { refused: [...deadAccels], fallbacks: { ...liveAccels } },
       }),
@@ -11330,7 +12173,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
           // Per-process detail: the watchdog's numbers, by pid and type. A utility
           // process (the avatar-library seed) is visible here as its own row.
           // Which tab a renderer paints, and its cumulative CPU seconds: "which tab is burning
-          // CPU" is answerable from /health without CDP (2026-12-22 awnix0 hidden-tab runaway).
+          // CPU" is answerable from /health without CDP (2026-12-22 awnix hidden-tab runaway).
           list: (() => {
             let byPid = new Map();
             try { for (const r of browserWindow.tabRenderers()) if (!byPid.has(r.pid)) byPid.set(r.pid, r); } catch { byPid = new Map(); }
@@ -11348,10 +12191,21 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       },
       // POST /roster/capture (bearer): full-body frames for the rater. GET: progress.
       rosterCaptureHandler: (req) => (req.method === "GET" ? captureRosterStatus() : captureRoster(req)),
-      avatarBoundsProvider: () =>
-        avatarWindow && !avatarWindow.isDestroyed() && avatarWindow.isVisible()
-          ? avatarWindow.getBounds()
-          : null,
+      avatarBoundsProvider: () => {
+        if (!avatarWindow || avatarWindow.isDestroyed() || !avatarWindow.isVisible()) return null;
+        if (isHyprlandSession() && avatarLiveHyprBounds) {
+          return {
+            x: avatarLiveHyprBounds.x,
+            y: avatarLiveHyprBounds.y,
+            width: avatarLiveHyprBounds.width,
+            height: avatarLiveHyprBounds.height,
+          };
+        }
+        return avatarWindow.getBounds();
+      },
+      panelModeProvider: () => {
+        try { return browserWindow.getPanelMode(); } catch { return "desk"; }
+      },
       // POST /desktop/overlay from another program (the browser extension, the harness
       // daemon): a REQUEST trigger -- Do not disturb refuses it (overlay-policy.cjs).
       desktopHandler: (mode) => {
@@ -11527,17 +12381,16 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // Aither, Connect this computer). Each stays one click away on the tray.
     if (!deskPostureState.customer) maybePromptForFirstCharacter();
     if (process.argv.includes("--fleet")) createFleetWindow();
-    if (process.argv.includes("--gargbot")) encasingShell.openGargbot();
+    if (process.argv.includes("--tenant-shell")) encasingShell.openTenantShell();
     if (process.argv.includes("--hotbar")) void encasingShell.toggleHotbar();
     if (process.argv.includes("--encase")) void encasingShell.openShell();
     else if ((process.platform === "win32" || (process.platform === "linux" && encasingShell.isUnifiedLinuxShellEnabled())) && !smokeIsRequested && !deskPostureState.customer) {
       void encasingShell.restoreSavedState();
     }
     if (process.argv.includes("--inference")) runCommand("inference.open");
-    if (process.argv.includes("--setup")) runCommand("setup.open");
-    // Not set up yet? Open "Set up Aither" by itself -- only when awnix is already
-    // RUNNING (a status read never boots it) and reports configured:false.
-    else if (!deskPostureState.customer) setTimeout(() => {
+    // `--setup` is dispatched after deviceConnect and localStack are initialized below
+    // so macOS and non-awnix Linux route cleanly to local-stack instead of seeing null.
+    if (!process.argv.includes("--setup") && !deskPostureState.customer) setTimeout(() => {
       setupWindow().maybeAutoOpen({ openAwsh: () => openConsole() })
         .catch((error) => console.warn("[desk] setup auto-open check failed:", error?.message || error));
     }, 15_000);
@@ -11553,7 +12406,8 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     else if (deskPostureState.customer && !startInBackground) showDesktopApp();
     else if (overlayMayRaise(overlayPolicy.TRIGGERS.START)) showLivingDesktop();
     syncEdgeReveal();
-    setInterval(syncEdgeReveal, 30_000).unref?.();
+    edgeSyncTimer = setInterval(syncEdgeReveal, 30_000);
+    edgeSyncTimer.unref?.();
     if (process.argv.includes("--desktop")) showDesktopApp();
     if (process.argv.includes("--files")) createFilesWindow();
     // --files is routed here (cold start) AND in second-instance: the Win+E switch may open.
@@ -11592,7 +12446,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     // daemon serves a snapshot its background refresher rebuilds every 2 s, so a
     // 15 s poll simply missed most tool calls. One small request per tick; the
     // cluster itself only redraws when its fairies change.
-    const clusterSessionsTimer = setInterval(() => { void refreshClusterSessions(); }, 6_000);
+    clusterSessionsTimer = setInterval(() => { void refreshClusterSessions(); }, 6_000);
     clusterSessionsTimer.unref?.();
     relayFeedTimer.unref?.();
 
@@ -11649,7 +12503,17 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     });
     relayPoller.start();
     void refreshRoomFeed();
-    roomFeedTimer = setInterval(() => void refreshRoomFeed(), 15_000);
+    let roomIdleSkip = 0;
+    roomFeedTimer = setInterval(() => {
+      if (isQuitting) return;
+      if (!bgHibernation.hasVisibleWindow(BrowserWindow)) {
+        roomIdleSkip = (roomIdleSkip + 1) % 4; // 15s active -> 60s while hibernated
+        if (roomIdleSkip !== 0) return;
+      } else {
+        roomIdleSkip = 0;
+      }
+      void refreshRoomFeed();
+    }, 15_000);
     roomFeedTimer.unref?.();
     commandAgent.on("complete", () => void refreshRoomFeed());
 
@@ -11746,7 +12610,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       onChange: (cards) => {
         openDecisions = cards;
         // If a card currently holding the voice listener or fairy whisper was answered
-        // on another machine (Windows PC <-> awnix0), cancel the 90s voice wait now so
+        // on another machine (Windows PC <-> awnix), cancel the 90s voice wait now so
         // this device dismisses cleanly instead of timing out with "no answer within 90s".
         if (voiceAsk.waiting && voiceAskCardId && !cards.some((c) => c && c.id === voiceAskCardId)) {
           const goneId = voiceAskCardId;
@@ -11813,7 +12677,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     feedFairyCards();
     // Unanswered needs-you cards are re-spoken hourly (micMuted wins; a snooze
     // drops the card from the list). Also notices snoozes running out.
-    const needsYouTimer = setInterval(() => {
+    needsYouTimer = setInterval(() => {
       sweepEndedSessionCards(openDecisions);
       const before = needsYouLib.needsYouSignature(needsYou);
       needsYou = computeNeedsYou();
@@ -11830,11 +12694,11 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     needsYouTimer.unref?.();
     // The second look of the ended-session sweep: a change event may never come, so the
     // close would wait for the next card. Two and a half minutes clears the two-look rule.
-    const endedSweepTimer = setInterval(() => sweepEndedSessionCards(openDecisions), 150_000);
+    endedSweepTimer = setInterval(() => sweepEndedSessionCards(openDecisions), 150_000);
     endedSweepTimer.unref?.();
     // A question answered in the terminal changes no card file, so no change event
     // comes: look at the open question cards' journals on a short clock.
-    const askSweepTimer = setInterval(() => sweepAnsweredAsks(openDecisions), 30_000);
+    askSweepTimer = setInterval(() => sweepAnsweredAsks(openDecisions), 30_000);
     askSweepTimer.unref?.();
 
     // 🚩 register() RETURNS whether it got the accelerator, and the answer was
@@ -11882,6 +12746,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       if (!deskPostureState.customer && !process.argv.some((a) => a.startsWith("desk://enroll"))) deviceConnect.maybeOpenFirstRun();
       nearbyDevices = createNearbyDevices({ BrowserWindow, ipcMain, shell });
       localStack = createLocalStackWindow({ BrowserWindow, ipcMain, shell, dataDir: app.getPath("userData"),
+        openSetup: () => runCommand("setup.open"),
         log: (line) => console.log(`[desk] ${line}`) });
       // Connected before this version existed (the Steam Deck on 0.1.9): the first launch
       // after the update is the "first launch after Connect".
@@ -11889,6 +12754,12 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
     } catch (e) {
       console.warn(`[desk] lend memory unavailable: ${e && e.message}`);
     }
+    if (!localStack) {
+      localStack = createLocalStackWindow({ BrowserWindow, ipcMain, shell, dataDir: app.getPath("userData"),
+        openSetup: () => runCommand("setup.open"),
+        log: (line) => console.log(`[desk] ${line}`) });
+    }
+    if (process.argv.includes("--setup")) runCommand("setup.open");
     handleProtocolArgv(process.argv);
     try {
       startPhoneLink();
@@ -11971,7 +12842,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       });
     }
 
-    if (!startInBackground && !deskPostureState.customer && !process.argv.includes("--gargbot") && companionMode() === "avatar") {
+    if (!startInBackground && !deskPostureState.customer && !process.argv.includes("--tenant-shell") && companionMode() === "avatar") {
       createWindow();
       // INACTIVE at launch. Nobody is waiting to type into the avatar when it
       // comes up: it is started by the logon shim, by restart_persona.py, or by
@@ -11980,7 +12851,7 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
       // owner's typing ("stealing context"). The window is alwaysOnTop, so it
       // is seen either way; the owner's own gestures (tray "Show avatar", a
       // second launch, macOS activate) still pass { focus: true } below.
-      showOverlay();
+      if (!isAvatarDrawerDocked()) showOverlay();
     }
     if (deckIsRequested) createDeckWindow();
     if (consoleIsRequested) openConsole();
@@ -11989,8 +12860,8 @@ if (!smokeIsRequested && !singleInstanceLock(app, process.argv)) {
 
 app.on("activate", () => {
   if (kidDeskMode().enabled) { openKidClassroom(); return; }
-  if (deskPostureState.customer || process.argv.includes("--gargbot")) {
-    encasingShell.openGargbot();
+  if (deskPostureState.customer || process.argv.includes("--tenant-shell")) {
+    encasingShell.openTenantShell();
     return;
   }
   showOverlay({ focus: true });

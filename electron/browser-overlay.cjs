@@ -60,7 +60,7 @@ const LIVING_OS_OPS = Object.freeze({
 });
 const OS_ORIGIN = "https://aitherium.com";
 const TOKEN_COOKIE = "aither_auth_token";
-const TOKEN_URLS = Object.freeze(["https://aitherium.com", "https://app.aitherium.com", "https://api.aitherium.com"]);
+const TOKEN_URLS = Object.freeze(["https://aitherium.com", "https://app.aitherium.com", "https://portal.aitherium.com"]);
 /** The launcher publishes the adk daemon's port here (Windows reserved ranges move it). */
 const LAUNCHER_CONNECT_URL = "http://127.0.0.1:8899/connect.json";
 const ADK_FALLBACK = "http://127.0.0.1:9001";
@@ -437,7 +437,7 @@ function createOverlay({ dir, session, thread = null, fetchImpl = globalThis.fet
   async function inject(wc) {
     if (!wc || wc.isDestroyed() || !overlayAllowed(wc.getURL())) return { ok: false, error: "not a web page" };
     const sources = bridgeSources();
-    if (!sources) return { ok: false, error: "no awconnect build is staged (adk awconnect setup stages one)" };
+    if (!sources) return { ok: false, error: "no awconnect build is staged (adk awconnect install stages one)" };
     await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: SHIM }]);
     const generation = (loops.get(wc) || 0) + 1;
     loops.set(wc, generation);

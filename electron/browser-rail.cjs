@@ -31,11 +31,19 @@ const agentCookies = require("./browser-agent-cookies.cjs");
  */
 const SECTION_PAGE = 5;
 /**
- * The destinations that are ALWAYS on the rail. The rest (Worlds, Build, and any
- * destination added later) live behind ONE "More destinations" control, so the left
- * column leads with what the owner reaches for and never becomes a 50-row wall.
+ * The destinations that are ALWAYS on the rail: six calm daily surfaces.
+ * Platform (ops/infra/admin), Worlds, Build, and any destination added later live
+ * behind ONE "More destinations" control (and spatially in UprizeOS Rings/BeadSpace),
+ * so the left column never becomes a 50-row wall.
  */
-const PRIMARY_SECTIONS = Object.freeze(["Today", "Agents", "Talk", "Work", "Create", "Know", "Platform"]);
+const PRIMARY_SECTIONS = Object.freeze(["Today", "Agents", "Talk", "Work", "Create", "Know"]);
+/**
+ * Browser chrome utility panes moved out of the default OS rail into the Browser
+ * context action verbs / menu (history, bookmarks, downloads, permissions, clear-data).
+ */
+const BROWSER_UTILITY_PANES = Object.freeze(new Set([
+  "history", "bookmarks", "downloads", "permissions", "clear-data",
+]));
 const RAIL_WIDTH = 248;
 const RAIL_COLLAPSED_WIDTH = 56;
 /** Drag limits (owner, 2026-10-04: "side bars need to be draggable/customizable"). */
@@ -326,6 +334,9 @@ function railSections(panes, { activePane = null, signedIn = true, owner = false
 
   for (const pane of panes || []) {
     if (!pane || typeof pane.id !== "string") continue;
+    // Browser utilities (history, bookmarks, downloads, site permissions, clear data)
+    // live in the Browser context action verbs / menu, not the OS left rail.
+    if (BROWSER_UTILITY_PANES.has(pane.id)) continue;
     push({
       kind: "page", id: pane.id, canonical: pane.id, label: pane.label || pane.id,
       hint: pane.hint || "", icon: pane.icon || null, active: pane.id === activePane,
@@ -333,7 +344,9 @@ function railSections(panes, { activePane = null, signedIn = true, owner = false
       tabOf: pane.tabOf || null,
     });
   }
-  for (const v of VOICE_ROWS) push({ ...v, canonical: v.id, icon: null, active: false, destination: "talk" });
+  // VOICE_ROWS (Talk, Read aloud, Mute my mic, Voices on / off) are action verbs —
+  // they stay exported and allowlisted in RAIL_COMMANDS for shortcuts/hotbar/UprizeOS
+  // chat & browser verb strips, rather than masquerading as sidebar navigation rows.
   // Rooms (one-app plan slice 3): the company room docked left of the page; the row toggles it.
   push({ kind: "browser", id: "rooms", canonical: "rooms", label: "Rooms", icon: null, active: false,
     hint: "The company room beside the page: channels, DMs and Aither", destination: "talk" });
@@ -447,6 +460,65 @@ function clamp(value, min, max, fallback) {
 }
 
 /**
+ * Browser chrome UI density / compactness presets (tab strip, toolbar, bookmarks bar,
+ * left rail). `default` matches the original 78 px chrome (34 px tabs + 44 px toolbar)
+ * + 30 px bookmarks bar; `auto` picks `comfortable` on 2560+ XWayland HiDPI panels
+ * (matching defaultBrowserZoom) and `large` on 4K so tabs stay readable without manual
+ * tweaking, while explicit presets persist in browser-layout.json.
+ */
+const UI_DENSITY_ORDER = Object.freeze(["compact", "default", "comfortable", "large"]);
+const UI_DENSITIES = Object.freeze({
+  compact: Object.freeze({
+    id: "compact", label: "Compact",
+    tabbarHeight: 30, tabHeight: 26, tabControlHeight: 22, tabMinWidth: 108, tabMaxWidth: 196, tabFontSize: 11.5, tabCloseSize: 16,
+    toolbarHeight: 38, controlHeight: 26, fontSize: 12,
+    bookmarksBarHeight: 26, railRowHeight: 26, railIconSize: 20,
+    chromeHeight: 68,
+  }),
+  default: Object.freeze({
+    id: "default", label: "Default",
+    tabbarHeight: 34, tabHeight: 30, tabControlHeight: 26, tabMinWidth: 120, tabMaxWidth: 220, tabFontSize: 12, tabCloseSize: 18,
+    toolbarHeight: 44, controlHeight: 30, fontSize: 13,
+    bookmarksBarHeight: 30, railRowHeight: 30, railIconSize: 22,
+    chromeHeight: 78,
+  }),
+  comfortable: Object.freeze({
+    id: "comfortable", label: "Comfortable",
+    tabbarHeight: 42, tabHeight: 38, tabControlHeight: 32, tabMinWidth: 160, tabMaxWidth: 270, tabFontSize: 13.5, tabCloseSize: 22,
+    toolbarHeight: 52, controlHeight: 36, fontSize: 14,
+    bookmarksBarHeight: 34, railRowHeight: 36, railIconSize: 26,
+    chromeHeight: 94,
+  }),
+  large: Object.freeze({
+    id: "large", label: "Large",
+    tabbarHeight: 50, tabHeight: 46, tabControlHeight: 38, tabMinWidth: 192, tabMaxWidth: 320, tabFontSize: 15, tabCloseSize: 24,
+    toolbarHeight: 60, controlHeight: 42, fontSize: 15.5,
+    bookmarksBarHeight: 40, railRowHeight: 42, railIconSize: 28,
+    chromeHeight: 110,
+  }),
+});
+
+function normalizeUiDensity(raw) {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "auto" || Object.prototype.hasOwnProperty.call(UI_DENSITIES, s)) return s;
+  return "auto";
+}
+
+function resolveUiDensity(pref = "auto", { baseZoom = 1.0 } = {}) {
+  const mode = normalizeUiDensity(pref);
+  if (mode !== "auto") return UI_DENSITIES[mode];
+  const z = Number(baseZoom) || 1.0;
+  if (z >= 1.45) return UI_DENSITIES.large;
+  if (z >= 1.2) return UI_DENSITIES.comfortable;
+  return UI_DENSITIES.default;
+}
+
+function chromeHeightForDensity(densityMetrics, bookmarksBar = false) {
+  const m = densityMetrics && typeof densityMetrics === "object" ? densityMetrics : UI_DENSITIES.default;
+  return m.chromeHeight + (bookmarksBar ? m.bookmarksBarHeight : 0);
+}
+
+/**
  * The owner's layout, sanitized: what browser-layout.json may hold. Anything
  * unknown or out of range falls back, so a hand-edited file cannot wedge the window.
  */
@@ -457,9 +529,10 @@ function normalizeLayout(raw = {}) {
     panelWidth: clamp(r.panelWidth, PANEL_MIN, PANEL_MAX, 340),
     railCollapsed: Boolean(r.railCollapsed),
     panelCollapsed: Boolean(r.panelCollapsed),
-    // The AitherOS taskbar strip is optional and OFF by default across all OSes
-    // (Super+Space / Alt+Space launch apps & actions; users can opt in via Settings).
-    taskbar: r.taskbar === true,
+    // UI compactness / size preset for browser chrome (tabs, toolbar, bookmarks bar, rail).
+    uiDensity: normalizeUiDensity(r.uiDensity),
+    // The AitherOS actionbar / taskbar strip is ON by default (users can hide it via Settings).
+    taskbar: r.taskbar !== false,
     // The terminal dock: open (dragged height) or its strip; present unless switched off.
     dock: r.dock !== false,
     dockOpen: r.dockOpen === true,
@@ -689,6 +762,11 @@ module.exports = {
   roomsRects,
   dockHeightFor,
   dockHeightFromDrag,
+  UI_DENSITY_ORDER,
+  UI_DENSITIES,
+  normalizeUiDensity,
+  resolveUiDensity,
+  chromeHeightForDensity,
   normalizeLayout,
   OS_APP_ROWS,
   AVATAR_SLOT_HEIGHT,
@@ -713,6 +791,8 @@ module.exports = {
   railAppsFor,
   SECTION_PAGE,
   PRIMARY_SECTIONS,
+  BROWSER_UTILITY_PANES,
+  VOICE_ROWS,
   DESTINATIONS,
   DESTINATION_ORDER,
   railWidth,

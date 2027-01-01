@@ -2,9 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self' http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
 <title>Aither Launcher</title>
 <link rel="stylesheet" href="./darkglass-theme.css" />
+<link rel="stylesheet" href="./shared/win-controls.css" />
+<script src="./shared/win-controls.js"></script>
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -312,12 +314,16 @@
     { lb: "AitherAAC Voice Board (Offline AAC)", cmd: "app.aither-aac", badge: "AAC", desc: "Free offline-first AAC voice board — touch, tremor hold, 1/2-switch scan & hands-free eye/head/mouth (:9470)" },
     { lb: "AWXR 360° Studio (Cameras & Gestures)", cmd: "app.awxr-studio", badge: "XR", desc: "360° multi-camera full-body mocap array, hands-free webcam gestures & Stratagem Jutsus (:9455)" },
     { lb: "Agent Wallets & Revenue Ops", cmd: "app.wallets", badge: "OPS", desc: "Per-agent budgets, kill-switch, approvals, Plutus P&L & SaaS acquisition" },
+    { lb: "AitherOne", cmd: "app.aitherone", badge: "APP", desc: "Sovereign Office Suite — Docs, Sheets, Slides, Canvas & openAW Sync (:8224)" },
     { lb: "Strata Files", cmd: "app.strata", badge: "APP", desc: "Local-first Tiered Storage, AitherMesh & Strata Files (:9445)" },
     { lb: "AitherNexus", cmd: "app.nexus", badge: "APP", desc: "Live Tiered Memory (L1-L4), Semantic Search & Company Brain (:8225)" },
+    { lb: "Secrets & Lockbox", cmd: "app.lockbox", badge: "VAULT", desc: "Platform Vault, Workspace Secrets & Personal Lockbox Directory" },
+    { lb: "AitherRelay Messenger", cmd: "app.relay", badge: "CHAT", desc: "Encrypted AitherRelay channels, buddies, DMs & agent coordination" },
+    { lb: "ArtCraft Studio", cmd: "app.artcraft", badge: "STUDIO", desc: "Local 2D/3D AI Creative Studio backed by Iris + Eusyra Bridge (:12345)" },
     { lb: "GargTracker & Resume Forge", cmd: "app.gargtracker", badge: "GARG", desc: "Employee Certs, TC, 3-Source Epoch Rebuild & SF330 DOCX/PDF Resumes (:8792)" },
     { lb: "Obsidian Company Brain", cmd: "app.obsidian", badge: "3RD", desc: "Interactive Knowledge Graph Vault (People · Projects · Certs · Packs)" },
     { lb: "Terminal (awsh)", cmd: "terminal.open", badge: "CMD", desc: "Launch Windows Terminal / awsh agent shell" },
-    { lb: "Ask Aither Sidecar", cmd: "shell.sidecar", badge: "AGENT", desc: "Open awcopilot sidecar conversation" },
+    { lb: "Ask Aither Sidecar", cmd: "shell.sidecar", badge: "AGENT", desc: "Open awconnect sidecar conversation" },
     { lb: "AitherBrowser", cmd: "browser.open", badge: "WEB", desc: "Open native AitherBrowser inside AitherDesk" },
     { lb: "Decision Cards Inbox", cmd: "inbox.open", badge: "CMD", desc: "Review pending owner decisions & approvals" },
     { lb: "Scratchpad Note", cmd: "note.new", badge: "CMD", desc: "Capture quick persistent note" },
@@ -327,10 +333,10 @@
     { lb: "Screen Recorder — Record with Audio", cmd: "record.region.audio", badge: "REC", desc: "Record region video with system audio + mic" },
     { lb: "Stratagem Caller HUD", cmd: "stratagem.toggle", badge: "HUD", desc: "Arrow-key Helldivers command caller (Ctrl+Alt+Space)" },
     { lb: "Power Menu — Sleep, Hibernate, Lock & Wake Fleet", cmd: "power.menu", badge: "PWR", desc: "Lock, Stay Awake, Sleep, Hibernate, Power Settings & Wake-on-LAN (WoL)" },
-    { lb: "Stay Awake (Keep GargBot Online)", cmd: "power.stay-awake", badge: "PWR", desc: "Prevent Windows sleep/suspension so GargBot stays online" },
+    { lb: "Stay Awake (Keep AitherOS Online)", cmd: "power.stay-awake", badge: "PWR", desc: "Prevent Windows sleep/suspension so AitherOS stays online" },
     { lb: "Sleep / Suspend PC", cmd: "power.sleep", badge: "PWR", desc: "Put this Windows workstation to sleep (Standby)" },
     { lb: "Hibernate PC", cmd: "power.hibernate", badge: "PWR", desc: "Hibernate Windows workstation to disk" },
-    { lb: "Wake-on-LAN — Wake Fleet Device", cmd: "power.menu", badge: "WOL", desc: "Send UDP:9 Magic Packet to awnix0, garg-jason or fleet host" },
+    { lb: "Wake-on-LAN — Wake Fleet Device", cmd: "power.menu", badge: "WOL", desc: "Send UDP:9 Magic Packet to a configured fleet host" },
     { lb: "Power & Sleep Settings", cmd: "power.settings", badge: "PWR", desc: "Open Windows Power & Sleep settings (ms-settings:powersleep)" },
     { lb: "Clear Stuck Invisible Overlays", cmd: "desk.overlays.clear", badge: "FIX", desc: "Auto-heal any stuck transparent click-blocking overlay" },
     { lb: "Voice Dictation", cmd: "input.dictate", badge: "CMD", desc: "Chatterbox-Turbo / STT dictation pill" },
@@ -643,7 +649,15 @@
     b.addEventListener("click", () => exec(b.dataset.cmd));
   });
   document.getElementById("hub").addEventListener("click", () => setMode("search"));
-  document.getElementById("closeBtn").addEventListener("click", closeSelf);
+  if (typeof window.initAwnixWinControls === "function") {
+    window.initAwnixWinControls({
+      closeBtnSelector: "#closeBtn",
+      onClose: closeSelf,
+      bindCtrlW: false,
+    });
+  } else {
+    document.getElementById("closeBtn").addEventListener("click", closeSelf);
+  }
   document.getElementById("rolSyncBtn").addEventListener("click", () => loadRolodexFromMain());
   document.getElementById("rolWebBtn").addEventListener("click", () => exec("app.rolodex.web"));
   document.getElementById("rolAddBtn").addEventListener("click", () => rolComposer.classList.toggle("open"));

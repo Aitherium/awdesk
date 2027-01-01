@@ -1853,13 +1853,13 @@ test("right click on the orb: inbox, answer window, quiet 1 h (nudges held), set
   await invoke("desk:menu-pick", menuWin(), "more");
   assert.equal((await invoke("desk:menu-pick", menuWin(), "less")).ok, true);
   assert.ok(lastSent(menuWin(), "orb:menu").items.some((i) => i.id === "more"), "Back returns to the short menu");
-  // Owner 2026-11-23: the orb's own right-click menu is retired into the ONE ring.
+  // Owner 2026-12-29: the fairy's right-click opens the ONE unified Alt+Space ring.
   let openedRing = null;
   orbWindow.setRingOpener({ openRadial: (o) => { openedRing = o; if (typeof o.onDone === "function") o.onDone({ closed: true }); return { ok: true }; }, isVisible: () => false, hide() {} });
   const viaPage = await invoke("desk:spirit-menu", orbWin());
   assert.equal(viaPage.ok, true, "the fairy's right click opens the ONE ring");
-  assert.equal(openedRing.page, 1, "it opens on the This-fairy page");
-  assert.ok(openedRing.pages.some((p) => p.id === "self"), "with the fairy's own pages");
+  assert.equal(openedRing.page, 1, "it opens on the unified Alt+Space Fairy page");
+  assert.equal(openedRing.pages, undefined, "uses the unified Alt+Space radial PAGES");
   assert.equal(nativeMenuPopups, 0, "the old pill menu is not opened any more");
   orbWindow.setRingOpener(null);
   await invoke("desk:orb-menu", orbWin());
@@ -2038,8 +2038,8 @@ test("fairy.menu (palette / bridge): the keyboard's door opens the ONE ring on t
   const r = await orbWindow.run("menu");
   assert.equal(r.ok, true);
   assert.ok(opened, "the ring renderer was asked to open");
-  assert.equal(opened.page, 1, "it opens on the This-fairy page");
-  assert.ok(opened.pages.some((p) => p.id === "self"), "with the fairy's own pages");
+  assert.equal(opened.page, 1, "it opens on the unified Alt+Space Fairy page");
+  assert.equal(opened.pages, undefined, "it uses the unified Alt+Space radial PAGES instead of a separate custom menu");
   assert.equal(menuWin(), null, "the retired pill menu is not opened");
   orbWindow.setRingOpener(null);
   const reg = require("./command-registry.cjs");
@@ -3395,4 +3395,44 @@ test("Decision Card Show details expands full card inline without popping a web 
   const pinned = await orbWindow.nudgeAct("pin");
   assert.equal(pinned.ok, true);
   assert.equal(openedCount, 0, "pinning for inline details must not open a web window");
+
+  // Expanding details hides the compact #n-context box (no duplicate scrollbox / duplicate facts).
+  assert.match(html, /#nudge\.details-open\s+#n-context\s*\{\s*display:\s*none;\s*\}/, "details-open hides #n-context to prevent duplicate scrollboxes");
+  assert.match(nudge, /api\.nudgeAct\("next"\)/, "whisper header supports stepping to next card");
+  assert.match(nudge, /api\.nudgeAct\("prev"\)/, "whisper header supports stepping to previous card");
+
+  // Stepping next/prev cycles through attentionCards directly in the whisper card.
+  orbWindow.setAttentionCards([
+    { id: "d-step1", title: "First card", options: [{ key: "ok", label: "OK" }], createdAt: Date.now() },
+    { id: "d-step2", title: "Second card", options: [{ key: "ok", label: "OK" }], createdAt: Date.now() },
+  ]);
+  assert.equal(orbWindow.peekCard("d-step1", { explicit: true }).ok, true);
+  const nxt = await orbWindow.nudgeAct("next");
+  assert.equal(nxt.ok, true);
+  assert.equal(nxt.id, "d-step2");
+  const prv = await orbWindow.nudgeAct("prev");
+  assert.equal(prv.ok, true);
+  assert.equal(prv.id, "d-step1");
+});
+
+test("isCursorOverSwarmMate keeps transparent swarm gaps click-through while catching fairy halos", () => {
+  // Swarm logical rect on Hyprland (1.333x scale): 144x144 centered at (1000, 1000)
+  // CSS window size: 192x192 with 2 companion fairies at (+60, 0) and (-60, 0), radius 14 CSS px
+  const swarmRect = { x: 928, y: 928, width: 144, height: 144 };
+  const layout = {
+    w: 192,
+    h: 192,
+    mates: [
+      { x: 60, y: 0, r: 14 },
+      { x: -60, y: 0, r: 14 },
+    ],
+  };
+  // Right on companion #1 (60 CSS px = 45 logical px from center -> x=1045, y=1000)
+  assert.equal(orbWindow.isCursorOverSwarmMate({ x: 1045, y: 1000 }, swarmRect, layout, 12), true);
+  // Approach halo (8 CSS px outside body -> still wakes swarm BEFORE click)
+  assert.equal(orbWindow.isCursorOverSwarmMate({ x: 1045, y: 1016 }, swarmRect, layout, 12), true);
+  // Empty transparent gap at top of ring (0, -60 CSS -> x=1000, y=955): click-through!
+  assert.equal(orbWindow.isCursorOverSwarmMate({ x: 1000, y: 955 }, swarmRect, layout, 12), false);
+  // Center Aither spirit area (0, 0): not on any companion mate
+  assert.equal(orbWindow.isCursorOverSwarmMate({ x: 1000, y: 1000 }, swarmRect, layout, 12), false);
 });

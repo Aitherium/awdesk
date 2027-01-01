@@ -117,11 +117,6 @@ function buildPush(page, { trigger = "page_loaded", dwellMs = 0, now = () => new
   };
 }
 
-function transportFor(url, request) {
-  if (request) return request;
-  return String(url || "").startsWith("https:") ? require("node:https") : require("node:http");
-}
-
 /** POST one push to :8362/context/browser (best-effort, fail-soft). */
 function postHarnessContext(body, { url = HARNESS_CONTEXT_URL, token = harnessToken(), request = null } = {}) {
   return new Promise((resolve) => {
@@ -130,8 +125,8 @@ function postHarnessContext(body, { url = HARNESS_CONTEXT_URL, token = harnessTo
     if (token) headers.Authorization = `Bearer ${token}`;
     let req;
     try {
-      const transport = transportFor(url, request);
-      req = transport.request(url, { method: "POST", headers, timeout: 2500 }, (res) => {
+      const http = request || require("node:http");
+      req = http.request(url, { method: "POST", headers, timeout: 2500 }, (res) => {
         res.resume();
         res.on("end", () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode }));
       });
@@ -154,8 +149,8 @@ function postPush(body, { url = GENESIS_BRIDGE_URL + PUSH_PATH, token = bearer()
     const data = Buffer.from(JSON.stringify(body));
     let req;
     try {
-      const transport = transportFor(url, request);
-      req = transport.request(url, {
+      const http = request || require("node:http");
+      req = http.request(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Content-Length": data.length, Authorization: `Bearer ${token}` },
         timeout: PUSH_TIMEOUT_MS,

@@ -93,9 +93,15 @@ test("only accepts supported app and local webview origins", () => {
   assert.equal(originAllowed("http://127.0.0.1:5175"), true);
   assert.equal(originAllowed("http://localhost:5175"), true);
   assert.equal(originAllowed("codex-app://codex"), true);
+  assert.equal(originAllowed(""), false);
   assert.equal(originAllowed("null"), false);
   assert.equal(originAllowed("https://example.com"), false);
   assert.equal(originAllowed("codex://settings"), false);
+  assert.equal(originAllowed("http://127.0.0.1:94460"), false);
+  assert.equal(originAllowed("http://localhost:94460"), false);
+  assert.equal(originAllowed("http://127.0.0.1:65536"), false);
+  assert.equal(originAllowed("http://127.0.0.1:0"), false);
+  assert.equal(originAllowed("http://127.0.0.1:080"), false);
   assert.equal(originAllowed(undefined), true);
 });
 
@@ -651,14 +657,165 @@ test("bearer: token resolves env first, then ~/.aither/harness_token, else null"
   }
 });
 
-test("bearer: bearerOk is exact and never matches an empty token", () => {
+test("bearer: bearerOk is exact and never matches an empty or whitespace token", () => {
   const req = (authorization) => ({ headers: authorization ? { authorization } : {} });
   assert.equal(bearerOk(req("Bearer abc"), "abc"), true);
+  assert.equal(bearerOk(req("bearer abc"), "abc"), true);
+  assert.equal(bearerOk(req("Bearer\tabc"), "abc"), false);
+  assert.equal(bearerOk(req("Bearer  abc"), "abc"), false);
+  assert.equal(bearerOk(req("Bearer abc "), "abc"), false);
+  assert.equal(bearerOk(req("Bearer abc\t"), "abc"), false);
   assert.equal(bearerOk(req("Bearer abcd"), "abc"), false);
   assert.equal(bearerOk(req("Bearer ab"), "abc"), false);
   assert.equal(bearerOk(req("Bearer "), ""), false);
+  assert.equal(bearerOk(req("Bearer   "), "   "), false);
   assert.equal(bearerOk(req(undefined), "abc"), false);
   assert.equal(bearerOk(req("Bearer abc"), null), false);
+  assert.equal(bearerOk(req("Bearer null"), null), false);
+  assert.equal(bearerOk(req("Bearer 123"), 123), false);
+});
+
+test("copilot-session: requires bearer auth, preserves Origin 403, normalizes query string, and fails closed", async (context) => {
+  const secret = {
+    authenticated: true,
+    token: "secret-copilot-tok",
+    adk_token: "secret-adk-tok",
+    harness_token: "secret-harness-tok",
+  };
+  let providerCalls = 0;
+  const bridge = createBridgeServer({
+    port: 0,
+    onEvent: () => {},
+    bridgeToken: "bridge-secret-123",
+    copilotSessionProvider: async () => {
+      providerCalls += 1;
+      return secret;
+    },
+  });
+  const address = await bridge.listen();
+  context.after(() => bridge.close());
+
+  const probeA = await requestServer(address, { path: "/api/copilot-session" });
+  assert.equal(probeA.status, 401);
+  assert.equal(probeA.body.includes("secret-"), false);
+
+  const probeQuery = await requestServer(address, { path: "/api/copilot-session?bypass=1" });
+  assert.equal(probeQuery.status, 401);
+  assert.equal(probeQuery.body.includes("secret-"), false);
+
+  const probeB = await requestServer(address, {
+    path: "/api/copilot-session",
+    headers: { authorization: "Bearer wrong-tok" },
+  });
+  assert.equal(probeB.status, 401);
+  assert.equal(probeB.body.includes("secret-"), false);
+
+  const probeTabBearer = await requestServer(address, {
+    path: "/api/copilot-session",
+    headers: { authorization: "Bearer\tbridge-secret-123" },
+  });
+  assert.equal(probeTabBearer.status, 401);
+  assert.equal(probeTabBearer.body.includes("secret-"), false);
+  assert.equal(providerCalls, 0);
+
+  for (const badOrigin of [
+    "https://evil.example",
+    "http://127.0.0.1:47931.evil.com",
+    "http://127.0.0.1:94460",
+    "http://localhost:94460",
+    "http://127.0.0.1:0",
+    "http://127.0.0.1:9999",
+    "null",
+    "",
+  ]) {
+    const blocked = await requestServer(address, {
+      path: "/api/copilot-session",
+      headers: {
+        origin: badOrigin,
+        authorization: "Bearer bridge-secret-123",
+      },
+    });
+    assert.equal(blocked.status, 403, `expected 403 for Origin=${JSON.stringify(badOrigin)}`);
+    assert.equal(blocked.body.includes("secret-"), false);
+  }
+  assert.equal(providerCalls, 0);
+
+  // /copilot/* non-session paths must also reject empty Origin and out-of-range TCP ports.
+  for (const badAssetOrigin of ["", "http://127.0.0.1:94460", "http://localhost:94460"]) {
+    const blockedAsset = await requestServer(address, {
+      path: "/copilot/sidepanel.html",
+      headers: { origin: badAssetOrigin },
+    });
+    assert.equal(blockedAsset.status, 403, `expected 403 on /copilot/* for Origin=${JSON.stringify(badAssetOrigin)}`);
+  }
+
+  const probeMethod = await requestServer(address, {
+    path: "/api/copilot-session",
+    method: "POST",
+    headers: { authorization: "Bearer bridge-secret-123" },
+  });
+  assert.equal(probeMethod.status, 405);
+
+  const probeD = await requestServer(address, {
+    path: "/api/copilot-session",
+    headers: { authorization: "Bearer bridge-secret-123" },
+  });
+  assert.equal(probeD.status, 200);
+  assert.deepEqual(JSON.parse(probeD.body), secret);
+  assert.equal(providerCalls, 1);
+
+  for (const goodOrigin of [
+    "http://127.0.0.1:47931",
+    "http://127.0.0.1:9446",
+    `http://127.0.0.1:${address.port}`,
+  ]) {
+    const allowed = await requestServer(address, {
+      path: "/api/copilot-session",
+      headers: {
+        origin: goodOrigin,
+        authorization: "Bearer bridge-secret-123",
+      },
+    });
+    assert.equal(allowed.status, 200, `expected 200 for Origin=${goodOrigin}`);
+    assert.deepEqual(JSON.parse(allowed.body), secret);
+  }
+  assert.equal(providerCalls, 4);
+
+  const noTokenBridge = createBridgeServer({
+    port: 0,
+    onEvent: () => {},
+    bridgeToken: null,
+    copilotSessionProvider: async () => secret,
+  });
+  const addr2 = await noTokenBridge.listen();
+  context.after(() => noTokenBridge.close());
+
+  const probeE = await requestServer(addr2, { path: "/api/copilot-session" });
+  assert.equal(probeE.status, 503);
+  assert.equal(probeE.body.includes("secret-"), false);
+
+  const probeE2 = await requestServer(addr2, {
+    path: "/api/copilot-session",
+    headers: { authorization: "Bearer null" },
+  });
+  assert.equal(probeE2.status, 503);
+  assert.equal(probeE2.body.includes("secret-"), false);
+
+  const wsTokenBridge = createBridgeServer({
+    port: 0,
+    onEvent: () => {},
+    bridgeToken: "   ",
+    copilotSessionProvider: async () => secret,
+  });
+  const addr3 = await wsTokenBridge.listen();
+  context.after(() => wsTokenBridge.close());
+
+  const probeWs = await requestServer(addr3, {
+    path: "/api/copilot-session",
+    headers: { authorization: "Bearer    " },
+  });
+  assert.equal(probeWs.status, 503);
+  assert.equal(probeWs.body.includes("secret-"), false);
 });
 
 // ---- the two desktop surfaces (2026-09-08) --------------------------------------
@@ -1560,4 +1717,199 @@ test("GAP-11-3: POST /chrome/next returns HTTP 500 JSON on rejection without unh
   assert.deepEqual(JSON.parse(res.body), { ok: false, error: "chrome poll boom" });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(unhandled, 0);
+});
+
+test("Windows/macOS awcopilot CORS preflight & panelMode on /health, /desktop/status, and /commands/run", async (context) => {
+  let received = null;
+  let mode = "desk";
+  const bridge = createBridgeServer({
+    host: "127.0.0.1",
+    port: 0,
+    onEvent: () => {},
+    panelModeProvider: () => mode,
+    desktopHandler: () => ({ ok: true, overlay: { open: false, visible: false } }),
+    commandsHandler: {
+      list: () => [{ id: "layout.detach-pane", label: "Detach" }],
+      run: (id, arg) => {
+        received = { id, arg };
+        if (id === "layout.detach-pane") mode = arg === "panel:edge" ? "edge" : "float";
+        if (id === "layout.attach-pane") mode = "desk";
+        return { ok: true, mode };
+      },
+    },
+  });
+  context.after(() => bridge.close());
+  const address = await bridge.listen();
+
+  // Extension OPTIONS preflight + POST /commands/run passes CORS
+  const preflight = await requestServer(address, {
+    path: "/commands/run",
+    method: "OPTIONS",
+    headers: { origin: PINNED_EXT },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers["access-control-allow-origin"], PINNED_EXT);
+
+  const edgeRun = await requestServer(address, {
+    path: "/commands/run",
+    method: "POST",
+    headers: { origin: PINNED_EXT, "content-type": "application/json" },
+    body: JSON.stringify({ id: "layout.detach-pane", arg: "panel:edge" }),
+  });
+  assert.equal(edgeRun.status, 200);
+  assert.equal(edgeRun.headers["access-control-allow-origin"], PINNED_EXT);
+  assert.deepEqual(received, { id: "layout.detach-pane", arg: "panel:edge" });
+
+  // /health reports live panelMode with CORS for trusted origin
+  const health = await requestServer(address, {
+    path: "/health",
+    method: "GET",
+    headers: { origin: PINNED_EXT },
+  });
+  assert.equal(health.status, 200);
+  assert.equal(health.headers["access-control-allow-origin"], PINNED_EXT);
+  assert.equal(JSON.parse(health.body).panelMode, "edge");
+
+  // Untrusted foreign origin is rejected on /commands/run and gets no ACAO on /health
+  const denied = await requestServer(address, {
+    path: "/commands/run",
+    method: "POST",
+    headers: { origin: "https://evil.example", "content-type": "application/json" },
+    body: JSON.stringify({ id: "layout.detach-pane", arg: "panel:edge" }),
+  });
+  assert.equal(denied.status, 403);
+
+  const healthForeign = await requestServer(address, {
+    path: "/health",
+    method: "GET",
+    headers: { origin: "https://evil.example" },
+  });
+  assert.equal(healthForeign.headers["access-control-allow-origin"], undefined);
+});
+
+test("browser-window computePanelModeBounds places Edge on right workArea and Float inset", () => {
+  const { computePanelModeBounds } = require("./browser-window.cjs");
+  const wa = { x: 0, y: 0, width: 1920, height: 1040 };
+  const edge = computePanelModeBounds("edge", wa, null, null);
+  assert.equal(edge.width, 440);
+  assert.equal(edge.height, 1040);
+  assert.equal(edge.x, 1480);
+  assert.equal(edge.y, 0);
+
+  const flt = computePanelModeBounds("float", wa, null, null, { fromEdge: true });
+  assert.equal(flt.width, 460);
+  assert.ok(flt.height >= 560 && flt.height <= 860);
+  assert.equal(flt.x, 1920 - 460 - 48);
+  assert.ok(flt.y >= 24);
+  assert.notEqual(flt.x, edge.x);
+});
+
+test("first-party *.aitherium.com and openaw.org get CORS + PNA on /health and /business/status but stay blocked on /api/copilot-session", async (context) => {
+  const bridge = createBridgeServer({
+    port: 0,
+    token: "secret-bridge-token",
+    copilotSessionProvider: () => ({ authenticated: true, token: "copilot-secret" }),
+  });
+  const address = await bridge.listen();
+  context.after(() => bridge.close());
+
+  for (const allowed of ["https://aitherium.com", "https://app.aitherium.com", "https://openaw.org", "https://www.openaw.org"]) {
+    const pre = await requestServer(address, {
+      path: "/health",
+      method: "OPTIONS",
+      headers: { origin: allowed },
+    });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers["access-control-allow-origin"], allowed);
+    assert.equal(pre.headers["access-control-allow-private-network"], "true");
+
+    const biz = await requestServer(address, {
+      path: "/business/status",
+      method: "GET",
+      headers: { origin: allowed },
+    });
+    assert.equal(biz.status, 200);
+    assert.equal(biz.headers["access-control-allow-origin"], allowed);
+    assert.equal(biz.headers["access-control-allow-private-network"], "true");
+
+    const sess = await requestServer(address, {
+      path: "/api/copilot-session",
+      method: "GET",
+      headers: { origin: allowed, authorization: "Bearer secret-bridge-token" },
+    });
+    assert.equal(sess.status, 403, `${allowed} must NOT access /api/copilot-session`);
+  }
+
+  const foreignBiz = await requestServer(address, {
+    path: "/business/status",
+    method: "GET",
+    headers: { origin: "https://evil.example" },
+  });
+  assert.equal(foreignBiz.status, 403);
+});
+
+test("D2: /models/route, /os/state, /os/control, /quota, /edge/*, /swarms/* enforce 404/405/bearer and preserve VRM /swarm", async (context) => {
+  // 1. Unconfigured handlers return 404 cleanly (test isolation)
+  const bare = createBridgeServer({ port: 0, bridgeToken: "tok" });
+  const bareAddr = await bare.listen();
+  context.after(() => bare.close());
+  for (const p of ["/models/route", "/os/state", "/quota", "/edge/status", "/swarms/telemetry"]) {
+    const r = await requestServer(bareAddr, { path: p, method: "GET" });
+    assert.equal(r.status, 404, `${p} must return 404 when unconfigured`);
+  }
+
+  // 2. Configured handlers enforce bearer on POSTs and round-trip cleanly
+  const seen = [];
+  const full = createBridgeServer({
+    port: 0,
+    bridgeToken: "tok-d2",
+    swarmHandler: (req) => ({ ok: true, kind: "vrm", action: req.action }),
+    modelRouteHandler: (op, opts) => {
+      seen.push(["model", op, opts]);
+      return { ok: true, routing_mode: opts.routingMode || "local_first" };
+    },
+    osControlHandler: (op, opts) => {
+      seen.push(["os", op, opts]);
+      return { ok: true, op, os_tier: "homeos" };
+    },
+    quotaHandler: (opts) => ({ ok: true, local: { cost_usd: 0 }, hours: opts.hours }),
+    edgeHandler: (op, opts) => ({ ok: true, op, worker: opts.worker || "awzeal-swarm10k" }),
+    microSwarmHandler: (op, opts) => ({ ok: true, op, lane: opts.lane || "awsh" }),
+  });
+  const addr = await full.listen();
+  context.after(() => full.close());
+
+  // VRM /swarm untouched
+  const vrm = await requestServer(addr, { path: "/swarm", method: "GET" });
+  assert.equal(vrm.status, 200);
+  assert.equal(JSON.parse(vrm.body).kind, "vrm");
+
+  // GET routes succeed without bearer on loopback
+  for (const p of ["/models/route", "/os/state", "/quota", "/edge/status", "/swarms/telemetry"]) {
+    const r = await requestServer(addr, { path: p, method: "GET" });
+    assert.equal(r.status, 200, `GET ${p} should succeed`);
+  }
+
+  // Wrong methods return 405
+  assert.equal((await requestServer(addr, { path: "/quota", method: "POST" })).status, 405);
+  assert.equal((await requestServer(addr, { path: "/os/control", method: "GET" })).status, 405);
+
+  // POST mutators require bearer
+  for (const p of ["/models/route", "/os/control", "/edge/triage", "/swarms/dispatch"]) {
+    const unauth = await requestServer(addr, {
+      path: p,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ test: 1 }),
+    });
+    assert.equal(unauth.status, 401, `POST ${p} without bearer must be 401`);
+
+    const auth = await requestServer(addr, {
+      path: p,
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer tok-d2" },
+      body: JSON.stringify({ routingMode: "local_only", worker: "fairies.space", lane: "fusion", goal: "check" }),
+    });
+    assert.equal(auth.status, 200, `POST ${p} with bearer must succeed`);
+  }
 });
